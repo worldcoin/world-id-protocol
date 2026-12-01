@@ -538,7 +538,7 @@ dependencies = [
  "lru",
  "parking_lot",
  "pin-project",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -607,7 +607,7 @@ dependencies = [
  "alloy-transport-ws",
  "futures",
  "pin-project",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "tokio",
@@ -916,7 +916,7 @@ dependencies = [
  "alloy-json-rpc",
  "alloy-transport",
  "itertools 0.14.0",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "serde_json",
  "tower",
  "tracing",
@@ -3153,7 +3153,7 @@ version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -8165,11 +8165,11 @@ dependencies = [
 
 [[package]]
 name = "reqwest"
-version = "0.13.2"
+version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab3f43e3283ab1488b624b44b0e988d0acea0b3214e694730a055cb6b2efa801"
+checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "encoding_rs",
  "futures-channel",
@@ -10187,7 +10187,7 @@ dependencies = [
  "getrandom 0.2.17",
  "gloo-net",
  "http 1.5.0",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "serde",
  "taceo-ark-babyjubjub",
  "taceo-oprf-core",
@@ -10236,7 +10236,7 @@ dependencies = [
  "humantime",
  "rand 0.8.6",
  "rand_chacha 0.3.1",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "rustls",
  "secrecy",
  "serde",
@@ -10547,7 +10547,7 @@ dependencies = [
  "memchr",
  "parse-display",
  "pin-project-lite",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "serde",
  "serde_json",
  "serde_with",
@@ -11866,7 +11866,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -12372,7 +12372,7 @@ dependencies = [
  "ohttp",
  "quantum-box",
  "rand 0.8.6",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "ruint",
  "rustls",
  "secrecy",
@@ -12408,7 +12408,7 @@ dependencies = [
  "eyre",
  "hex",
  "rand 0.8.6",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "rustls",
  "serde_json",
  "taceo-ark-babyjubjub",
@@ -12486,7 +12486,7 @@ dependencies = [
  "once_cell",
  "rand 0.8.6",
  "redis",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "rustls",
  "serde",
  "serde_json",
@@ -12526,7 +12526,7 @@ dependencies = [
  "metrics",
  "rand 0.8.6",
  "regex",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "ruint",
  "rustls",
  "semaphore-rs-hasher",
@@ -12582,7 +12582,7 @@ dependencies = [
  "humantime",
  "rand 0.8.6",
  "rand_chacha 0.3.1",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "rustls",
  "secrecy",
  "taceo-ark-babyjubjub",
@@ -12707,7 +12707,7 @@ dependencies = [
  "provekit_bn254_blackbox_solver",
  "rand 0.8.6",
  "rayon",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "ruint",
  "serde",
  "sha2 0.11.0",
@@ -12856,7 +12856,7 @@ dependencies = [
  "hex",
  "k256 0.13.4",
  "rand 0.8.6",
- "reqwest 0.13.2",
+ "reqwest 0.13.5",
  "rustls",
  "secrecy",
  "semver 1.0.27",
