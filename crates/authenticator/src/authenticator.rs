@@ -12,9 +12,9 @@ use crate::{
     account::AccountAuthenticators,
     api_types::{
         AccountInclusionProof, GatewayRequestState, IndexerAuthenticatorPubkeysResponse,
-        IndexerAuthenticatorsResponse, IndexerBilledRpsResponse, IndexerErrorCode,
-        IndexerPackedAccountRequest, IndexerPackedAccountResponse, IndexerQueryRequest,
-        IndexerSignatureNonceResponse, ServiceApiError,
+        IndexerAuthenticatorsResponse, IndexerBilledRpsResponse, IndexerBillingCapacityResponse,
+        IndexerErrorCode, IndexerPackedAccountRequest, IndexerPackedAccountResponse,
+        IndexerQueryRequest, IndexerSignatureNonceResponse, ServiceApiError,
     },
     service_client::{ServiceClient, ServiceKind, default_http_client},
 };
@@ -580,38 +580,67 @@ impl Authenticator {
         indexer_client: &ServiceClient,
         billing_contract: Address,
     ) -> Result<IndexerBilledRpsResponse, AuthenticatorError> {
-        let response: IndexerBilledRpsResponse = match indexer_client
+        let response: IndexerBilledRpsResponse = indexer_client
             .get_json(config.indexer_url(), "/billing/billed-rps")
             .await
-        {
-            Err(AuthenticatorError::IndexerError { status, body }) => {
-                let Ok(error) = serde_json::from_str::<ServiceApiError<IndexerErrorCode>>(&body)
-                else {
-                    return Err(AuthenticatorError::IndexerError { status, body });
-                };
-                return Err(match error.code {
-                    // Only the indexer's own `not_found`: any other 404, e.g. from an indexer
-                    // without this endpoint or from a proxy, stays an indexer error.
-                    IndexerErrorCode::NotFound if status == reqwest::StatusCode::NOT_FOUND => {
-                        AuthenticatorError::BillingNotIndexed
-                    }
-                    IndexerErrorCode::BillingNotSynced => {
-                        AuthenticatorError::BillingNotSynced(error.message)
-                    }
-                    IndexerErrorCode::BillingSyncStale => {
-                        AuthenticatorError::BillingSyncStale(error.message)
-                    }
-                    _ => AuthenticatorError::IndexerError { status, body },
-                });
-            }
-            result => result?,
-        };
-        if response.chain_id != config.chain_id() || response.billing_contract != billing_contract {
-            return Err(AuthenticatorError::InvalidServiceResponse(format!(
-                "the indexer serves the billed RPs of Billing Contract {} on chain {}, not {billing_contract} on chain {}",
-                response.billing_contract,
-                response.chain_id,
+            .map_err(billing_indexer_error)?;
+        check_billing_contract(
+            config,
+            billing_contract,
+            response.chain_id,
+            response.billing_contract,
+        )?;
+        Ok(response)
+    }
+
+    /// Fetches the RP's capacity and registration count in the billing period of `scope`, which
+    /// the indexer reads live from the Billing Contract (WIP-107 §4.6).
+    ///
+    /// The response is checked to be for `scope`'s Billing Contract on the configured chain.
+    ///
+    /// # Errors
+    /// - [`AuthenticatorError::BillingNotIndexed`] if the indexer does not index a Billing
+    ///   Contract.
+    /// - [`AuthenticatorError::InvalidServiceResponse`] if the indexer serves another chain,
+    ///   contract, RP or period.
+    /// - Other errors if the network call fails, or `scope`'s period start is not canonical.
+    pub async fn fetch_billing_capacity(
+        &self,
+        scope: &world_id_primitives::billing::BillingContext,
+    ) -> Result<IndexerBillingCapacityResponse, AuthenticatorError> {
+        Self::fetch_billing_capacity_for(&self.config, &self.indexer_client, scope).await
+    }
+
+    pub(crate) async fn fetch_billing_capacity_for(
+        config: &Config,
+        indexer_client: &ServiceClient,
+        scope: &world_id_primitives::billing::BillingContext,
+    ) -> Result<IndexerBillingCapacityResponse, AuthenticatorError> {
+        if U256::from(config.chain_id()) != scope.chain_id {
+            return Err(AuthenticatorError::Generic(format!(
+                "the billing scope is for chain {}, not the configured chain {}",
+                scope.chain_id,
                 config.chain_id()
+            )));
+        }
+        let path = format!(
+            "/billing/capacity?rp_id={}&period_start={}",
+            scope.rp_id, scope.period_start
+        );
+        let response: IndexerBillingCapacityResponse = indexer_client
+            .get_json(config.indexer_url(), &path)
+            .await
+            .map_err(billing_indexer_error)?;
+        check_billing_contract(
+            config,
+            scope.billing_contract,
+            response.chain_id,
+            response.billing_contract,
+        )?;
+        if response.rp_id != scope.rp_id || response.period_start != scope.period_start {
+            return Err(AuthenticatorError::InvalidServiceResponse(format!(
+                "the indexer serves the capacity of {} for period {}, not {} for period {}",
+                response.rp_id, response.period_start, scope.rp_id, scope.period_start
             )));
         }
         Ok(response)
@@ -818,6 +847,46 @@ static MASK_LEAF_INDEX: U256 =
 /// Packs account data as the `WorldIDRegistry`'s `PackedAccountData.pack` does: the recovery
 /// counter in bits 224 to 255, the `pubkey_id` in bits 192 to 223 and the leaf index in bits 0 to
 /// 63.
+/// Maps the indexer's billing error codes onto [`AuthenticatorError`]'s billing variants.
+fn billing_indexer_error(error: AuthenticatorError) -> AuthenticatorError {
+    let AuthenticatorError::IndexerError { status, body } = error else {
+        return error;
+    };
+    let Ok(api_error) = serde_json::from_str::<ServiceApiError<IndexerErrorCode>>(&body) else {
+        return AuthenticatorError::IndexerError { status, body };
+    };
+    match api_error.code {
+        // Only the indexer's own `not_found`: any other 404, e.g. from an indexer without this
+        // endpoint or from a proxy, stays an indexer error.
+        IndexerErrorCode::NotFound if status == reqwest::StatusCode::NOT_FOUND => {
+            AuthenticatorError::BillingNotIndexed
+        }
+        IndexerErrorCode::BillingNotSynced => {
+            AuthenticatorError::BillingNotSynced(api_error.message)
+        }
+        IndexerErrorCode::BillingSyncStale => {
+            AuthenticatorError::BillingSyncStale(api_error.message)
+        }
+        _ => AuthenticatorError::IndexerError { status, body },
+    }
+}
+
+/// Checks that the indexer answered for `billing_contract` on the configured chain.
+fn check_billing_contract(
+    config: &Config,
+    billing_contract: Address,
+    served_chain_id: u64,
+    served_contract: Address,
+) -> Result<(), AuthenticatorError> {
+    if served_chain_id == config.chain_id() && served_contract == billing_contract {
+        return Ok(());
+    }
+    Err(AuthenticatorError::InvalidServiceResponse(format!(
+        "the indexer serves Billing Contract {served_contract} on chain {served_chain_id}, not {billing_contract} on chain {}",
+        config.chain_id()
+    )))
+}
+
 pub(crate) fn pack_account_data(recovery_counter: u32, pubkey_id: u32, leaf_index: u64) -> U256 {
     (U256::from(recovery_counter) << 224) | (U256::from(pubkey_id) << 192) | U256::from(leaf_index)
 }
@@ -1523,6 +1592,139 @@ mod tests {
         assert!(matches!(
             fetch_billed_rps_answered(500, error("internal_server_error")).await,
             Err(AuthenticatorError::IndexerError { .. })
+        ));
+    }
+
+    /// 2026-12-01 00:00:00 AoE.
+    const PERIOD_START: u64 = 1_796_126_400;
+
+    fn billing_scope(chain_id: u64) -> world_id_primitives::billing::BillingContext {
+        world_id_primitives::billing::BillingContext {
+            chain_id: U256::from(chain_id),
+            billing_contract: BILLING_CONTRACT,
+            rp_id: world_id_primitives::rp::RpId::new(42),
+            period_start: PERIOD_START,
+        }
+    }
+
+    /// Fetches the capacity for [`billing_scope`] on chain 1 from an indexer answering `status`
+    /// with `body`.
+    async fn fetch_billing_capacity_answered(
+        status: usize,
+        body: serde_json::Value,
+    ) -> Result<IndexerBillingCapacityResponse, AuthenticatorError> {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("GET", "/billing/capacity")
+            .match_query(mockito::Matcher::AllOf(vec![
+                mockito::Matcher::UrlEncoded("rp_id".into(), "rp_000000000000002a".into()),
+                mockito::Matcher::UrlEncoded("period_start".into(), PERIOD_START.to_string()),
+            ]))
+            .with_status(status)
+            .with_header("content-type", "application/json")
+            .with_body(body.to_string())
+            .create_async()
+            .await;
+        let config = config_with_indexer(server.url());
+        let indexer_client = ServiceClient::new(
+            reqwest::Client::new(),
+            ServiceKind::Indexer,
+            config.indexer(),
+        )
+        .unwrap();
+        let result =
+            Authenticator::fetch_billing_capacity_for(&config, &indexer_client, &billing_scope(1))
+                .await;
+        mock.assert_async().await;
+        result
+    }
+
+    fn billing_capacity_body(
+        chain_id: u64,
+        billing_contract: Address,
+        rp_id: &str,
+        period_start: u64,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "chain_id": chain_id,
+            "billing_contract": billing_contract,
+            "block_number": 1234,
+            "rp_id": rp_id,
+            "period_start": period_start,
+            "capacity": 3,
+            "registered_count": 1,
+        })
+    }
+
+    #[tokio::test]
+    async fn test_fetch_billing_capacity() {
+        let response = fetch_billing_capacity_answered(
+            200,
+            billing_capacity_body(1, BILLING_CONTRACT, "rp_000000000000002a", PERIOD_START),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            response,
+            IndexerBillingCapacityResponse {
+                chain_id: 1,
+                billing_contract: BILLING_CONTRACT,
+                block_number: 1234,
+                rp_id: world_id_primitives::rp::RpId::new(42),
+                period_start: PERIOD_START,
+                capacity: 3,
+                registered_count: 1,
+            }
+        );
+        assert!(response.has_capacity_left());
+    }
+
+    #[tokio::test]
+    async fn test_fetch_billing_capacity_rejects_another_scope() {
+        let other_contract = address!("0x00000000000000000000000000000000000000b2");
+        for body in [
+            billing_capacity_body(480, BILLING_CONTRACT, "rp_000000000000002a", PERIOD_START),
+            billing_capacity_body(1, other_contract, "rp_000000000000002a", PERIOD_START),
+            billing_capacity_body(1, BILLING_CONTRACT, "rp_000000000000002b", PERIOD_START),
+            billing_capacity_body(1, BILLING_CONTRACT, "rp_000000000000002a", 1_793_534_400),
+        ] {
+            assert!(matches!(
+                fetch_billing_capacity_answered(200, body).await,
+                Err(AuthenticatorError::InvalidServiceResponse(_))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_fetch_billing_capacity_maps_indexer_errors() {
+        let error = |code: &str| serde_json::json!({ "code": code, "message": "msg" });
+        assert!(matches!(
+            fetch_billing_capacity_answered(404, error("not_found")).await,
+            Err(AuthenticatorError::BillingNotIndexed)
+        ));
+        assert!(matches!(
+            fetch_billing_capacity_answered(400, error("invalid_billing_period")).await,
+            Err(AuthenticatorError::IndexerError { status, .. }) if status == reqwest::StatusCode::BAD_REQUEST
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_fetch_billing_capacity_rejects_a_scope_for_another_chain() {
+        let config = config_with_indexer("http://127.0.0.1:1".to_string());
+        let indexer_client = ServiceClient::new(
+            reqwest::Client::new(),
+            ServiceKind::Indexer,
+            config.indexer(),
+        )
+        .unwrap();
+        assert!(matches!(
+            Authenticator::fetch_billing_capacity_for(
+                &config,
+                &indexer_client,
+                &billing_scope(480)
+            )
+            .await,
+            Err(AuthenticatorError::Generic(_))
         ));
     }
 

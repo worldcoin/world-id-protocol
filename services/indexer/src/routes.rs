@@ -3,10 +3,10 @@ use axum::{Json, Router, middleware::from_fn, response::IntoResponse};
 use utoipa::OpenApi;
 use world_id_primitives::api_types::{
     AccountInclusionProofSchema, IndexerAuthenticatorPubkeysResponse,
-    IndexerAuthenticatorsResponse, IndexerBilledRpsResponse, IndexerPackedAccountRequest,
-    IndexerPackedAccountResponse, IndexerPendingRecoveryAgentResponse, IndexerQueryRequest,
-    IndexerRecoveryAgentResponse, IndexerSignatureNonceResponse, IndexerVerifyInputs,
-    IndexerVerifyRequest, IndexerVerifyResponse,
+    IndexerAuthenticatorsResponse, IndexerBilledRpsResponse, IndexerBillingCapacityResponse,
+    IndexerPackedAccountRequest, IndexerPackedAccountResponse, IndexerPendingRecoveryAgentResponse,
+    IndexerQueryRequest, IndexerRecoveryAgentResponse, IndexerSignatureNonceResponse,
+    IndexerVerifyInputs, IndexerVerifyRequest, IndexerVerifyResponse,
 };
 use world_id_services_common::V1RecoveryAgentMethodsDeprecationLayer;
 
@@ -14,6 +14,7 @@ use crate::config::AppState;
 mod get_authenticator_pubkeys;
 mod get_authenticators;
 mod get_billed_rps;
+mod get_billing_capacity;
 mod get_packed_account;
 mod get_pending_recovery_agent;
 mod get_recovery_agent;
@@ -28,6 +29,7 @@ mod verify;
         get_authenticator_pubkeys::handler,
         get_authenticators::handler,
         get_billed_rps::handler,
+        get_billing_capacity::handler,
         get_packed_account::handler,
         get_signature_nonce::handler,
         get_recovery_agent::handler,
@@ -39,6 +41,7 @@ mod verify;
         IndexerAuthenticatorPubkeysResponse,
         IndexerAuthenticatorsResponse,
         IndexerBilledRpsResponse,
+        IndexerBillingCapacityResponse,
         IndexerPackedAccountRequest,
         IndexerPackedAccountResponse,
         IndexerQueryRequest,
@@ -96,6 +99,10 @@ pub(crate) fn handler(state: AppState, request_timeout_secs: u64) -> Router {
         .route(
             "/billing/billed-rps",
             axum::routing::get(get_billed_rps::handler),
+        )
+        .route(
+            "/billing/capacity",
+            axum::routing::get(get_billing_capacity::handler),
         )
         .route("/health", axum::routing::get(health::handler))
         .route("/openapi.json", axum::routing::get(openapi))

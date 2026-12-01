@@ -14,7 +14,10 @@ use http::StatusCode;
 use world_id_indexer::config::{
     BillingConfig, Environment, GlobalConfig, HttpConfig, IndexerConfig, RunMode, TreeCacheConfig,
 };
-use world_id_primitives::{api_types::IndexerBilledRpsResponse, rp::RpId};
+use world_id_primitives::{
+    api_types::{IndexerBilledRpsResponse, IndexerBillingCapacityResponse},
+    rp::RpId,
+};
 use world_id_services_common::ProviderArgs;
 use world_id_test_utils::anvil::world_id_billing::WorldIDBilling;
 
@@ -337,4 +340,96 @@ async fn test_billed_rps_unavailable_before_a_current_sync() {
     assert_eq!(json["code"].as_str().unwrap(), "billing_sync_stale");
 
     indexer_task.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_billing_capacity_reads_the_billing_contract() {
+    let setup = TestSetup::new().await;
+    let deployer = setup._anvil.signer(0).unwrap();
+    let billing = setup
+        ._anvil
+        .deploy_world_id_billing(deployer, setup.verifier_address, setup.registry_address)
+        .await
+        .expect("failed to deploy WorldIDBilling")
+        .billing;
+    let provider = setup.provider();
+    let chain_id = provider.get_chain_id().await.unwrap();
+    let head = provider
+        .get_block_by_number(alloy::eips::BlockNumberOrTag::Latest)
+        .await
+        .unwrap()
+        .unwrap();
+    let period_start = world_id_primitives::billing::period_start(head.header.timestamp).unwrap();
+    // Buying capacity needs an RP with an OPRF key, which this setup does not deploy.
+    set_period_capacity(&provider, billing, 7, period_start, 3, 1).await;
+
+    let global_config = config(
+        &setup,
+        RunMode::HttpOnly {
+            http_config: http_config(&setup, 8124),
+        },
+        Some(billing_config(billing, 0, 0)),
+    );
+    let indexer_task = tokio::spawn(async move {
+        unsafe { world_id_indexer::run_indexer(global_config).await }.unwrap();
+    });
+    TestSetup::wait_for_health("http://127.0.0.1:8124").await;
+    let capacity = |rp_id: u64, period_start: u64| {
+        reqwest::get(format!(
+            "http://127.0.0.1:8124/billing/capacity?rp_id={}&period_start={period_start}",
+            RpId::new(rp_id)
+        ))
+    };
+
+    let resp = capacity(7, period_start).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: IndexerBillingCapacityResponse = resp.json().await.unwrap();
+    assert_eq!(body.chain_id, chain_id);
+    assert_eq!(body.billing_contract, billing);
+    assert_eq!(body.rp_id, RpId::new(7));
+    assert_eq!(body.period_start, period_start);
+    assert_eq!((body.capacity, body.registered_count), (3, 1));
+    assert!(body.has_capacity_left());
+
+    // Capacity belongs to its RP: another RP has none.
+    let body: IndexerBillingCapacityResponse = capacity(8, period_start)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((body.capacity, body.registered_count), (0, 0));
+    assert!(!body.has_capacity_left());
+
+    let resp = capacity(7, period_start + 1).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let json: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(json["code"].as_str().unwrap(), "invalid_billing_period");
+
+    indexer_task.abort();
+}
+
+/// Writes `WorldIDBilling._capacities[rp_id][period_start]` (storage slot 6) directly.
+async fn set_period_capacity(
+    provider: &DynProvider,
+    billing: Address,
+    rp_id: u64,
+    period_start: u64,
+    capacity: u64,
+    registered_count: u64,
+) {
+    use alloy::primitives::{B256, U256, keccak256};
+    let word = |value: u64| B256::from(U256::from(value));
+    let rp_slot = keccak256([word(rp_id), word(6)].concat());
+    let slot = U256::from_be_bytes(keccak256([word(period_start), rp_slot].concat()).0);
+    for (offset, value) in [(0u64, capacity), (1, registered_count)] {
+        let written: bool = provider
+            .raw_request(
+                "anvil_setStorageAt".into(),
+                (billing, B256::from(slot + U256::from(offset)), word(value)),
+            )
+            .await
+            .unwrap();
+        assert!(written);
+    }
 }
