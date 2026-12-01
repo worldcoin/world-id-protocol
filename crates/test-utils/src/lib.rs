@@ -8,7 +8,7 @@ pub mod fixtures;
 pub mod merkle;
 pub mod stubs;
 
-pub use taceo_nodes_common::test_utils::shared_postgres_testcontainer;
+pub use taceo_oprf::nodes_common::test_utils::{SharedPostgres, shared_postgres_testcontainer};
 
 use testcontainers_modules::{
     redis::{REDIS_PORT, Redis},

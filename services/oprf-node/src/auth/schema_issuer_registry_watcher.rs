@@ -10,7 +10,7 @@ use alloy::{
 };
 use eyre::Context;
 use moka::future::Cache;
-use taceo_nodes_common::web3;
+use taceo_oprf::nodes_common::web3;
 use tracing::instrument;
 use world_id_primitives::oprf::WorldIdRequestAuthError;
 

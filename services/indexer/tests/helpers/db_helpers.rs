@@ -1,5 +1,7 @@
 #![allow(dead_code)]
 
+use std::sync::Arc;
+
 use alloy::primitives::{Address, U256};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
@@ -8,7 +10,7 @@ use world_id_indexer::{
     db::{DB, DBResult},
     tree::{self, TreeState, VersionedTreeState},
 };
-use world_id_test_utils::shared_postgres_testcontainer;
+use world_id_test_utils::{SharedPostgres, shared_postgres_testcontainer};
 
 /// RAII guard that ensures test database cleanup on drop
 pub struct TestDatabase {
@@ -16,6 +18,7 @@ pub struct TestDatabase {
     db_url: String,
     base_url: String,
     db_name: Option<String>,
+    _postgres: Arc<SharedPostgres>,
 }
 
 impl TestDatabase {
@@ -69,10 +72,10 @@ impl Drop for TestDatabase {
 /// Returns a TestDatabase guard that will automatically cleanup on drop
 pub async fn create_unique_test_db() -> TestDatabase {
     let unique_name = format!("test_db_{}", Uuid::new_v4().to_string().replace('-', "_"));
-    let base_url = shared_postgres_testcontainer()
+    let postgres = shared_postgres_testcontainer()
         .await
-        .expect("failed to start Postgres testcontainer")
-        .to_owned();
+        .expect("failed to start Postgres testcontainer");
+    let base_url = postgres.connection_string.clone();
 
     // Connect to postgres database to create our test database
     let pool = PgPoolOptions::new()
@@ -108,6 +111,7 @@ pub async fn create_unique_test_db() -> TestDatabase {
         db_url: test_db_url,
         base_url,
         db_name: Some(unique_name),
+        _postgres: postgres,
     }
 }
 

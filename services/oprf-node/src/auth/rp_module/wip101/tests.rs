@@ -16,13 +16,13 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub(crate) fn provider_with_success<T: serde::Serialize>(
     value: &T,
-) -> taceo_nodes_common::web3::HttpRpcProvider {
+) -> taceo_oprf::nodes_common::web3::HttpRpcProvider {
     let asserter = Asserter::new();
     asserter.push_success(value);
     asserter.into()
 }
 
-fn provider_with_revert(data: &Bytes) -> taceo_nodes_common::web3::HttpRpcProvider {
+fn provider_with_revert(data: &Bytes) -> taceo_oprf::nodes_common::web3::HttpRpcProvider {
     let asserter = Asserter::new();
     let json = format!(r#"{{"code":3,"message":"execution reverted","data":"{data}"}}"#);
     asserter.push_failure(
@@ -173,11 +173,12 @@ async fn verify_timeout() {
     // until the timeout fires.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("can bind");
     let url = format!("http://{}", listener.local_addr().expect("has local addr"));
-    let provider = taceo_nodes_common::web3::HttpRpcProviderBuilder::with_default_values([url])
-        .expect("can build provider builder")
-        .environment(taceo_nodes_common::Environment::Dev)
-        .build()
-        .expect("can build provider");
+    let provider =
+        taceo_oprf::nodes_common::web3::HttpRpcProviderBuilder::with_default_values([url])
+            .expect("can build provider builder")
+            .environment(taceo_oprf::nodes_common::Environment::Dev)
+            .build()
+            .expect("can build provider");
 
     let auth = dummy_auth();
     let error = relying_party(RpAccountType::Contract)
@@ -187,30 +188,25 @@ async fn verify_timeout() {
     assert!(matches!(error, Wip101Error::VerificationTimeout));
 }
 
-fn account_provider(
-    responses: impl IntoIterator<Item = Bytes>,
-) -> taceo_nodes_common::web3::HttpRpcProvider {
+/// A provider answering the single Multicall3 request of `erc165_supports_interface` with the
+/// given return data of its three `supportsInterface` probes, in this order:
+/// 1. the target interface (verifyRpRequest selector),
+/// 2. the ERC-165 conformance probe (0x01ffc9a7, must be supported),
+/// 3. the invalid-interface sanity probe (0xffffffff, must NOT be supported).
+fn account_provider(return_data: &[Bytes; 3]) -> taceo_oprf::nodes_common::web3::HttpRpcProvider {
     let asserter = Asserter::new();
-    for response in responses {
-        asserter.push_success(&response);
-    }
+    let response = Bytes::from((U256::ZERO, return_data.to_vec()).abi_encode_params());
+    asserter.push_success(&response);
     asserter.into()
 }
 
-// The FIFO Asserter responses answer the three `supportsInterface` probes of
-// `erc165_supports_interface` in its `tokio::join!` poll order:
-// 1. the target interface (verifyRpRequest selector),
-// 2. the ERC-165 conformance probe (0x01ffc9a7, must be supported),
-// 3. the invalid-interface sanity probe (0xffffffff, must NOT be supported).
-
 #[tokio::test]
 async fn account_check_compatible_contract() {
-    let supports_wip101 = Bytes::from(true.abi_encode());
-    let supports_erc165 = Bytes::from(true.abi_encode());
-    let supports_invalid_interface = Bytes::from(false.abi_encode());
     let account = super::account_check(
         Address::ZERO,
-        &account_provider([supports_wip101, supports_erc165, supports_invalid_interface]),
+        &account_provider(
+            &[true, true, false].map(|supported| Bytes::from(supported.abi_encode())),
+        ),
     )
     .await
     .expect("account check should succeed");
@@ -219,10 +215,9 @@ async fn account_check_compatible_contract() {
 
 #[tokio::test]
 async fn account_check_incompatible_contract() {
-    let no = Bytes::from(false.abi_encode());
     let account = super::account_check(
         Address::ZERO,
-        &account_provider([no.clone(), no.clone(), no]),
+        &account_provider(&[false; 3].map(|supported| Bytes::from(supported.abi_encode()))),
     )
     .await
     .expect("account check should succeed");
@@ -232,10 +227,9 @@ async fn account_check_incompatible_contract() {
 #[tokio::test]
 async fn account_check_eoa() {
     // Empty return data on all three probes means no code at the address.
-    let empty = Bytes::new();
     let account = super::account_check(
         Address::ZERO,
-        &account_provider([empty.clone(), empty.clone(), empty]),
+        &account_provider(&[const { Bytes::new() }; 3]),
     )
     .await
     .expect("account check should succeed");
