@@ -28,7 +28,7 @@ sol! {
 
 /// Answers whether a proof's root and Issuer key are trusted.
 pub trait Registries: Send + Sync + 'static {
-    /// Whether `root` is a valid, unexpired root of the `WorldIDRegistry` (WIP-202 §4.7 Root
+    /// Whether `root` is a valid, unexpired root of the `WorldIDRegistry` (WIP-202 §4.8 Root
     /// Freshness).
     ///
     /// # Errors

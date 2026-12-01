@@ -1,6 +1,6 @@
 //! The RP's policy for Proofs of Embedding Similarity, read from a JSON file.
 //!
-//! The policy names what the RP accepts beyond its own request (WIP-202 §4.8): the Flamingo
+//! The policy names what the RP accepts beyond its own request (WIP-202 §4.9): the Flamingo
 //! Verifier enclaves, the Engine configurations and the AAT values. See `policy.example.json`.
 
 use std::{collections::HashSet, fs, path::Path};

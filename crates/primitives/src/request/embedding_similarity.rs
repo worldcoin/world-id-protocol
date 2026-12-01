@@ -10,7 +10,7 @@ use crate::{
 use alloy_primitives::Bytes;
 use serde::{Deserialize, Serialize};
 
-/// The parameters only a Proof of Embedding Similarity request takes (WIP-202 §4.3).
+/// The parameters only a Proof of Embedding Similarity request takes (WIP-202 §4.4).
 ///
 /// The Credential policy and the `signal` are the request's single [`RequestItem`], and the
 /// request's `session_id` is the optional session.
@@ -24,10 +24,10 @@ pub struct EmbeddingSimilarityParams {
     /// user's World ID under WIP-107 (§4.5).
     pub action: FieldElement,
     /// `R(SHA-256(challenge))` of the RP's challenge image, which the RP computes itself, or
-    /// `None` for a proof without a challenge (WIP-202 §4.3).
+    /// `None` for a proof without a challenge (WIP-202 §4.4).
     pub challenge_hash: Option<FieldElement>,
     /// Whether the Authenticator sends the RP the live capture with the proof and discloses its
-    /// hash (WIP-202 §4.3).
+    /// hash (WIP-202 §4.4).
     pub return_live_capture: bool,
     /// The AAT requirements, if the RP states any.
     pub aat: Option<AatRequirements>,

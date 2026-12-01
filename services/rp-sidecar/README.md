@@ -11,7 +11,7 @@ The sidecar is stateless. It checks a proof against the request the RP issued, b
 1. Store every `ProofRequest` it issues, keyed by its `id`, until the request's `expires_at`. Each request has its own single-use `nonce`.
 2. When a proof arrives, look up the stored request by the response's `id`, and send that stored copy. Never send a request the client sent back.
 3. On `200`, consume the stored request atomically, for example with Redis `GETDEL`, and accept the proof only if this call removed it. A request accepts at most one proof ([WIP-201 §4.7](../../docs/WIPs/wip-201.md#47-consuming-flamingo-tokens) check 4). A user can obtain several valid proofs for one request, so skipping this step lets one request be redeemed more than once.
-4. Check that the challenge image behind `challenge_hash` is one the RP checked against the party it interacts with ([WIP-202 §4.8](../../docs/WIPs/wip-202.md#48-reference-verification) item 5).
+4. Check that the challenge image behind `challenge_hash` is one the RP checked against the party it interacts with ([WIP-202 §4.9](../../docs/WIPs/wip-202.md#49-reference-verification) item 5).
 
 ## API
 
@@ -25,7 +25,7 @@ The sidecar is stateless. It checks a proof against the request the RP issued, b
 }
 ```
 
-`request` and `response` are the protocol's JSON encodings of `ProofRequest` and `ProofResponse`, the same objects the RP sends to and receives from the Authenticator. `live_capture` is the hex-encoded image the Authenticator sent with the proof. Send it exactly when the request sets `return_live_capture`, and use the image only after a `200` ([WIP-202 §4.8 item 8](../../docs/WIPs/wip-202.md#48-reference-verification)).
+`request` and `response` are the protocol's JSON encodings of `ProofRequest` and `ProofResponse`, the same objects the RP sends to and receives from the Authenticator. `live_capture` is the hex-encoded image the Authenticator sent with the proof. Send it exactly when the request sets `return_live_capture`, and use the image only after a `200` ([WIP-202 §4.9 item 8](../../docs/WIPs/wip-202.md#49-reference-verification)).
 
 Every answer carries a `result`. Only `200` means the proof was accepted:
 
@@ -85,7 +85,7 @@ Metrics are off unless `TELEMETRY_METRICS_BACKEND` is set. The Prometheus export
 
 ### Policy
 
-The policy file holds what the RP accepts beyond its own request ([WIP-202 §4.8](../../docs/WIPs/wip-202.md#48-reference-verification)). Each RP sets its own. See [`policy.example.json`](policy.example.json).
+The policy file holds what the RP accepts beyond its own request ([WIP-202 §4.9](../../docs/WIPs/wip-202.md#49-reference-verification)). Each RP sets its own. See [`policy.example.json`](policy.example.json).
 
 | Field | Description |
 | --- | --- |
@@ -101,7 +101,7 @@ The sidecar refuses to start with a policy that:
 - requires an AAT but accepts none
 
 Keep these points in mind:
-- **Engine hashes.** Each one is `engine_config_hash(release_hash, pipeline_id, match_strictness)` for a release manifest that was verified under an active key of the manifest's `iss`. The sidecar does not read manifests. Compute the hashes with `world_id_rp::embedding_similarity::accepted_engine_configs`, or take them from the publisher of the Engine release. Remove a release's hashes when its manifest or key is revoked.
+- **Engine hashes.** Each one is `engine_config_hash(release_hash, pipeline_id, strictness)` for a WIP-202 pipeline of a release manifest that was verified under an active key of the manifest's `iss`. The sidecar does not read manifests. Compute the hashes with `world_id_rp::embedding_similarity::accepted_engine_configs`, or take them from the publisher of the Engine release. Remove a release's hashes when its manifest or key is revoked.
 - **AAT requirement.** `aat.required` decides whether an AAT is required, whatever the request's own `aat` says. An RP that asks for an AAT in its requests must also set it here.
 - **Releases.** Each Flamingo Verifier or Engine release changes these values. Add a new release's values before Flamingo starts serving it, and remove the old values afterwards.
 

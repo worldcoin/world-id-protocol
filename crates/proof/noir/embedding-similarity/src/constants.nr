@@ -3,8 +3,10 @@
 // Domain separators are the ASCII bytes of the quoted tag read as a big-endian
 // integer (all tags are shorter than 31 bytes, so no reduction occurs).
 
-/// `compare_sources` WIP-202 fixes: compared entry 1 is pipeline input 0, the others are references.
-pub global COMPARE_SOURCES: u32 = 256;
+/// The WIP-201 `pipeline_type` WIP-202 requires: the hash of
+/// `WORLD-ID/WIP-202/FLAMINGO-TYPE/V1<3>(credential_thumbnail#,live_capture#,challenge#?,live_capture_evidence*)` (WIP-202 §4.3).
+pub global PIPELINE_TYPE: Field =
+    0x0f1b993ba4ba5f2cddda44b7eec83b30e69b56dab590d26dcd2584c0399e1529;
 
 /// Credential claim holding the PCP `hashes.json` commitment.
 pub global CLAIM_INDEX: u32 = 0;
@@ -29,7 +31,7 @@ pub global NUM_CHUNKS: u32 = (MAX_HASHES_JSON_BYTES + CHUNK_BYTES - 1) / CHUNK_B
 /// Chunks spanned by the 83-byte thumbnail window (delimiter, key, digest, quote).
 pub global WINDOW_CHUNKS: u32 = 4;
 
-/// Chunk slots of `hashes_json`, `⌈MAX_HASHES_JSON_BYTES / 31⌉` as WIP-202 §4.5 specifies. The
+/// Chunk slots of `hashes_json`, `⌈MAX_HASHES_JSON_BYTES / 31⌉` as WIP-202 §4.6 specifies. The
 /// thumbnail window needs no slack: `digest_offset + 64 < len` keeps its last chunk below
 /// `NUM_CHUNKS`.
 pub global CHUNK_SLOTS: u32 = NUM_CHUNKS;

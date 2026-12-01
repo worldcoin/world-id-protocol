@@ -40,7 +40,7 @@ pub(super) struct VerifyRequest {
     live_capture: Option<Bytes>,
 }
 
-/// Verifies a Proof of Embedding Similarity under WIP-202 §4.8 and answers `200` only if it is
+/// Verifies a Proof of Embedding Similarity under WIP-202 §4.9 and answers `200` only if it is
 /// accepted.
 ///
 /// The caller MUST send the request from its own store, and consume the stored request on `200`
@@ -346,6 +346,7 @@ mod tests {
                     disclosed_live_capture_hash: FieldElement::ZERO,
                     flamingo_verifier_key: verifier_key.clone(),
                     engine_config_hash: FieldElement::from(ENGINE_CONFIG_HASH),
+                    strictness: 2,
                     aat: None,
                     merkle_root: FieldElement::from(11u64),
                     cred_pk: EdDSAPrivateKey::random(&mut rng).public(),
