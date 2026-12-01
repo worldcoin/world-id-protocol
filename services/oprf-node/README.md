@@ -31,16 +31,22 @@ pre-releases on GitHub and do not receive the `latest` Docker tag.
 
 The image is built from `services/oprf-node/Dockerfile` on [StageX](https://stagex.tools), a
 full-source-bootstrapped, digest-pinned musl/LLVM toolchain. The image manifest digest is a pure
-function of the git commit: the `Build OPRF Node Docker Image` workflow builds the image on two
+function of the git commit and the platform: the `Build OPRF Node Docker Image` workflow builds the image on two
 independent runners with no cache, refuses to push unless both digests match, and pushes the OCI
 layout as-is with `crane` so the registry digest equals the locally computed one.
+
+`linux/amd64` and `linux/arm64` are published as separate single-platform images: amd64 under the
+plain tags (`vX.Y.Z`, `latest`, `sha-…`), arm64 under the same tags with an `-arm64` suffix. StageX
+only publishes amd64 toolchain images, so arm64 is cross-compiled and both platforms build on an
+amd64 host.
 
 To reproduce a published image, use the run summary of the workflow run that built it: it contains
 the agreed digest, a `docker buildx create` command for the pinned BuildKit, and a copy-paste
 rebuild command including the OCI labels, which are part of the image config and therefore of
 the digest.
 
-To compare two local builders without those labels (linux/amd64, BuildKit v0.33.1):
+To compare two local builders without those labels (BuildKit v0.33.1; use `--platform linux/arm64`
+for the arm64 image):
 
 ```sh
 SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct) docker buildx build \

@@ -1,7 +1,12 @@
 # Reproducible image pipeline for the OPRF node (services/oprf-node/Dockerfile).
 # Two independent runners build the image with no cache, the manifest digests
 # must match, and only then is the OCI layout pushed as-is (crane preserves
-# blobs, so the registry digest equals the locally computed one). linux/amd64 only.
+# blobs, so the registry digest equals the locally computed one).
+#
+# Each platform is built, verified and pushed on its own as a single-platform
+# image, so the measured digest of one never depends on the other. amd64 keeps
+# the plain tags, arm64 gets a `-arm64` suffix. All builds run on amd64
+# runners: the Dockerfile cross-compiles arm64.
 name: Build OPRF Node Docker Image
 
 on:
@@ -31,18 +36,22 @@ env:
 
 jobs:
   build:
-    name: Build (${{ matrix.builder }})
+    name: Build (${{ matrix.arch }}, ${{ matrix.builder }})
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
+        arch: [amd64, arm64]
+        builder: [primary, verify]
         include:
           - builder: primary
             runner: ubuntu-latest
           - builder: verify
             runner: ubuntu-22.04
     runs-on: ${{ matrix.runner }}
+    env:
+      TAG_SUFFIX: ${{ matrix.arch != 'amd64' && format('-{0}', matrix.arch) || '' }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 https://github.com/actions/checkout/releases/tag/v7.0.1
@@ -72,9 +81,9 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=latest,enable=${{ steps.tag.outputs.is_stable == 'true' }}
-            type=sha
-            type=raw,value=${{ steps.tag.outputs.version }},enable=${{ steps.tag.outputs.version != '' }}
+            type=raw,value=latest${{ env.TAG_SUFFIX }},enable=${{ steps.tag.outputs.is_stable == 'true' }}
+            type=sha,suffix=${{ env.TAG_SUFFIX }}
+            type=raw,value=${{ steps.tag.outputs.version }}${{ env.TAG_SUFFIX }},enable=${{ steps.tag.outputs.version != '' }}
           # Labels end up in the image config and thus in the digest: the
           # default `created` label is the wall clock, pin it to the commit date.
           labels: |
@@ -92,7 +101,7 @@ jobs:
         with:
           context: .
           file: ${{ env.DOCKERFILE }}
-          platforms: linux/amd64
+          platforms: linux/${{ matrix.arch }}
           labels: ${{ steps.meta.outputs.labels }}
           provenance: false
           sbom: false
@@ -110,7 +119,7 @@ jobs:
       - name: Upload digest
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 https://github.com/actions/upload-artifact/releases/tag/v7.0.2
         with:
-          name: oprf-node-digest-${{ matrix.builder }}
+          name: oprf-node-${{ matrix.arch }}-digest-${{ matrix.builder }}
           path: ${{ runner.temp }}/digest-${{ matrix.builder }}.txt
           if-no-files-found: error
           retention-days: 1
@@ -128,7 +137,7 @@ jobs:
         if: matrix.builder == 'primary'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 https://github.com/actions/upload-artifact/releases/tag/v7.0.2
         with:
-          name: oprf-node-oci
+          name: oprf-node-${{ matrix.arch }}-oci
           path: ${{ runner.temp }}/oci
           if-no-files-found: error
           retention-days: 1
@@ -137,7 +146,7 @@ jobs:
         if: matrix.builder == 'primary'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 https://github.com/actions/upload-artifact/releases/tag/v7.0.2
         with:
-          name: oprf-node-tags
+          name: oprf-node-${{ matrix.arch }}-tags
           path: |
             ${{ runner.temp }}/tags.txt
             ${{ runner.temp }}/labels.txt
@@ -146,8 +155,14 @@ jobs:
           retention-days: 1
 
   push:
-    name: Verify and Push
+    name: Verify and Push (${{ matrix.arch }})
     needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    env:
+      PREFIX: oprf-node-${{ matrix.arch }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -158,14 +173,14 @@ jobs:
       - name: Download build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 https://github.com/actions/download-artifact/releases/tag/v8.0.2
         with:
-          pattern: oprf-node-*
+          pattern: ${{ env.PREFIX }}-*
           path: ${{ runner.temp }}/in
 
       - name: Verify both builders produced the same digest
         run: |
           cd "${{ runner.temp }}/in"
-          primary="$(cat oprf-node-digest-primary/digest-primary.txt)"
-          verify="$(cat oprf-node-digest-verify/digest-verify.txt)"
+          primary="$(cat "$PREFIX-digest-primary/digest-primary.txt")"
+          verify="$(cat "$PREFIX-digest-verify/digest-verify.txt")"
           echo "primary: $primary"
           echo "verify:  $verify"
           if [[ "$primary" != "$verify" ]]; then
@@ -173,7 +188,7 @@ jobs:
             exit 1
           fi
           echo "EXPECTED_DIGEST=$primary" >> "$GITHUB_ENV"
-          echo "OCI_DIR=${{ runner.temp }}/in/oprf-node-oci" >> "$GITHUB_ENV"
+          echo "OCI_DIR=${{ runner.temp }}/in/$PREFIX-oci" >> "$GITHUB_ENV"
 
       - name: Set up crane
         uses: imjasonh/setup-crane@feee3b6bb0d4c68370f256a4502498c9227e5c6b # v0.7 https://github.com/imjasonh/setup-crane/releases/tag/v0.7
@@ -198,7 +213,7 @@ jobs:
               echo "::error::Registry digest $pushed differs from built digest $EXPECTED_DIGEST" >&2
               exit 1
             fi
-          done < "${{ runner.temp }}/in/oprf-node-tags/tags.txt"
+          done < "${{ runner.temp }}/in/$PREFIX-tags/tags.txt"
 
       - name: Attest
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2 https://github.com/actions/attest-build-provenance/releases/tag/v4.2.2
@@ -209,7 +224,7 @@ jobs:
 
       - name: Summary
         run: |
-          meta="${{ runner.temp }}/in/oprf-node-tags"
+          meta="${{ runner.temp }}/in/$PREFIX-tags"
           # Labels are part of the image config, so the rebuild command must
           # carry them; single-quote each one for the shell.
           labels=""
@@ -219,7 +234,7 @@ jobs:
             labels+=" --label '$q'"
           done < "$meta/labels.txt"
           {
-            echo "### world-id-oprf-node"
+            echo "### world-id-oprf-node (linux/${{ matrix.arch }})"
             echo
             echo "Reproducible digest (two runners agreed): \`$EXPECTED_DIGEST\`"
             echo
@@ -229,9 +244,9 @@ jobs:
             echo "docker buildx create --name repro --driver docker-container --driver-opt image=${{ env.BUILDKIT_IMAGE }} --use"
             echo '```'
             echo
-            echo "Rebuild from a checkout of \`${{ github.sha }}\` with that builder active:"
+            echo "Rebuild from a checkout of \`${{ github.sha }}\` with that builder active, on an amd64 host (arm64 is cross-compiled):"
             echo
             echo '```sh'
-            echo "SOURCE_DATE_EPOCH=$(cat "$meta/source-date-epoch.txt") docker buildx build --platform linux/amd64 --provenance=false --sbom=false --no-cache --build-arg GIT_HASH=${{ github.sha }}${labels} --output type=oci,dest=out,tar=false,rewrite-timestamp=true,force-compression=true,oci-mediatypes=true -f ${{ env.DOCKERFILE }} ."
+            echo "SOURCE_DATE_EPOCH=$(cat "$meta/source-date-epoch.txt") docker buildx build --platform linux/${{ matrix.arch }} --provenance=false --sbom=false --no-cache --build-arg GIT_HASH=${{ github.sha }}${labels} --output type=oci,dest=out,tar=false,rewrite-timestamp=true,force-compression=true,oci-mediatypes=true -f ${{ env.DOCKERFILE }} ."
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
