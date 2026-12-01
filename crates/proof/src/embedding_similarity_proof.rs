@@ -1093,9 +1093,9 @@ mod tests {
             .embedding_similarity_verifier()
             .expect("embedded verifier loads");
 
-        // 20 public parameters, two of which are public keys.
-        assert_eq!(prover.r1cs.num_public_inputs, 22);
-        assert_eq!(verifier.r1cs.num_public_inputs, 22);
+        // 21 public parameters, two of which are public keys.
+        assert_eq!(prover.r1cs.num_public_inputs, 23);
+        assert_eq!(verifier.r1cs.num_public_inputs, 23);
         assert_eq!(verifier.r1cs.hash(), prover.r1cs.hash());
     }
 
