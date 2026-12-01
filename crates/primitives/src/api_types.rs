@@ -536,6 +536,48 @@ pub struct IndexerBilledRpsResponse {
     pub billed_rp_ids: Vec<crate::rp::RpId>,
 }
 
+/// Query for an RP's WIP-107 capacity in one billing period.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(IntoParams))]
+#[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
+pub struct IndexerBillingCapacityQuery {
+    /// The RP, e.g. `rp_0e1b29eca4c4f8c0`.
+    #[cfg_attr(feature = "openapi", param(value_type = String))]
+    pub rp_id: crate::rp::RpId,
+    /// The period's start, 00:00:00 AoE on a month's first day, in Unix seconds.
+    pub period_start: u64,
+}
+
+/// An RP's capacity in one billing period, as `getPeriodCapacity` reports it at `block_number`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct IndexerBillingCapacityResponse {
+    /// The chain hosting the Billing Contract.
+    pub chain_id: u64,
+    /// The Billing Contract.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub billing_contract: Address,
+    /// The block the capacity was read at.
+    pub block_number: u64,
+    /// The RP.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub rp_id: crate::rp::RpId,
+    /// The period's start, in Unix seconds.
+    pub period_start: u64,
+    /// The registrations purchased for the period.
+    pub capacity: u64,
+    /// The registrations already made in the period.
+    pub registered_count: u64,
+}
+
+impl IndexerBillingCapacityResponse {
+    /// Whether the period accepts another registration.
+    #[must_use]
+    pub const fn has_capacity_left(&self) -> bool {
+        self.registered_count < self.capacity
+    }
+}
+
 /// Response containing the recovery agent from the indexer.
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -679,6 +721,8 @@ pub enum IndexerErrorCode {
     /// The indexer's Billing Contract sync has fallen behind; the billed RPs it holds may be
     /// stale.
     BillingSyncStale,
+    /// The billing period start is not 00:00:00 AoE on a month's first day.
+    InvalidBillingPeriod,
 }
 
 /// Gateway error codes.

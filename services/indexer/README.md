@@ -56,6 +56,14 @@ The sync runs on its own checkpoint (`billing_sync_checkpoints`), independent of
 - A changed `BILLING_START_BLOCK`, or an RPC on another chain, restarts the sync from scratch.
 - RPC and database failures are retried with exponential backoff and jitter, and counted in `billing.sync_errors`; `billing.synced_block` and `billing.reorgs` track progress.
 
+The HTTP modes also serve an RP's capacity in one billing period at `GET /billing/capacity?rp_id=rp_000000000000002a&period_start=1796126400`, read live from `getPeriodCapacity` at the latest block, so it does not depend on the sync:
+
+```json
+{ "chain_id": 480, "billing_contract": "0x…", "block_number": 23001234, "rp_id": "rp_000000000000002a", "period_start": 1796126400, "capacity": 3, "registered_count": 1 }
+```
+
+Authenticators read it to choose the period they register in, since one RP request authorizes only one billing query (WIP-107 §4.6). A `period_start` that is not 00:00:00 AoE on a month's first day answers `400 invalid_billing_period`; without `BILLING_ADDRESS` the endpoint answers `404`, and an RPC failure `500`.
+
 ### Reorg Handling
 
 Reorgs are detected during batch commit in two ways:
