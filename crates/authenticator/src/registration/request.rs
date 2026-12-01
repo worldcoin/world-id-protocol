@@ -8,13 +8,13 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use sha2::{Digest as _, Sha256};
 use world_id_primitives::{
     FieldElement, PrimitiveError,
-    authenticator_message::{MessageError, MethodName, Request, Value},
+    authenticator_message::{MessageError, MethodName, Request},
     poseidon::{self, ds},
     serde_utils::deserialize_present,
 };
 
 use super::{
-    MAX_REQUEST_SIZE, reject_tags,
+    MAX_REQUEST_SIZE,
     session::{RequestId, ResponsePublicKey},
 };
 
@@ -134,8 +134,7 @@ impl fmt::Debug for RegistrationDigest {
 
 /// The `params` of a `worldid_auth_v1_register` request.
 ///
-/// Decode received params with [`RegistrationRequest::decode`]. The `Deserialize` impl alone
-/// skips CBOR tags, which WIP-109 payloads must not contain.
+/// Decode received params with [`RegistrationRequest::decode`].
 ///
 /// Decoding only checks encodings and bounds. The Approving Authenticator still has to compare
 /// [`RegistrationRequest::digest`] with the digest from the Pairing URI and verify the signature
@@ -233,22 +232,15 @@ impl RegistrationRequest {
 
     /// Decodes the `params` of a received registration request from the request's plaintext.
     ///
-    /// The Approving Authenticator decodes the plaintext as a [`Request<Value>`] first, so that
-    /// it can answer an invalid request with its `id`, and calls this once the `id` and `method`
-    /// are checked.
+    /// The Approving Authenticator decodes the plaintext as a [`Request<Value>`](Request) first,
+    /// so that it can answer an invalid request with its `id`, and calls this once the `id` and
+    /// `method` are checked.
     ///
     /// # Errors
     ///
     /// Returns a [`MessageError`] if the plaintext is not a single request of at most 4 KiB
-    /// (WIP-109 §3.5), or if its `params` are missing, contain a CBOR tag at any depth or do not
-    /// match the request schema.
+    /// (WIP-109 §3.5), or if its `params` are missing or do not match the request schema.
     pub fn decode(plaintext: &[u8]) -> Result<Self, MessageError> {
-        // Neither pass suffices alone: typed decoding skips tags, and a `Value` turns bignums
-        // into plain integers, which only the typed `deserialize_unsigned` rejects.
-        let raw: Request<Value> = Request::decode(plaintext, MAX_REQUEST_SIZE)?;
-        if let Some(params) = &raw.params {
-            reject_tags(params)?;
-        }
         RegisterRequestMessage::decode(plaintext, MAX_REQUEST_SIZE)?
             .params
             .ok_or_else(|| MessageError::Deserialize(serde::de::Error::missing_field("params")))
@@ -468,6 +460,8 @@ mod xwing_pubkey {
 mod tests {
     use test_case::test_case;
 
+    use world_id_primitives::authenticator_message::Value;
+
     use super::*;
     use crate::registration::{PairingSecret, ResponseSecretKey};
 
@@ -671,15 +665,16 @@ mod tests {
         assert!(rejection.to_string().contains("missing field `params`"));
     }
 
-    #[test]
-    fn decode_rejects_tagged_params() {
-        let tagged = Value::Tag(55799, Box::new(admin_params()));
-        let rejection = decode_params(&tagged).unwrap_err();
-        assert!(rejection.to_string().contains("must not contain CBOR tags"));
+    #[test_case(Value::Tag(55799, Box::new(admin_params())), admin_params(); "tagged params")]
+    #[test_case(params_with("name", Some(Value::Tag(0, Box::new("phone".into())))),
+                params_with("name", Some("phone".into())); "tagged name")]
+    fn decode_accepts_tags_around_text_and_maps(tagged: Value, plain: Value) {
+        assert_eq!(
+            decode_params(&tagged).unwrap(),
+            decode_params(&plain).unwrap()
+        );
     }
 
-    #[test_case("name", Some(Value::Tag(0, Box::new("phone".into()))),
-                "must not contain CBOR tags"; "tagged name")]
     #[test_case("name", Some(Value::Null), "invalid type: null"; "null name")]
     #[test_case("name", Some("x".repeat(65).into()), "at most 64 bytes"; "long name")]
     #[test_case("new_authenticator_address", Some(Value::Null),
