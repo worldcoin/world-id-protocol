@@ -16,6 +16,10 @@
 //! request's params are decoded with [`RegistrationRequest::decode`] and a received
 //! response with [`decode_response`], which add the WIP-109 payload rules to the WIP-105
 //! envelope.
+//!
+//! CBOR tags are accepted where WIP-109 does not forbid them: a tag around a text string, array
+//! or map is skipped. Integer and byte-string fields still reject tags, so a bignum never
+//! passes for an integer.
 
 mod pairing_uri;
 mod request;

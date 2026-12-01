@@ -747,6 +747,11 @@ mod tests {
                 "expected a CBOR unsigned integer"; "tagged pubkey id")]
     #[test_case(result_with_indexes(42.into(), (u64::from(u32::MAX) + 1).into()),
                 "exceeds the field width"; "pubkey id wider than u32")]
+    #[test_case(result_with("authenticators", Value::Array(vec![Value::Map(vec![
+                    ("pubkey_id".into(), Value::Tag(2, Box::new(Value::Bytes(vec![1])))),
+                    ("name".into(), "phone".into()),
+                ])])),
+                "expected a CBOR unsigned integer"; "bignum known pubkey id")]
     #[test_case(result_with("authenticators", Value::Null),
                 "invalid type: null"; "null authenticators")]
     #[test_case(result_with("vault", Value::Null), "invalid type: null"; "null vault")]
