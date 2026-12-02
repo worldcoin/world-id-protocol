@@ -13,7 +13,7 @@ pub use world_id_authenticator::{
     AccountAuthenticators, Authenticator, AuthenticatorError, CredentialInput,
     EmbeddingSimilarityImages, FlamingoAttempt, FlamingoResult, InitializingAuthenticator,
     LiveCapture, OhttpClientConfig, OnchainKeyRepresentable, ProofResult, ROLE_LIVE_CAPTURE,
-    ROLE_LIVE_CAPTURE_EVIDENCE, flamingo_request, registration,
+    ROLE_LIVE_CAPTURE_EVIDENCE, flamingo_pipelines, flamingo_request, registration,
 };
 
 /// Re-export registry contract bindings for convenience

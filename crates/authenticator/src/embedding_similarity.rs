@@ -115,6 +115,22 @@ const MAX_RESPONSE_SLOTS: usize = 8;
 /// runs ahead of it.
 const REQUEST_LIFETIME: u64 = MAX_REQUEST_LIFETIME / 2;
 
+/// The WIP-202 pipelines in `release` that offer `strictness` and stay within
+/// [`MAX_RESPONSE_SLOTS`] (WIP-201 §4.7 items 2–3).
+///
+/// The Authenticator selects one per its own policy (e.g. device capabilities or media types),
+/// captures its inputs, and passes its `pipeline_id` to [`flamingo_request`].
+pub fn flamingo_pipelines(
+    release: &ReleaseManifest,
+    strictness: u8,
+) -> impl Iterator<Item = &Pipeline> {
+    release
+        .payload()
+        .pipelines
+        .iter()
+        .filter(move |pipeline| is_usable_pipeline(pipeline) && pipeline.has_strictness(strictness))
+}
+
 /// Builds a Flamingo request (WIP-201 §4.5.1) for a Proof of Embedding Similarity request, with a
 /// `nonce` derived from a fresh salt.
 ///
@@ -123,9 +139,9 @@ const REQUEST_LIFETIME: u64 = MAX_REQUEST_LIFETIME / 2;
 /// a failed capture or a billing rejection is a new request within the same RP request (WIP-201
 /// §4.7). Keep the returned salt for the [`FlamingoResult`].
 ///
-/// The pipeline is the first in `release` of [`PIPELINE_TYPE`] that lists `strictness` and whose
-/// `live` and `evidence` inputs have the roles and labels of `images.live_captures`, in any order,
-/// so only the release, not the Verifier, picks it. The result carries no
+/// The caller chooses `pipeline_id` (e.g. from [`flamingo_pipelines`]) per its own policy (WIP-201
+/// §4.7 item 2) and supplies `images.live_captures` matching that pipeline's `live_capture` and
+/// `live_capture_evidence` inputs by role and label, in any order. The result carries no
 /// `aat_inputs`: an AAT signs the request's [`Request::cdh`], so the caller obtains one for this
 /// request and sets it afterwards.
 ///
@@ -134,6 +150,7 @@ const REQUEST_LIFETIME: u64 = MAX_REQUEST_LIFETIME / 2;
 /// - `release`: the release manifest the Verifier's attestation binds (WIP-201 §4.7). The
 ///   attestation binds the manifest but does not vouch for it, so it MUST also verify under a
 ///   release key of an Engine Provider the caller trusts (§4.4.3).
+/// - `pipeline_id`: the chosen pipeline in `release` (WIP-201 §4.7 item 2).
 /// - `strictness`: the level to run at (WIP-202 §4.4).
 /// - `images`: the entries to compare; the challenge must be present exactly when the request
 ///   has a `challenge_hash`, and hash to it.
@@ -144,14 +161,18 @@ const REQUEST_LIFETIME: u64 = MAX_REQUEST_LIFETIME / 2;
 ///
 /// # Errors
 /// - [`AuthenticatorError::PrimitiveError`] if the request is not a valid Proof of Embedding
-///   Similarity request, or the challenge does not match its `challenge_hash`.
-/// - [`AuthenticatorError::NoFlamingoPipeline`] if `release` has no pipeline for the captures.
-/// - [`AuthenticatorError::StrictnessNotOffered`] if none of those lists `strictness`.
+///   Similarity request, the challenge does not match its `challenge_hash`, or
+///   `images.live_captures` does not match the chosen pipeline's inputs.
+/// - [`AuthenticatorError::InvalidFlamingoPipeline`] if `pipeline_id` is missing from `release`,
+///   does not have [`PIPELINE_TYPE`], or lists more than [`MAX_RESPONSE_SLOTS`] response slots.
+/// - [`AuthenticatorError::StrictnessNotOffered`] if the chosen pipeline does not list
+///   `strictness`.
 /// - [`AuthenticatorError::FlamingoRequest`] if the request has expired at `now`, or an entry is
 ///   out of bounds.
 pub fn flamingo_request(
     proof_request: &ProofRequest,
     release: &ReleaseManifest,
+    pipeline_id: u16,
     strictness: u8,
     images: EmbeddingSimilarityImages,
     billing_nullifier: FieldElement,
@@ -161,6 +182,7 @@ pub fn flamingo_request(
     let request = flamingo_request_with_salt(
         proof_request,
         release,
+        pipeline_id,
         strictness,
         images,
         billing_nullifier,
@@ -194,9 +216,14 @@ impl std::fmt::Debug for FlamingoAttempt {
 }
 
 /// [`flamingo_request`] with a given `nonce_salt`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal test seam for nonce_salt"
+)]
 fn flamingo_request_with_salt(
     proof_request: &ProofRequest,
     release: &ReleaseManifest,
+    pipeline_id: u16,
     strictness: u8,
     images: EmbeddingSimilarityImages,
     billing_nullifier: FieldElement,
@@ -216,7 +243,15 @@ fn flamingo_request_with_salt(
         }
         .into());
     }
-    let pipeline = pipeline_for(release, &images.live_captures, strictness)?;
+    let pipeline = pipeline_for(release, pipeline_id, strictness)?;
+    if !matches_captures(pipeline, &images.live_captures) {
+        return Err(PrimitiveError::InvalidInput {
+            attribute: "live_captures".to_string(),
+            reason: "must match the pipeline's live_capture and live_capture_evidence inputs by role and label"
+                .to_string(),
+        }
+        .into());
+    }
     let expires_at = proof_request
         .expires_at
         .min(now.saturating_add(REQUEST_LIFETIME));
@@ -224,7 +259,7 @@ fn flamingo_request_with_salt(
         return Err(RequestError::OutOfBounds("expires_at").into());
     }
 
-    // One entry per input, in input order; `pipeline_for` matched each capture to the input of
+    // One entry per input, in input order; `matches_captures` matched each capture to the input of
     // its role and label.
     let mut credential = Some(images.credential_image);
     let mut challenge = images.challenge;
@@ -257,32 +292,49 @@ fn flamingo_request_with_salt(
     )?)
 }
 
-/// The first pipeline of [`PIPELINE_TYPE`] that takes exactly `captures` and lists `strictness`.
-fn pipeline_for<'a>(
-    release: &'a ReleaseManifest,
-    captures: &[LiveCapture],
+/// Validates that `pipeline_id` names a usable WIP-202 pipeline in `release` that lists
+/// `strictness` (WIP-201 §4.7 items 2–3).
+fn pipeline_for(
+    release: &ReleaseManifest,
+    pipeline_id: u16,
     strictness: u8,
-) -> Result<&'a Pipeline, AuthenticatorError> {
-    let mut candidates = release
-        .payload()
-        .pipelines
-        .iter()
-        .filter(|pipeline| takes_captures(pipeline, captures))
-        .peekable();
-    if candidates.peek().is_none() {
-        return Err(AuthenticatorError::NoFlamingoPipeline);
+) -> Result<&Pipeline, AuthenticatorError> {
+    let pipeline =
+        release
+            .pipeline(pipeline_id)
+            .ok_or(AuthenticatorError::InvalidFlamingoPipeline {
+                pipeline_id,
+                reason: "not found in release",
+            })?;
+    if pipeline.type_string != PIPELINE_TYPE {
+        return Err(AuthenticatorError::InvalidFlamingoPipeline {
+            pipeline_id,
+            reason: "not a WIP-202 pipeline",
+        });
     }
-    candidates
-        .find(|pipeline| pipeline.has_strictness(strictness))
-        .ok_or(AuthenticatorError::StrictnessNotOffered(strictness))
+    if pipeline.response_slots.0.len() > MAX_RESPONSE_SLOTS {
+        return Err(AuthenticatorError::InvalidFlamingoPipeline {
+            pipeline_id,
+            reason: "exceeds maximum response slots",
+        });
+    }
+    if !pipeline.has_strictness(strictness) {
+        return Err(AuthenticatorError::StrictnessNotOffered(strictness));
+    }
+    Ok(pipeline)
 }
 
-/// Whether `pipeline` is of [`PIPELINE_TYPE`], its inputs other than the credential and the
-/// challenge are those of `captures`' roles and labels, in any order, and its response timing
-/// stays within [`MAX_RESPONSE_SLOTS`].
-// TODO: also skip pipelines whose `media_types` exclude the entries' formats. The images carry
-// no media type yet; a pipeline that cannot read one fails at the Engine, closed.
-fn takes_captures(pipeline: &Pipeline, captures: &[LiveCapture]) -> bool {
+/// Whether `pipeline` is a WIP-202 pipeline whose response timing stays within
+/// [`MAX_RESPONSE_SLOTS`] (WIP-201 §4.7 items 2–3).
+fn is_usable_pipeline(pipeline: &Pipeline) -> bool {
+    pipeline.type_string == PIPELINE_TYPE && pipeline.response_slots.0.len() <= MAX_RESPONSE_SLOTS
+}
+
+/// Whether `captures` fill `pipeline`'s inputs other than the credential and the challenge, one
+/// per `(role, label)` in any order.
+// TODO: also check `media_types` against the entries' formats once images carry a media type;
+// until then a pipeline that cannot read one fails at the Engine, closed.
+fn matches_captures(pipeline: &Pipeline, captures: &[LiveCapture]) -> bool {
     let live_inputs: Vec<_> = pipeline
         .inputs
         .iter()
@@ -290,9 +342,7 @@ fn takes_captures(pipeline: &Pipeline, captures: &[LiveCapture]) -> bool {
         .collect();
     // A release names each input by role and label (WIP-201 §4.4.3), so with equal counts every
     // input matched means every capture is used exactly once.
-    pipeline.type_string == PIPELINE_TYPE
-        && pipeline.response_slots.0.len() <= MAX_RESPONSE_SLOTS
-        && live_inputs.len() == captures.len()
+    live_inputs.len() == captures.len()
         && live_inputs
             .iter()
             .all(|input| captures.iter().any(|capture| capture.fills(input)))
@@ -865,7 +915,10 @@ mod tests {
     fn light_guard(pipeline_id: u16) -> Pipeline {
         pipeline(
             pipeline_id,
-            &[(ROLE_LIVE_CAPTURE, "lit_frame"), (ROLE_LIVE_CAPTURE_EVIDENCE, "unlit_frame")],
+            &[
+                (ROLE_LIVE_CAPTURE, "lit_frame"),
+                (ROLE_LIVE_CAPTURE_EVIDENCE, "unlit_frame"),
+            ],
         )
     }
 
@@ -890,12 +943,14 @@ mod tests {
     fn build_with(
         proof_request: &ProofRequest,
         release: &ReleaseManifest,
+        pipeline_id: u16,
         strictness: u8,
         images: EmbeddingSimilarityImages,
     ) -> Result<Request, AuthenticatorError> {
         flamingo_request_with_salt(
             proof_request,
             release,
+            pipeline_id,
             strictness,
             images,
             FieldElement::from(11u64),
@@ -904,8 +959,12 @@ mod tests {
         )
     }
 
-    fn build(release: &ReleaseManifest, strictness: u8) -> Result<Request, AuthenticatorError> {
-        build_with(&proof_request(), release, strictness, images())
+    fn build(
+        release: &ReleaseManifest,
+        pipeline_id: u16,
+        strictness: u8,
+    ) -> Result<Request, AuthenticatorError> {
+        build_with(&proof_request(), release, pipeline_id, strictness, images())
     }
 
     fn entry_hashes(request: &Request, release: &ReleaseManifest) -> [FieldElement; MAX_COMMITTED] {
@@ -918,10 +977,37 @@ mod tests {
     }
 
     #[test]
+    fn flamingo_pipelines_lists_usable_wip202_pipelines_for_strictness() {
+        let mut slow = front_frame(1);
+        slow.response_slots = ResponseSlots((1..=9).map(|i| i * 1000).collect());
+        let mut other_type = front_frame(2);
+        other_type.type_string =
+            "OTHER<3>(credential_thumbnail#,live_capture#,challenge#?,live_capture_evidence*)"
+                .into();
+        let mut strict_only = front_frame(3);
+        strict_only.strictness_levels = vec![2];
+        let release = release(vec![
+            slow,
+            other_type,
+            strict_only,
+            front_frame(4),
+            light_guard(5),
+        ]);
+
+        let ids = |strictness| -> Vec<u16> {
+            flamingo_pipelines(&release, strictness)
+                .map(|pipeline| pipeline.pipeline_id)
+                .collect()
+        };
+        assert_eq!(ids(1), vec![4, 5]);
+        assert_eq!(ids(2), vec![3, 4, 5]);
+        assert_eq!(ids(3), Vec::<u16>::new());
+    }
+
+    #[test]
     fn the_request_fills_entries_in_input_order() {
-        // Only the second pipeline takes a single front frame.
         let release = release(vec![light_guard(1), front_frame(2)]);
-        let request = build(&release, 2).unwrap();
+        let request = build(&release, 2, 2).unwrap();
         let payload = request.payload().unwrap();
         assert_eq!((payload.pipeline_id, payload.strictness), (2, 2));
         assert_eq!(
@@ -946,8 +1032,17 @@ mod tests {
     }
 
     #[test]
+    fn caller_can_select_among_pipelines_with_the_same_inputs() {
+        let release = release(vec![front_frame(1), front_frame(2)]);
+        for pipeline_id in [1, 2] {
+            let request = build(&release, pipeline_id, 1).unwrap();
+            assert_eq!(request.payload().unwrap().pipeline_id, pipeline_id);
+        }
+    }
+
+    #[test]
     fn aud_nonce_and_expiry_come_from_the_proof_request() {
-        let request = build(&release(vec![front_frame(1)]), 1).unwrap();
+        let request = build(&release(vec![front_frame(1)]), 1, 1).unwrap();
         assert_eq!(request.aud, FieldElement::from(1_928_118u64));
         assert_eq!(
             request.nonce,
@@ -964,6 +1059,7 @@ mod tests {
             flamingo_request(
                 &proof_request(),
                 &release,
+                1,
                 1,
                 images(),
                 FieldElement::from(11u64),
@@ -991,7 +1087,7 @@ mod tests {
         let release = release(vec![front_frame(1)]);
         let mut proof_request = proof_request();
         proof_request.expires_at = NOW + 3600;
-        let request = build_with(&proof_request, &release, 1, images()).unwrap();
+        let request = build_with(&proof_request, &release, 1, 1, images()).unwrap();
         assert_eq!(request.expires_at, NOW + REQUEST_LIFETIME);
         let verifier_behind = NOW - (MAX_REQUEST_LIFETIME - REQUEST_LIFETIME);
         assert_eq!(request.check_expiry(verifier_behind), Ok(()));
@@ -999,7 +1095,7 @@ mod tests {
 
         proof_request.expires_at = NOW;
         assert!(matches!(
-            build_with(&proof_request, &release, 1, images()),
+            build_with(&proof_request, &release, 1, 1, images()),
             Err(AuthenticatorError::FlamingoRequest(
                 RequestError::OutOfBounds("expires_at")
             ))
@@ -1007,35 +1103,57 @@ mod tests {
     }
 
     #[test]
-    fn a_release_without_a_pipeline_for_the_captures_is_rejected() {
+    fn an_unusable_or_missing_pipeline_is_rejected() {
         let mut slow = front_frame(1);
         slow.response_slots = ResponseSlots((1..=9).map(|i| i * 1000).collect());
         let mut other_type = front_frame(2);
         other_type.type_string =
             "OTHER<3>(credential_thumbnail#,live_capture#,challenge#?,live_capture_evidence*)"
                 .into();
-        let release = release(vec![slow, other_type, light_guard(3)]);
-        assert!(matches!(
-            build(&release, 1),
-            Err(AuthenticatorError::NoFlamingoPipeline)
-        ));
+        let release = release(vec![slow, other_type, front_frame(3)]);
+        for (pipeline_id, expected_reason) in [
+            (99, "not found in release"),
+            (1, "exceeds maximum response slots"),
+            (2, "not a WIP-202 pipeline"),
+        ] {
+            assert!(matches!(
+                build(&release, pipeline_id, 1),
+                Err(AuthenticatorError::InvalidFlamingoPipeline {
+                    pipeline_id: id,
+                    reason,
+                }) if id == pipeline_id && reason == expected_reason
+            ));
+        }
     }
 
     #[test]
-    fn the_first_pipeline_listing_the_strictness_is_chosen() {
+    fn an_unlisted_strictness_on_the_chosen_pipeline_is_rejected() {
         let mut strict_only = front_frame(1);
         strict_only.strictness_levels = vec![2];
+        // Even though pipeline 2 offers strictness 1, asking for pipeline 1 rejects it.
         let release = release(vec![strict_only, front_frame(2)]);
+        assert!(matches!(
+            build(&release, 1, 1),
+            Err(AuthenticatorError::StrictnessNotOffered(1))
+        ));
         assert_eq!(
-            build(&release, 1).unwrap().payload().unwrap().pipeline_id,
-            2
-        );
-        assert_eq!(
-            build(&release, 2).unwrap().payload().unwrap().pipeline_id,
+            build(&release, 1, 2)
+                .unwrap()
+                .payload()
+                .unwrap()
+                .pipeline_id,
             1
         );
+        assert_eq!(
+            build(&release, 2, 1)
+                .unwrap()
+                .payload()
+                .unwrap()
+                .pipeline_id,
+            2
+        );
         assert!(matches!(
-            build(&release, 3),
+            build(&release, 2, 3),
             Err(AuthenticatorError::StrictnessNotOffered(3))
         ));
     }
@@ -1046,7 +1164,7 @@ mod tests {
         let mut images = images();
         images.challenge = None;
         let request =
-            build_with(&proof_request_without_a_challenge(), &release, 1, images).unwrap();
+            build_with(&proof_request_without_a_challenge(), &release, 1, 1, images).unwrap();
         assert_eq!(request.payload().unwrap().entries[2], None);
         assert_eq!(
             entry_hashes(&request, &release),
@@ -1072,7 +1190,7 @@ mod tests {
         ];
         for (proof_request, images) in cases {
             assert!(matches!(
-                build_with(&proof_request, &release(vec![front_frame(1)]), 1, images),
+                build_with(&proof_request, &release(vec![front_frame(1)]), 1, 1, images),
                 Err(AuthenticatorError::PrimitiveError(PrimitiveError::InvalidInput { attribute, .. }))
                     if attribute == "challenge"
             ));
@@ -1080,7 +1198,7 @@ mod tests {
     }
 
     #[test]
-    fn a_light_guard_capture_selects_its_pipeline_and_commits_only_the_lit_frame() {
+    fn a_light_guard_capture_fills_its_pipeline_and_commits_only_the_lit_frame() {
         let release = release(vec![front_frame(1), light_guard(2)]);
         for (proof_request, challenge) in [
             (proof_request(), Some(b"challenge image".to_vec())),
@@ -1090,7 +1208,7 @@ mod tests {
                 challenge: challenge.clone(),
                 ..light_guard_images()
             };
-            let request = build_with(&proof_request, &release, 1, images).unwrap();
+            let request = build_with(&proof_request, &release, 2, 1, images).unwrap();
             let payload = request.payload().unwrap();
             assert_eq!(payload.pipeline_id, 2);
             assert_eq!(
@@ -1118,13 +1236,16 @@ mod tests {
     fn the_live_role_is_committed_wherever_its_input_is() {
         let release = release(vec![pipeline(
             1,
-            &[(ROLE_LIVE_CAPTURE_EVIDENCE, "unlit_frame"), (ROLE_LIVE_CAPTURE, "lit_frame")],
+            &[
+                (ROLE_LIVE_CAPTURE_EVIDENCE, "unlit_frame"),
+                (ROLE_LIVE_CAPTURE, "lit_frame"),
+            ],
         )]);
         let mut evidence_first = light_guard_images();
         evidence_first.live_captures.reverse();
         // The captures fill the inputs by role and label, whatever their order.
         for images in [evidence_first, light_guard_images()] {
-            let request = build_with(&proof_request(), &release, 1, images).unwrap();
+            let request = build_with(&proof_request(), &release, 1, 1, images).unwrap();
             let payload = request.payload().unwrap();
             assert_eq!(payload.entries[1].as_deref(), Some(&b"unlit frame"[..]));
             assert_eq!(payload.entries[2].as_deref(), Some(&b"live image"[..]));
@@ -1136,8 +1257,8 @@ mod tests {
     }
 
     #[test]
-    fn captures_without_a_pipeline_of_their_roles_and_labels_are_rejected() {
-        let release = release(vec![light_guard(1)]);
+    fn captures_that_do_not_match_the_chosen_pipeline_are_rejected() {
+        let release = release(vec![light_guard(1), front_frame(2)]);
         let mut extra = light_guard_images();
         extra
             .live_captures
@@ -1152,8 +1273,9 @@ mod tests {
         repeated.live_captures[1] = repeated.live_captures[0].clone();
         for images in [images(), extra, relabeled, recast, empty, repeated] {
             assert!(matches!(
-                build_with(&proof_request(), &release, 1, images),
-                Err(AuthenticatorError::NoFlamingoPipeline)
+                build_with(&proof_request(), &release, 1, 1, images),
+                Err(AuthenticatorError::PrimitiveError(PrimitiveError::InvalidInput { attribute, .. }))
+                    if attribute == "live_captures"
             ));
         }
     }
