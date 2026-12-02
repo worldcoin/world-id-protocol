@@ -175,12 +175,14 @@ fn parse_levels(levels: &str) -> Option<u8> {
 
 /// `role ["#"] ["?" / "*" / "+"]` with `role = %x61-7A *(%x61-7A / DIGIT / "_")`.
 fn parse_member(member: &str) -> Result<Member, TypeError> {
-    let (member, cardinality) = match member.as_bytes().last() {
-        Some(b'?') => (&member[..member.len() - 1], Cardinality::Optional),
-        Some(b'*') => (&member[..member.len() - 1], Cardinality::Any),
-        Some(b'+') => (&member[..member.len() - 1], Cardinality::AtLeastOne),
-        _ => (member, Cardinality::One),
-    };
+    let (member, cardinality) = [
+        ('?', Cardinality::Optional),
+        ('*', Cardinality::Any),
+        ('+', Cardinality::AtLeastOne),
+    ]
+    .into_iter()
+    .find_map(|(suffix, cardinality)| member.strip_suffix(suffix).map(|rest| (rest, cardinality)))
+    .unwrap_or((member, Cardinality::One));
     let (role, committed) = member
         .strip_suffix('#')
         .map_or((member, false), |role| (role, true));
@@ -256,8 +258,13 @@ mod tests {
             "T <1>(a)",
             "t<1>(a)",
             "T/<1>(a)",
+            "/T<1>(a)",
+            "A//B<1>(a)",
             "<1>(a)",
+            "T<>(a)",
+            "T<00>(a)",
             "T<01>(a)",
+            "T<+1>(a)",
             "T<256>(a)",
             "T<1000>(a)",
             "T<-1>(a)",
@@ -294,8 +301,16 @@ mod tests {
 
     #[test]
     fn cardinalities_allow_their_counts() {
-        assert!(Cardinality::One.allows(1) && !Cardinality::One.allows(0));
-        assert!(Cardinality::Optional.allows(1) && !Cardinality::Optional.allows(2));
+        assert!(
+            !Cardinality::One.allows(0)
+                && Cardinality::One.allows(1)
+                && !Cardinality::One.allows(2)
+        );
+        assert!(
+            !Cardinality::Optional.allows(0)
+                && Cardinality::Optional.allows(1)
+                && !Cardinality::Optional.allows(2)
+        );
         assert!(Cardinality::Any.allows(0) && Cardinality::Any.allows(9));
         assert!(!Cardinality::AtLeastOne.allows(0) && Cardinality::AtLeastOne.allows(2));
     }

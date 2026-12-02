@@ -38,6 +38,8 @@ pub struct ReleaseManifest {
     /// `SHA-256` of the JWS Payload, computed once.
     release_hash: [u8; 32],
     payload: ManifestPayload,
+    /// Parsed `PipelineType` for each pipeline in `payload.pipelines`, in the same order.
+    pipeline_types: Vec<PipelineType>,
 }
 
 /// The JWS Payload of a release manifest.
@@ -164,12 +166,13 @@ impl ReleaseManifest {
         let payload_bytes = URL_SAFE_NO_PAD.decode(payload).map_err(|_| malformed())?;
         let payload: ManifestPayload =
             serde_json::from_slice(&payload_bytes).map_err(|_| malformed())?;
-        payload.validate()?;
+        let pipeline_types = payload.validate_and_parse_types()?;
         Ok(Self {
             jws: jws.to_owned(),
             kid: header.kid,
             release_hash: Sha256::digest(&payload_bytes).into(),
             payload,
+            pipeline_types,
         })
     }
 
@@ -228,10 +231,27 @@ impl ReleaseManifest {
     /// The pipeline with `pipeline_id`, if the release defines it.
     #[must_use]
     pub fn pipeline(&self, pipeline_id: u16) -> Option<&Pipeline> {
+        self.pipeline_with_type(pipeline_id)
+            .map(|(pipeline, _)| pipeline)
+    }
+
+    /// The parsed [`PipelineType`] of `pipeline_id`, if the release defines it.
+    #[must_use]
+    pub fn pipeline_type(&self, pipeline_id: u16) -> Option<&PipelineType> {
+        self.pipeline_with_type(pipeline_id)
+            .map(|(_, pipeline_type)| pipeline_type)
+    }
+
+    /// The pipeline with `pipeline_id` and its parsed type, if the release defines it.
+    pub(crate) fn pipeline_with_type(
+        &self,
+        pipeline_id: u16,
+    ) -> Option<(&Pipeline, &PipelineType)> {
         self.payload
             .pipelines
             .iter()
-            .find(|p| p.pipeline_id == pipeline_id)
+            .zip(&self.pipeline_types)
+            .find(|(pipeline, _)| pipeline.pipeline_id == pipeline_id)
     }
 }
 
@@ -241,6 +261,10 @@ impl ManifestPayload {
     /// # Errors
     /// Returns [`ManifestError::Invalid`] naming the first violated field.
     pub fn validate(&self) -> Result<(), ManifestError> {
+        self.validate_and_parse_types().map(|_| ())
+    }
+
+    fn validate_and_parse_types(&self) -> Result<Vec<PipelineType>, ManifestError> {
         let invalid = |ok: bool, field| {
             if ok {
                 Ok(())
@@ -265,6 +289,7 @@ impl ManifestPayload {
             self.pipelines.iter().all(Pipeline::has_valid_inputs),
             "inputs",
         )?;
+        let mut pipeline_types = Vec::with_capacity(self.pipelines.len());
         for pipeline in &self.pipelines {
             let pipeline_type = pipeline
                 .parsed_type()
@@ -274,8 +299,9 @@ impl ManifestPayload {
                 pipeline.has_valid_strictness_levels(&pipeline_type),
                 "strictness_levels",
             )?;
+            pipeline_types.push(pipeline_type);
         }
-        Ok(())
+        Ok(pipeline_types)
     }
 
     /// Whether the release lists Engine error `code`.
@@ -509,6 +535,8 @@ mod tests {
         assert!(manifest.verify(&jwk(&signing_key(), KID)).is_ok());
         let pipeline = manifest.pipeline(1).unwrap();
         assert!(manifest.pipeline(2).is_none());
+        assert_eq!(manifest.pipeline_type(1).unwrap().name(), "EXAMPLE");
+        assert!(manifest.pipeline_type(2).is_none());
         assert!(pipeline.has_strictness(2) && !pipeline.has_strictness(3));
         assert_eq!(pipeline.parsed_type().unwrap().name(), "EXAMPLE");
         assert!(manifest.payload().lists_error(1) && !manifest.payload().lists_error(2));

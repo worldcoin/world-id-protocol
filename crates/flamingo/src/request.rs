@@ -280,12 +280,9 @@ impl Payload {
     /// does not list `strictness`, `entries` does not have one entry per input, or an entry is
     /// absent for a role that is not optional (`?`).
     pub fn fit(&self, release: &ReleaseManifest) -> Result<PayloadCommitments, RequestError> {
-        let pipeline = release
-            .pipeline(self.pipeline_id)
+        let (pipeline, pipeline_type) = release
+            .pipeline_with_type(self.pipeline_id)
             .ok_or(RequestError::OutOfBounds("pipeline_id"))?;
-        let pipeline_type = pipeline
-            .parsed_type()
-            .map_err(|_| RequestError::OutOfBounds("pipeline_id"))?;
         if !pipeline.has_strictness(self.strictness) {
             return Err(RequestError::OutOfBounds("strictness"));
         }
@@ -306,7 +303,7 @@ impl Payload {
             return Err(RequestError::OutOfBounds("entries"));
         }
         Ok(PayloadCommitments {
-            entry_hashes: self.entry_hashes(pipeline, &pipeline_type),
+            entry_hashes: self.entry_hashes(pipeline, pipeline_type),
             pipeline_type: pipeline_type.hash(),
             strictness: self.strictness,
             engine_config_hash: engine_config_hash(
