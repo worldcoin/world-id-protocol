@@ -404,6 +404,18 @@ mod tests {
         params.strictness = 3;
     }
 
+    /// A level-3 request and proof, under a hash the policy lists only for level 2.
+    fn prove_at_an_unlisted_level(fixture: &mut Fixture) {
+        ask_for_another_level(fixture);
+        fixture
+            .response
+            .embedding_similarity
+            .as_mut()
+            .unwrap()
+            .proof
+            .strictness = 3;
+    }
+
     fn clear_challenge(fixture: &mut Fixture) {
         let ProofType::EmbeddingSimilarity(params) = &mut fixture.request.proof_type else {
             unreachable!("the fixture requests a Proof of Embedding Similarity");
@@ -447,6 +459,7 @@ mod tests {
     #[test_case(keep, FixedRegistries::Distrusting, StatusCode::UNPROCESSABLE_ENTITY, "invalid_root" ; "an untrusted root is rejected")]
     #[test_case(ask_for_uniqueness, FixedRegistries::Trusting, StatusCode::BAD_REQUEST, "not_embedding_similarity" ; "a request for another proof type is invalid")]
     #[test_case(ask_for_another_level, FixedRegistries::Trusting, StatusCode::UNPROCESSABLE_ENTITY, "strictness_mismatch" ; "a proof at another level than requested is rejected")]
+    #[test_case(prove_at_an_unlisted_level, FixedRegistries::Trusting, StatusCode::UNPROCESSABLE_ENTITY, "engine_not_accepted" ; "a hash listed only for another level is rejected")]
     #[test_case(clear_challenge, FixedRegistries::Trusting, StatusCode::BAD_REQUEST, "invalid_request" ; "a malformed stored request is invalid, not a rejected proof")]
     #[test_case(ask_for_live_capture, FixedRegistries::Trusting, StatusCode::BAD_REQUEST, "live_capture_missing" ; "a requested live capture that is absent is invalid")]
     #[test_case(disclose_unrequested_live_capture, FixedRegistries::Trusting, StatusCode::UNPROCESSABLE_ENTITY, "live_capture_disclosed_unrequested" ; "an unrequested disclosed live capture is rejected")]
