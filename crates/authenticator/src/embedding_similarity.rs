@@ -139,9 +139,9 @@ pub fn flamingo_pipelines(
 ///
 /// # Arguments
 /// - `proof_request`: the RP's [`ProofType::EmbeddingSimilarity`] request.
-/// - `release`: the release manifest the Verifier's attestation binds (WIP-201 §4.7). The
-///   attestation binds the manifest but does not vouch for it, so it MUST also verify under a
-///   release key of an Engine Provider the caller trusts (§4.4.3).
+/// - `release`: the release manifest the Verifier's attestation binds (WIP-201 §4.7). Per WIP-201
+///   §4.4.3 item 4, Authenticators do not need to verify the manifest signature to send a request
+///   (the Verifier PCRs isolate the Engine), unless forwarding a `debug_report` (§4.4.6 item 4).
 /// - `pipeline_id`: the chosen pipeline in `release` (WIP-201 §4.7 item 2).
 /// - `images`: the entries to compare; the challenge must be present exactly when the request
 ///   has a `challenge_hash`, and hash to it.

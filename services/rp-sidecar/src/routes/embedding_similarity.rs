@@ -192,7 +192,7 @@ fn count(result: &'static str, code: &'static str) {
 #[cfg(test)]
 mod tests {
     use std::{
-        collections::HashMap,
+        collections::HashSet,
         num::NonZeroUsize,
         sync::Arc,
         time::{Duration, SystemTime, UNIX_EPOCH},
@@ -273,7 +273,7 @@ mod tests {
     ) -> AppState<KeyAsAttestation, FixedRegistries> {
         let policy = EmbeddingSimilarityPolicy {
             attestation: KeyAsAttestation,
-            engine_config_hashes: HashMap::from([(FieldElement::from(ENGINE_CONFIG_HASH), 2)]),
+            engine_config_hashes: HashSet::from([FieldElement::from(ENGINE_CONFIG_HASH)]),
             aat: AatPolicy::default(),
         };
         AppState::new(
@@ -404,16 +404,14 @@ mod tests {
         params.strictness = 3;
     }
 
-    /// A level-3 request and proof, under a hash the policy lists only for level 2.
-    fn prove_at_an_unlisted_level(fixture: &mut Fixture) {
-        ask_for_another_level(fixture);
+    fn use_an_unlisted_engine(fixture: &mut Fixture) {
         fixture
             .response
             .embedding_similarity
             .as_mut()
             .unwrap()
             .proof
-            .strictness = 3;
+            .engine_config_hash = FieldElement::from(ENGINE_CONFIG_HASH + 1);
     }
 
     fn clear_challenge(fixture: &mut Fixture) {
@@ -459,7 +457,7 @@ mod tests {
     #[test_case(keep, FixedRegistries::Distrusting, StatusCode::UNPROCESSABLE_ENTITY, "invalid_root" ; "an untrusted root is rejected")]
     #[test_case(ask_for_uniqueness, FixedRegistries::Trusting, StatusCode::BAD_REQUEST, "not_embedding_similarity" ; "a request for another proof type is invalid")]
     #[test_case(ask_for_another_level, FixedRegistries::Trusting, StatusCode::UNPROCESSABLE_ENTITY, "strictness_mismatch" ; "a proof at another level than requested is rejected")]
-    #[test_case(prove_at_an_unlisted_level, FixedRegistries::Trusting, StatusCode::UNPROCESSABLE_ENTITY, "engine_not_accepted" ; "a hash listed only for another level is rejected")]
+    #[test_case(use_an_unlisted_engine, FixedRegistries::Trusting, StatusCode::UNPROCESSABLE_ENTITY, "engine_not_accepted" ; "an unlisted engine configuration is rejected")]
     #[test_case(clear_challenge, FixedRegistries::Trusting, StatusCode::BAD_REQUEST, "invalid_request" ; "a malformed stored request is invalid, not a rejected proof")]
     #[test_case(ask_for_live_capture, FixedRegistries::Trusting, StatusCode::BAD_REQUEST, "live_capture_missing" ; "a requested live capture that is absent is invalid")]
     #[test_case(disclose_unrequested_live_capture, FixedRegistries::Trusting, StatusCode::UNPROCESSABLE_ENTITY, "live_capture_disclosed_unrequested" ; "an unrequested disclosed live capture is rejected")]

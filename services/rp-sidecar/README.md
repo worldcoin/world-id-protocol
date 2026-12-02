@@ -90,7 +90,7 @@ The policy file holds what the RP accepts beyond its own request ([WIP-202 §4.9
 | Field | Description |
 | --- | --- |
 | `flamingo_verifiers` | The PCR0–2 of each Flamingo Verifier enclave image accepted (WIP-201 §4.8 check 1), as hex. |
-| `engine_config_hashes` | The Engine configurations accepted (WIP-201 §4.8 checks 6 and 8): objects with the `engine_config_hash`, as a field element, and the `strictness` it was computed for, `1` to `3`. A proof is accepted only at the level its request asks for, under a hash listed for that level. |
+| `engine_config_hashes` | The `engine_config_hash` values accepted (WIP-201 §4.8 check 6), as field elements. |
 | `aat.required` | Whether proofs without an Authenticator Assertion are rejected. |
 | `aat.trust_anchor_key_hashes`, `aat.accepted_flags` | The AAT values accepted ([WIP-106 §4](../../docs/WIPs/wip-106.md)). Both must be empty, or both must be set. With both empty, only proofs without an AAT are accepted. |
 
@@ -98,11 +98,10 @@ The sidecar refuses to start with a policy that:
 - has unknown fields
 - has an all-zero PCR0
 - accepts no Flamingo Verifier or no Engine configuration
-- lists an Engine configuration without a strictness of `1` to `3`, or lists a hash twice
 - requires an AAT but accepts none
 
 Keep these points in mind:
-- **Engine hashes.** Each one is `engine_config_hash(release_hash, pipeline_id, strictness)` for a WIP-202 pipeline of a release manifest that was verified under an active key of the manifest's `iss`, listed with that `strictness`. The sidecar does not read manifests. Compute the hashes and their levels with `world_id_rp::embedding_similarity::accepted_engine_configs`, or take them from the publisher of the Engine release. Remove a release's hashes when its manifest or key is revoked.
+- **Engine hashes.** Each one is `engine_config_hash(release_hash, pipeline_id)` for a WIP-202 pipeline of a release manifest that was verified under an active key of the manifest's `iss`. The sidecar does not read manifests. Compute the hashes with `world_id_rp::embedding_similarity::accepted_engine_configs`, or take them from the publisher of the Engine release. Remove a release's hashes when its manifest or key is revoked.
 - **AAT requirement.** `aat.required` decides whether an AAT is required, whatever the request's own `aat` says. An RP that asks for an AAT in its requests must also set it here.
 - **Releases.** Each Flamingo Verifier or Engine release changes these values. Add a new release's values before Flamingo starts serving it, and remove the old values afterwards.
 

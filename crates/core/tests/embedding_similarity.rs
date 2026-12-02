@@ -68,7 +68,7 @@ fn flamingo_result(
         aud: proof_request.rp_id.into(),
         nonce: flamingo_nonce(proof_request.nonce, nonce_salt),
         aat: None,
-        engine_config_hash: engine_config_hash(&[0xE7; 32], 1, 2),
+        engine_config_hash: engine_config_hash(&[0xE7; 32], 1),
         pipeline_type: pipeline_type_hash(PIPELINE_TYPE),
         strictness: 2,
         billing_nullifier,
@@ -127,25 +127,18 @@ async fn e2e_embedding_similarity_proof() -> Result<()> {
     let response = fixture.prove(&unbilled, None).await?;
 
     // The RP verifies it under WIP-202 §4.9.
-    let policy = fixture.policy(
-        StubAttestation,
-        [(engine_config_hash(&[0xE7; 32], 1, 2), 2)].into(),
-    );
+    let policy = fixture.policy(StubAttestation, [engine_config_hash(&[0xE7; 32], 1)].into());
     fixture
         .verify(proof_request, &response, None, &policy)
         .await?;
 
     // Each policy check rejects on its own, before the proof is verified.
     let mut other_engine = policy.clone();
-    other_engine.engine_config_hashes = [(FieldElement::from(1u64), 2)].into();
-    // The proof's hash, but accepted only for another level than the proof's.
-    let mut other_level = policy.clone();
-    other_level.engine_config_hashes = [(engine_config_hash(&[0xE7; 32], 1, 2), 3)].into();
+    other_engine.engine_config_hashes = [FieldElement::from(1u64)].into();
     let mut aat_required = policy.clone();
     aat_required.aat.required = true;
     for (policy, expected) in [
         (&other_engine, "EngineNotAccepted"),
-        (&other_level, "EngineNotAccepted"),
         (&aat_required, "AatRequired"),
     ] {
         let err = fixture
@@ -318,10 +311,7 @@ async fn e2e_embedding_similarity_proof_returns_the_live_capture() -> Result<()>
         .disclosed_live_capture_hash;
     assert_eq!(disclosed, image_hash(b"live capture"));
 
-    let policy = fixture.policy(
-        StubAttestation,
-        [(engine_config_hash(&[0xE7; 32], 1, 2), 2)].into(),
-    );
+    let policy = fixture.policy(StubAttestation, [engine_config_hash(&[0xE7; 32], 1)].into());
     fixture
         .verify(&proof_request, &response, Some(b"live capture"), &policy)
         .await?;
