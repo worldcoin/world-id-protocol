@@ -712,7 +712,9 @@ fn hashes_json_bounds_match_the_spec() {
         .map(|v| v.trim().trim_matches('`').parse().unwrap())
         .collect();
     assert_eq!(values[1], MAX_HASHES_JSON_BYTES);
-    assert!(spec.contains("| `hashes_json` | [Field element; ⌈`MAX_HASHES_JSON_BYTES` / 31⌉] |"));
+    assert!(spec.contains(
+        r"| `hashes_json` | [Field element; $\lceil$`MAX_HASHES_JSON_BYTES` / 31$\rceil$] |"
+    ));
     assert_eq!(CHUNK_SLOTS, MAX_HASHES_JSON_BYTES.div_ceil(31));
 }
 
