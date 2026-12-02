@@ -5,7 +5,9 @@
 mod constraints;
 pub use constraints::{ConstraintExpr, ConstraintKind, ConstraintNode, MAX_CONSTRAINT_NODES};
 mod embedding_similarity;
-pub use embedding_similarity::{EmbeddingSimilarityParams, EmbeddingSimilarityResponseItem};
+pub use embedding_similarity::{
+    EmbeddingSimilarityParams, EmbeddingSimilarityResponseItem, STRICTNESS_LEVELS,
+};
 
 use crate::{
     FieldElement, Nullifier, OprfPrefix, OprfPrefixedFieldElement as _, POH_ISSUER_SCHEMA_ID,
@@ -53,7 +55,7 @@ impl<'de> serde::Deserialize<'de> for RequestVersion {
 ///
 /// Serialized flat into the request: `proof_type` as a snake_case name, plus `action` for
 /// uniqueness and embedding similarity proofs and, for the latter, `challenge_hash`,
-/// `return_live_capture` and `aat`.
+/// `strictness`, `return_live_capture` and `aat`.
 /// An absent `proof_type` means [`ProofType::Uniqueness`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "RawProofType", into = "RawProofType")]
@@ -149,6 +151,8 @@ struct RawProofType {
     action: Option<FieldElement>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     challenge_hash: Option<FieldElement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    strictness: Option<u8>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     return_live_capture: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -160,6 +164,7 @@ impl RawProofType {
     fn reject_embedding_similarity_params(&self) -> Result<(), PrimitiveError> {
         let present = [
             ("challenge_hash", self.challenge_hash.is_some()),
+            ("strictness", self.strictness.is_some()),
             ("return_live_capture", self.return_live_capture),
             ("aat", self.aat.is_some()),
         ];
@@ -202,6 +207,9 @@ impl TryFrom<RawProofType> for ProofType {
                 Ok(Self::EmbeddingSimilarity(EmbeddingSimilarityParams {
                     action: action.ok_or_else(|| missing_embedding_similarity_param("action"))?,
                     challenge_hash: raw.challenge_hash,
+                    strictness: raw
+                        .strictness
+                        .ok_or_else(|| missing_embedding_similarity_param("strictness"))?,
                     return_live_capture: raw.return_live_capture,
                     aat: raw.aat,
                 }))
@@ -214,18 +222,20 @@ impl From<ProofType> for RawProofType {
     fn from(proof_type: ProofType) -> Self {
         let tag = proof_type.tag();
         let action = proof_type.action();
-        let (challenge_hash, return_live_capture, aat) = match proof_type {
+        let (challenge_hash, strictness, return_live_capture, aat) = match proof_type {
             ProofType::EmbeddingSimilarity(params) => (
                 params.challenge_hash,
+                Some(params.strictness),
                 params.return_live_capture,
                 params.aat,
             ),
-            ProofType::Uniqueness { .. } | ProofType::Session => (None, false, None),
+            ProofType::Uniqueness { .. } | ProofType::Session => (None, None, false, None),
         };
         Self {
             proof_type: tag,
             action,
             challenge_hash,
+            strictness,
             return_live_capture,
             aat,
         }

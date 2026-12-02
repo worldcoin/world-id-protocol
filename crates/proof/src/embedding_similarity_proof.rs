@@ -703,6 +703,7 @@ mod request_inputs_tests {
         ProofType::EmbeddingSimilarity(EmbeddingSimilarityParams {
             action: prefixed(OprfPrefix::EmbeddingSimilarity, 1),
             challenge_hash: Some(FieldElement::from(9_u64)),
+            strictness: 2,
             return_live_capture: false,
             aat: None,
         })

@@ -143,7 +143,6 @@ pub fn flamingo_pipelines(
 ///   attestation binds the manifest but does not vouch for it, so it MUST also verify under a
 ///   release key of an Engine Provider the caller trusts (§4.4.3).
 /// - `pipeline_id`: the chosen pipeline in `release` (WIP-201 §4.7 item 2).
-/// - `strictness`: the level to run at (WIP-202 §4.4).
 /// - `images`: the entries to compare; the challenge must be present exactly when the request
 ///   has a `challenge_hash`, and hash to it.
 /// - `billing_nullifier`: the WIP-107 `billingNullifier` registered for the RP, or `0`.
@@ -157,15 +156,14 @@ pub fn flamingo_pipelines(
 ///   / `images.evidence` do not match the chosen pipeline's inputs.
 /// - [`AuthenticatorError::InvalidFlamingoPipeline`] if `pipeline_id` is missing from `release`,
 ///   does not have [`PIPELINE_TYPE`], or lists more than `MAX_RESPONSE_SLOTS` response slots.
-/// - [`AuthenticatorError::StrictnessNotOffered`] if the chosen pipeline does not list
-///   `strictness`.
+/// - [`AuthenticatorError::StrictnessNotOffered`] if the chosen pipeline does not list the
+///   request's `strictness`.
 /// - [`AuthenticatorError::FlamingoRequest`] if the request has expired at `now`, or an entry is
 ///   out of bounds.
 pub fn flamingo_request(
     proof_request: &ProofRequest,
     release: &ReleaseManifest,
     pipeline_id: u16,
-    strictness: u8,
     images: EmbeddingSimilarityImages,
     billing_nullifier: FieldElement,
     now: u64,
@@ -175,7 +173,6 @@ pub fn flamingo_request(
         proof_request,
         release,
         pipeline_id,
-        strictness,
         images,
         billing_nullifier,
         nonce_salt,
@@ -208,15 +205,10 @@ impl std::fmt::Debug for FlamingoAttempt {
 }
 
 /// [`flamingo_request`] with a given `nonce_salt`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal test seam for nonce_salt"
-)]
 fn flamingo_request_with_salt(
     proof_request: &ProofRequest,
     release: &ReleaseManifest,
     pipeline_id: u16,
-    strictness: u8,
     images: EmbeddingSimilarityImages,
     billing_nullifier: FieldElement,
     nonce_salt: FieldElement,
@@ -235,6 +227,7 @@ fn flamingo_request_with_salt(
         }
         .into());
     }
+    let strictness = params.strictness;
     let pipeline = pipeline_for(release, pipeline_id, strictness)?;
     let live_matches = pipeline
         .inputs
@@ -396,7 +389,7 @@ fn check_token_answers_request(
     if claims.pipeline_type != world_id_flamingo::pipeline_type_hash(PIPELINE_TYPE) {
         return mismatch("pipeline_type");
     }
-    if claims.strictness != sent.strictness {
+    if claims.strictness != params.strictness {
         return mismatch("strictness");
     }
     if claims.engine_config_hash != sent.engine_config_hash {
@@ -732,6 +725,7 @@ mod tests {
         EmbeddingSimilarityParams {
             action: FieldElement::ZERO,
             challenge_hash: Some(FieldElement::from(3u64)),
+            strictness: 2,
             return_live_capture: false,
             aat,
         }
@@ -758,6 +752,13 @@ mod tests {
     #[test]
     fn a_token_for_the_request_is_accepted() {
         assert_eq!(check(&claims(), &params(None)), Ok(()));
+    }
+
+    #[test]
+    fn a_token_at_another_level_than_requested_is_rejected() {
+        let mut stricter = params(None);
+        stricter.strictness = 3;
+        assert_eq!(check(&claims(), &stricter), Err("strictness"));
     }
 
     #[test]
@@ -860,6 +861,7 @@ mod tests {
             proof_type: ProofType::EmbeddingSimilarity(EmbeddingSimilarityParams {
                 action,
                 challenge_hash: Some(image_hash(b"challenge image")),
+                strictness: 2,
                 return_live_capture: false,
                 aat: None,
             }),
@@ -952,15 +954,21 @@ mod tests {
         images: EmbeddingSimilarityImages,
     ) -> Result<Request, AuthenticatorError> {
         flamingo_request_with_salt(
-            proof_request,
+            &at_strictness(proof_request.clone(), strictness),
             release,
             pipeline_id,
-            strictness,
             images,
             FieldElement::from(11u64),
             FieldElement::from(NONCE_SALT),
             NOW,
         )
+    }
+
+    fn at_strictness(mut proof_request: ProofRequest, strictness: u8) -> ProofRequest {
+        if let ProofType::EmbeddingSimilarity(params) = &mut proof_request.proof_type {
+            params.strictness = strictness;
+        }
+        proof_request
     }
 
     fn build(
@@ -1061,9 +1069,8 @@ mod tests {
         let release = release(vec![front_frame(1)]);
         let attempt = || {
             flamingo_request(
-                &proof_request(),
+                &at_strictness(proof_request(), 1),
                 &release,
-                1,
                 1,
                 images(),
                 FieldElement::from(11u64),

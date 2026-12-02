@@ -70,6 +70,7 @@ impl From<EmbeddingSimilarityVerificationError> for ApiError {
             Error::RequestExpired { .. } => Code::RequestExpired,
             Error::Attestation(_) => Code::AttestationNotAccepted,
             Error::AttestedKeyMismatch => Code::AttestedKeyMismatch,
+            Error::StrictnessMismatch { .. } => Code::StrictnessMismatch,
             Error::EngineNotAccepted(_) => Code::EngineNotAccepted,
             Error::Stale { .. } => Code::StaleProof,
             Error::InvalidRoot(_) => Code::InvalidRoot,
@@ -153,7 +154,9 @@ pub enum Code {
     AttestationNotAccepted,
     /// The attestation attests another key than the one that signed the token.
     AttestedKeyMismatch,
-    /// The Engine configuration is not accepted.
+    /// The proof's strictness is not the requested level.
+    StrictnessMismatch,
+    /// The Engine configuration is not accepted at the requested strictness.
     EngineNotAccepted,
     /// The proof's time is not recent.
     StaleProof,
@@ -203,6 +206,7 @@ impl Code {
             Self::RequestExpired => "request_expired",
             Self::AttestationNotAccepted => "attestation_not_accepted",
             Self::AttestedKeyMismatch => "attested_key_mismatch",
+            Self::StrictnessMismatch => "strictness_mismatch",
             Self::EngineNotAccepted => "engine_not_accepted",
             Self::StaleProof => "stale_proof",
             Self::InvalidRoot => "invalid_root",
@@ -237,6 +241,7 @@ impl Code {
             | Self::RequestExpired
             | Self::AttestationNotAccepted
             | Self::AttestedKeyMismatch
+            | Self::StrictnessMismatch
             | Self::EngineNotAccepted
             | Self::StaleProof
             | Self::InvalidRoot

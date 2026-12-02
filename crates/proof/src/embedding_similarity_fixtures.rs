@@ -834,6 +834,8 @@ fn pipeline_type_matches_the_wip_202_spec() {
         spec.lines()
             .any(|line| line == format!("pipeline_type = {hash}"))
     );
+    let levels = world_id_primitives::request::STRICTNESS_LEVELS;
+    assert!(PIPELINE_TYPE.contains(&format!("/V1<{levels}>(")));
 }
 
 // Deterministic test keys, not real key material. The Verifier key is WIP-201's.
@@ -871,6 +873,7 @@ pub(crate) fn embedding_similarity_request(session_id_r: FieldElement) -> ProofR
         proof_type: ProofType::EmbeddingSimilarity(EmbeddingSimilarityParams {
             action: prefixed(OprfPrefix::EmbeddingSimilarity, 1),
             challenge_hash: Some(sha256_field(CHALLENGE_IMAGE)),
+            strictness: 2,
             return_live_capture: false,
             aat: None,
         }),

@@ -24,6 +24,7 @@ fn params() -> EmbeddingSimilarityParams {
     EmbeddingSimilarityParams {
         action: action_with_prefix(OprfPrefix::EmbeddingSimilarity, 7),
         challenge_hash: Some(field(0xc0ffee)),
+        strictness: 2,
         return_live_capture: false,
         aat: Some(AatRequirements { required: true }),
     }
@@ -122,6 +123,7 @@ fn proof_type_wire_encoding_is_flat() {
         "proof_type": "embedding_similarity",
         "action": params().action,
         "challenge_hash": params().challenge_hash,
+        "strictness": 2,
         "aat": { "required": true },
     });
     assert_eq!(serde_json::to_value(&proof_type).unwrap(), expected);
@@ -143,6 +145,7 @@ fn proof_type_wire_encoding_without_a_challenge_returns_the_live_capture() {
     let expected = json!({
         "proof_type": "embedding_similarity",
         "action": params().action,
+        "strictness": 2,
         "return_live_capture": true,
         "aat": { "required": true },
     });
@@ -167,10 +170,12 @@ fn other_proof_types_do_not_serialize_embedding_similarity_params() {
 #[test]
 fn proof_type_rejects_missing_or_foreign_params() {
     let valid = serde_json::to_value(ProofType::EmbeddingSimilarity(params())).unwrap();
-    let mut value = valid.clone();
-    value.as_object_mut().unwrap().remove("action");
-    let err = serde_json::from_value::<ProofType>(value).unwrap_err();
-    assert!(err.to_string().contains("action"), "action: {err}");
+    for required in ["action", "strictness"] {
+        let mut value = valid.clone();
+        value.as_object_mut().unwrap().remove(required);
+        let err = serde_json::from_value::<ProofType>(value).unwrap_err();
+        assert!(err.to_string().contains(required), "{required}: {err}");
+    }
 
     for (proof_type, foreign, param) in [
         (
@@ -187,6 +192,11 @@ fn proof_type_rejects_missing_or_foreign_params() {
             json!({ "proof_type": "session" }),
             "aat",
             valid["aat"].clone(),
+        ),
+        (
+            json!({ "proof_type": "uniqueness", "action": field(1) }),
+            "strictness",
+            json!(2),
         ),
     ] {
         let mut value = proof_type;
@@ -258,6 +268,9 @@ fn validate_proof_type_is_strict_for_embedding_similarity() {
         with(&|p| p.challenge_hash = Some(FieldElement::ZERO)),
         "challenge_hash",
     );
+    for strictness in [0, STRICTNESS_LEVELS + 1] {
+        invalid(with(&|p| p.strictness = strictness), "strictness");
+    }
     invalid(
         request(ProofType::EmbeddingSimilarity(params()), SessionRef::Create),
         "session_id",
