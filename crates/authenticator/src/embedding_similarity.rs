@@ -108,7 +108,7 @@ const MAX_RESPONSE_SLOTS: usize = 8;
 const REQUEST_LIFETIME: u64 = MAX_REQUEST_LIFETIME / 2;
 
 /// The WIP-202 pipelines in `release` that offer `strictness` and stay within
-/// [`MAX_RESPONSE_SLOTS`] (WIP-201 §4.7 items 2–3).
+/// `MAX_RESPONSE_SLOTS` (WIP-201 §4.7 items 2–3).
 ///
 /// The Authenticator selects one per its own policy (e.g. device capabilities or media types),
 /// captures its inputs, and passes its `pipeline_id` to [`flamingo_request`].
@@ -156,7 +156,7 @@ pub fn flamingo_pipelines(
 ///   Similarity request, the challenge does not match its `challenge_hash`, or `images.live_capture`
 ///   / `images.evidence` do not match the chosen pipeline's inputs.
 /// - [`AuthenticatorError::InvalidFlamingoPipeline`] if `pipeline_id` is missing from `release`,
-///   does not have [`PIPELINE_TYPE`], or lists more than [`MAX_RESPONSE_SLOTS`] response slots.
+///   does not have [`PIPELINE_TYPE`], or lists more than `MAX_RESPONSE_SLOTS` response slots.
 /// - [`AuthenticatorError::StrictnessNotOffered`] if the chosen pipeline does not list
 ///   `strictness`.
 /// - [`AuthenticatorError::FlamingoRequest`] if the request has expired at `now`, or an entry is
@@ -331,7 +331,7 @@ fn pipeline_for(
 }
 
 /// Whether `pipeline` is a WIP-202 pipeline whose response timing stays within
-/// [`MAX_RESPONSE_SLOTS`] (WIP-201 §4.7 items 2–3).
+/// `MAX_RESPONSE_SLOTS` (WIP-201 §4.7 items 2–3).
 fn is_usable_pipeline(pipeline: &Pipeline) -> bool {
     pipeline.type_string == PIPELINE_TYPE && pipeline.response_slots.0.len() <= MAX_RESPONSE_SLOTS
 }
