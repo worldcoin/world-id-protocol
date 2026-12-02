@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, io::Read};
 
 use ark_ff::PrimeField as _;
 use provekit_common::{InputMap, InputValue, NoirElement};
-use world_id_flamingo::{FlamingoAatClaims, FlamingoClaims, pipeline_type};
+use world_id_flamingo::{FlamingoAatClaims, FlamingoClaims, pipeline_type_hash};
 use world_id_primitives::{
     Credential, CredentialVersion, EdDSAPublicKey, FieldElement, ProofRequest, ProofType,
     SessionRef, TREE_DEPTH,
@@ -213,7 +213,7 @@ fn token_digest<const MAX_DEPTH: usize>(
                 | (u64::from(aat.authenticator_meta) << 52),
         }),
         engine_config_hash: inputs.engine_config_hash,
-        pipeline_type: pipeline_type(PIPELINE_TYPE),
+        pipeline_type: pipeline_type_hash(PIPELINE_TYPE),
         strictness: inputs.strictness,
         billing_nullifier: inputs.billing_nullifier,
     }

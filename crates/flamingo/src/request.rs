@@ -588,7 +588,7 @@ mod tests {
                     FieldElement::ZERO,
                     FieldElement::ZERO,
                 ],
-                pipeline_type: crate::pipeline_type(TYPE),
+                pipeline_type: crate::pipeline_type_hash(TYPE),
                 strictness: 2,
                 engine_config_hash: engine_config_hash(&release.release_hash(), 1, 2),
             }

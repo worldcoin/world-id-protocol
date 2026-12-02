@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use world_id_primitives::FieldElement;
 
-use crate::{MAX_COMMITTED, pipeline_type};
+use crate::{MAX_COMMITTED, pipeline_type_hash};
 
 /// Maximum length of a type string, in bytes.
 pub const MAX_TYPE_BYTES: usize = 255;
@@ -101,7 +101,7 @@ impl PipelineType {
             name: name.to_owned(),
             levels,
             members,
-            hash: pipeline_type(type_string),
+            hash: pipeline_type_hash(type_string),
         })
     }
 
@@ -220,7 +220,7 @@ mod tests {
             ["reference", "live"]
         );
         assert_eq!(ty.member("evidence").unwrap().cardinality, Cardinality::Any);
-        assert_eq!(ty.hash(), pipeline_type(EXAMPLE));
+        assert_eq!(ty.hash(), pipeline_type_hash(EXAMPLE));
     }
 
     #[test]

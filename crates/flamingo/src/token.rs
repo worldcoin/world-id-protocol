@@ -113,7 +113,7 @@ pub struct FlamingoClaims {
     pub aat: Option<FlamingoAatClaims>,
     /// See [`engine_config_hash`](crate::engine_config_hash).
     pub engine_config_hash: FieldElement,
-    /// See [`pipeline_type`](crate::pipeline_type).
+    /// See [`pipeline_type_hash`](crate::pipeline_type_hash).
     pub pipeline_type: FieldElement,
     /// The strictness the pipeline ran at.
     pub strictness: u8,
@@ -355,7 +355,7 @@ impl From<CborError> for TokenError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DS_ENGINE, engine_config_hash, pipeline_type};
+    use crate::{DS_ENGINE, engine_config_hash, pipeline_type_hash};
     use coset::{CborSerializable as _, CoseSign1, CoseSign1Builder};
     use sha2::{Digest, Sha256};
 
@@ -403,7 +403,7 @@ mod tests {
             nonce: 42u64.into(),
             aat,
             engine_config_hash: hex_field(ENGINE_CONFIG_HASH),
-            pipeline_type: pipeline_type(TYPE),
+            pipeline_type: pipeline_type_hash(TYPE),
             strictness: 2,
             billing_nullifier: FieldElement::ZERO,
         }
@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn pipeline_type_matches_the_vector() {
-        assert_eq!(pipeline_type(TYPE), hex_field(PIPELINE_TYPE));
+        assert_eq!(pipeline_type_hash(TYPE), hex_field(PIPELINE_TYPE));
     }
 
     #[test]

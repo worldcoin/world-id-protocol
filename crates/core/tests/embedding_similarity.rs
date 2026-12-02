@@ -23,7 +23,7 @@ use world_id_core::{
     requests::{ProofRequest, ProofType},
 };
 use world_id_flamingo::{
-    FlamingoClaims, FlamingoToken, PayloadCommitments, engine_config_hash, pipeline_type,
+    FlamingoClaims, FlamingoToken, PayloadCommitments, engine_config_hash, pipeline_type_hash,
 };
 use world_id_primitives::{EmbeddingSimilarityParams, FieldElement};
 use world_id_proof::embedding_similarity_proof::{PIPELINE_TYPE, flamingo_nonce};
@@ -69,7 +69,7 @@ fn flamingo_result(
         nonce: flamingo_nonce(proof_request.nonce, nonce_salt),
         aat: None,
         engine_config_hash: engine_config_hash(&[0xE7; 32], 1, 2),
-        pipeline_type: pipeline_type(PIPELINE_TYPE),
+        pipeline_type: pipeline_type_hash(PIPELINE_TYPE),
         strictness: 2,
         billing_nullifier,
     };

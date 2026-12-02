@@ -25,7 +25,7 @@ use taceo_oprf::{
     core::oprf::{BlindedOprfResponse, BlindingFactor, client},
     types::OprfKeyId,
 };
-use world_id_flamingo::{DS_TOKEN, FlamingoAatClaims, FlamingoClaims, pipeline_type};
+use world_id_flamingo::{DS_TOKEN, FlamingoAatClaims, FlamingoClaims, pipeline_type_hash};
 use world_id_primitives::{
     AuthenticatorPublicKeySet, Credential, EmbeddingSimilarityParams, FieldElement, OprfPrefix,
     POH_ISSUER_SCHEMA_ID, ProofRequest, ProofType, RequestItem, RequestVersion, SessionId,
@@ -212,7 +212,7 @@ fn token_digest(
             aat_flags: aat_flags(),
         }),
         engine_config_hash: from_hex(ENGINE_CONFIG_HASH),
-        pipeline_type: pipeline_type(PIPELINE_TYPE),
+        pipeline_type: pipeline_type_hash(PIPELINE_TYPE),
         strictness: STRICTNESS,
         billing_nullifier,
     }
@@ -748,7 +748,7 @@ fn circuit_constants_match_the_noir_constants() {
     let unwrapped = constants.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(unwrapped.contains(&format!(
         "pub global PIPELINE_TYPE: Field = 0x{};",
-        hex::encode(pipeline_type(PIPELINE_TYPE).to_be_bytes())
+        hex::encode(pipeline_type_hash(PIPELINE_TYPE).to_be_bytes())
     )));
     let var_hash = include_str!("../noir/world-id-components/src/var_hash.nr");
     assert!(var_hash.contains(&format!("pub global CHUNK_BYTES: u32 = {CHUNK_BYTES};")));
@@ -827,7 +827,7 @@ fn flamingo_nonce_matches_the_wip_202_vector() {
 #[test]
 fn pipeline_type_matches_the_wip_202_spec() {
     let spec = include_str!("../../../docs/WIPs/wip-202.md");
-    let hash = dec(*pipeline_type(PIPELINE_TYPE));
+    let hash = dec(*pipeline_type_hash(PIPELINE_TYPE));
     assert!(spec.contains(&format!("| `WIP202_TYPE` | `{PIPELINE_TYPE}` |")));
     assert!(spec.contains(&format!("| `WIP202_PIPELINE_TYPE` | `{hash}` |")));
     assert!(
@@ -1014,7 +1014,7 @@ pub(crate) fn resign(input: &mut EmbeddingSimilarityCircuitInput<TREE_DEPTH>) {
                 + (u64::from(aat.authenticator_meta) << 52),
         }),
         engine_config_hash: input.engine_config_hash,
-        pipeline_type: pipeline_type(PIPELINE_TYPE),
+        pipeline_type: pipeline_type_hash(PIPELINE_TYPE),
         strictness: input.strictness,
         billing_nullifier: input.billing_nullifier,
     }

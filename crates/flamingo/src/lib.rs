@@ -32,7 +32,7 @@ pub const CHANNEL_KEY_DOMAIN: &[u8] = b"WORLD-ID/WIP-201/CHANNEL-KEY\0";
 
 /// Maximum committed roles of a type, one per `entry_hash_k` claim of a Flamingo Token.
 pub const MAX_COMMITTED: usize = 4;
-/// Domain of [`pipeline_type`], including the trailing `0x00`.
+/// Domain of [`pipeline_type_hash`], including the trailing `0x00`.
 pub const TYPE_DOMAIN: &[u8] = b"WORLD-ID/WIP-201/TYPE\0";
 
 /// Separates the signed digest of a Flamingo Token, over its 14 claims.
@@ -85,7 +85,7 @@ impl VerifierErrorCode {
 
 /// `pipeline_type = R(SHA-256(TYPE_DOMAIN || type))`, the hash of a pipeline's type string.
 #[must_use]
-pub fn pipeline_type(type_string: &str) -> FieldElement {
+pub fn pipeline_type_hash(type_string: &str) -> FieldElement {
     let digest = Sha256::new()
         .chain_update(TYPE_DOMAIN)
         .chain_update(type_string)

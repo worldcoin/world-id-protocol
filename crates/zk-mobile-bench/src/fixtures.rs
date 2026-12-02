@@ -11,7 +11,7 @@ use ark_ff::{PrimeField as _, UniformRand};
 use eddsa_babyjubjub::EdDSAPrivateKey;
 use rand::{CryptoRng, Rng};
 use sha2::{Digest as _, Sha256};
-use world_id_flamingo::{FlamingoAatClaims, FlamingoClaims, pipeline_type};
+use world_id_flamingo::{FlamingoAatClaims, FlamingoClaims, pipeline_type_hash};
 use world_id_primitives::{
     AuthenticatorPublicKeySet, Credential, FieldElement, TREE_DEPTH,
     authenticator_assertion::AatPublicValues,
@@ -290,7 +290,7 @@ pub fn embedding_similarity_fixture() -> EmbeddingSimilarityCircuitInput<TREE_DE
                 | (u64::from(AUTHENTICATOR_META) << 52),
         }),
         engine_config_hash: from_hex(ENGINE_CONFIG_HASH),
-        pipeline_type: pipeline_type(PIPELINE_TYPE),
+        pipeline_type: pipeline_type_hash(PIPELINE_TYPE),
         strictness: STRICTNESS,
         billing_nullifier: FieldElement::ZERO,
     }

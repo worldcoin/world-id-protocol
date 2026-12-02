@@ -393,7 +393,7 @@ fn check_token_answers_request(
     if claims.entry_hashes[1] != sent.entry_hashes[1] {
         return mismatch("entry_hash_1");
     }
-    if claims.pipeline_type != world_id_flamingo::pipeline_type(PIPELINE_TYPE) {
+    if claims.pipeline_type != world_id_flamingo::pipeline_type_hash(PIPELINE_TYPE) {
         return mismatch("pipeline_type");
     }
     if claims.strictness != sent.strictness {
@@ -644,7 +644,7 @@ mod tests {
             nonce: flamingo_nonce(FieldElement::from(5u64), FieldElement::from(NONCE_SALT)),
             aat: None,
             engine_config_hash: FieldElement::from(4u64),
-            pipeline_type: world_id_flamingo::pipeline_type(PIPELINE_TYPE),
+            pipeline_type: world_id_flamingo::pipeline_type_hash(PIPELINE_TYPE),
             strictness: 2,
             billing_nullifier: FieldElement::ZERO,
         }
