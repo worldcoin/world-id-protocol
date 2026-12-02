@@ -3,11 +3,15 @@
 //! The policy names what the RP accepts beyond its own request (WIP-202 §4.9): the Flamingo
 //! Verifier enclaves, the Engine configurations and the AAT values. See `policy.example.json`.
 
-use std::{collections::HashSet, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet, hash_map::Entry},
+    fs,
+    path::Path,
+};
 
 use pontifex::attestation::{self, PCR_LENGTH, PcrConfig};
 use serde::{Deserialize, Deserializer};
-use world_id_primitives::FieldElement;
+use world_id_primitives::{FieldElement, request::STRICTNESS_LEVELS};
 use world_id_rp::embedding_similarity::{
     AatPolicy, AcceptedAatFlags, EmbeddingSimilarityPolicy, nitro_attestation_verifier,
 };
@@ -31,6 +35,12 @@ pub enum PolicyError {
     /// The policy accepts no Engine configuration, so it would reject every proof.
     #[error("the policy accepts no Engine configuration")]
     NoEngineConfigs,
+    /// An Engine configuration's strictness is not a level of `WIP202_TYPE`.
+    #[error("engine_config_hashes[{0}] has a strictness outside 1..={STRICTNESS_LEVELS}")]
+    InvalidStrictness(usize),
+    /// An Engine configuration hash is listed twice. Each hash is for one strictness.
+    #[error("engine_config_hashes[{0}] repeats an earlier engine_config_hash")]
+    DuplicateEngineConfig(usize),
     /// The AAT policy accepts no AAT although it requires one, or lists trust anchors without flag
     /// combinations or the reverse.
     #[error(
@@ -65,8 +75,17 @@ pub fn parse(json: &str) -> Result<EmbeddingSimilarityPolicy<attestation::Verifi
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
     flamingo_verifiers: Vec<FlamingoVerifierPcrs>,
-    engine_config_hashes: Vec<FieldElement>,
+    engine_config_hashes: Vec<EngineConfig>,
     aat: AatPolicyFile,
+}
+
+/// An Engine configuration the RP accepts and the strictness its hash was computed for (WIP-201
+/// §4.8 checks 6 and 8).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EngineConfig {
+    engine_config_hash: FieldElement,
+    strictness: u8,
 }
 
 /// PCR0–2 of a Flamingo Verifier enclave image the RP accepts (WIP-201 §4.8 check 1).
@@ -125,9 +144,19 @@ impl TryFrom<PolicyFile> for EmbeddingSimilarityPolicy<attestation::Verifier> {
         if file.engine_config_hashes.is_empty() {
             return Err(PolicyError::NoEngineConfigs);
         }
+        let mut engine_config_hashes = HashMap::new();
+        for (index, config) in file.engine_config_hashes.into_iter().enumerate() {
+            if !(1..=STRICTNESS_LEVELS).contains(&config.strictness) {
+                return Err(PolicyError::InvalidStrictness(index));
+            }
+            match engine_config_hashes.entry(config.engine_config_hash) {
+                Entry::Occupied(_) => return Err(PolicyError::DuplicateEngineConfig(index)),
+                Entry::Vacant(entry) => entry.insert(config.strictness),
+            };
+        }
         Ok(Self {
             attestation: nitro_attestation_verifier(pcr_configs),
-            engine_config_hashes: file.engine_config_hashes.into_iter().collect(),
+            engine_config_hashes,
             aat: file.aat.try_into()?,
         })
     }
@@ -184,13 +213,19 @@ mod tests {
                 "pcr1": "22".repeat(PCR_LENGTH),
                 "pcr2": "33".repeat(PCR_LENGTH),
             }],
-            "engine_config_hashes": [format!("0x{}", "01".repeat(32))],
+            "engine_config_hashes": [
+                { "engine_config_hash": format!("0x{}", "01".repeat(32)), "strictness": 2 },
+            ],
             "aat": {
                 "required": false,
                 "trust_anchor_key_hashes": [],
                 "accepted_flags": [],
             },
         })
+    }
+
+    fn policy_hash(byte: u8) -> FieldElement {
+        serde_json::from_value(json!(format!("0x{}", format!("{byte:02x}").repeat(32)))).unwrap()
     }
 
     #[test]
@@ -204,7 +239,10 @@ mod tests {
 
         let policy = parse(&value.to_string()).unwrap();
 
-        assert_eq!(policy.engine_config_hashes.len(), 1);
+        assert_eq!(
+            policy.engine_config_hashes,
+            HashMap::from([(policy_hash(1), 2)])
+        );
         assert!(policy.aat.required);
         assert!(policy.aat.accepted_flags.contains(&AcceptedAatFlags {
             platform: 1,
@@ -219,6 +257,13 @@ mod tests {
     #[test_case("/flamingo_verifiers/0/pcr0", json!("00".repeat(PCR_LENGTH)) => matches Err(PolicyError::DebugModePcrs(0)) ; "a debug-mode PCR0")]
     #[test_case("/flamingo_verifiers", json!([]) => matches Err(PolicyError::NoFlamingoVerifiers) ; "no Flamingo Verifier")]
     #[test_case("/engine_config_hashes", json!([]) => matches Err(PolicyError::NoEngineConfigs) ; "no Engine configuration")]
+    #[test_case("/engine_config_hashes", json!([format!("0x{}", "01".repeat(32))]) => matches Err(PolicyError::Parse(_)) ; "a hash without its strictness")]
+    #[test_case("/engine_config_hashes/0/strictness", json!(0) => matches Err(PolicyError::InvalidStrictness(0)) ; "strictness 0")]
+    #[test_case("/engine_config_hashes/0/strictness", json!(4) => matches Err(PolicyError::InvalidStrictness(0)) ; "a strictness above the levels")]
+    #[test_case("/engine_config_hashes", json!([
+        { "engine_config_hash": format!("0x{}", "01".repeat(32)), "strictness": 2 },
+        { "engine_config_hash": format!("0x{}", "01".repeat(32)), "strictness": 3 },
+    ]) => matches Err(PolicyError::DuplicateEngineConfig(1)) ; "a repeated hash")]
     #[test_case("/aat/required", json!(true) => matches Err(PolicyError::AcceptsNoAat) ; "a required AAT that none satisfies")]
     #[test_case("/aat/trust_anchor_key_hashes", json!([format!("0x{}", "02".repeat(32))]) => matches Err(PolicyError::AcceptsNoAat) ; "trust anchors without flags")]
     fn rejects_a_policy_with(pointer: &str, value: Value) -> Result<(), PolicyError> {

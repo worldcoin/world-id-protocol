@@ -3,7 +3,7 @@
 //! optionally a WIP-107 Billing Contract that bills the RP.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap},
     path::PathBuf,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -352,6 +352,7 @@ impl EmbeddingSimilarityFixture {
             proof_type: ProofType::EmbeddingSimilarity(EmbeddingSimilarityParams {
                 action,
                 challenge_hash: Some(image_hash(&challenge)),
+                strictness: 2,
                 return_live_capture: false,
                 aat: None,
             }),
@@ -454,12 +455,12 @@ impl EmbeddingSimilarityFixture {
         Ok(result.proof_response)
     }
 
-    /// The RP's policy for the fixture's Credential, accepting `engine_config_hashes` and
-    /// Flamingo Verifiers that `attestation` accepts, with no AAT.
+    /// The RP's policy for the fixture's Credential, accepting `engine_config_hashes` at their
+    /// strictness and Flamingo Verifiers that `attestation` accepts, with no AAT.
     pub fn policy<A>(
         &self,
         attestation: A,
-        engine_config_hashes: HashSet<FieldElement>,
+        engine_config_hashes: HashMap<FieldElement, u8>,
     ) -> EmbeddingSimilarityPolicy<A> {
         EmbeddingSimilarityPolicy {
             attestation,
