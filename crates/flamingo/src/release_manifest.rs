@@ -203,8 +203,10 @@ impl ReleaseManifest {
     /// Verifies the `ES256` signature under `key`, whose `kid` must match the header's, and returns
     /// the payload.
     ///
-    /// RPs and Authenticators MUST call this with an active release key of an Engine Provider
-    /// they trust; the Verifier does not.
+    /// RPs MUST call this with an active release key of an Engine Provider they trust (WIP-201
+    /// §4.4.3 item 4); the Verifier does not. Authenticators do not need to verify manifests for
+    /// normal requests, unless forwarding a `debug_report` to a manifest-derived endpoint (§4.4.6
+    /// item 4).
     ///
     /// # Errors
     /// Returns [`ManifestError::SignatureInvalid`] for another key or a bad signature.
