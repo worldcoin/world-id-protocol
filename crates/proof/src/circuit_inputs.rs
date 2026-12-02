@@ -288,18 +288,20 @@ pub struct EmbeddingSimilarityCircuitInput<const MAX_DEPTH: usize> {
     pub flamingo_verifier_key: EdDSAPublicKey,
     /// **Public input** the proof carries. The Engine configuration the token was produced under.
     pub engine_config_hash: FieldElement,
+    /// **Public input** the proof carries. The Flamingo Token's `strictness`.
+    pub strictness: u8,
     /// **Public input** the proof carries. The AAT values, if the Flamingo Verifier verified an AAT.
     pub aat: Option<AatPublicValues>,
     /// **Public input** the proof carries. The PoH Credential's issuer key.
     pub cred_pk: EdDSAPublicKey,
-    /// Whether the proof discloses [`Self::live_capture_hash`] (WIP-202 §4.4); the public input
+    /// Whether the proof discloses [`Self::live_capture_hash`] (WIP-202 §4.5); the public input
     /// the proof carries is the hash if so, and `0` otherwise.
     pub disclose_live_capture: bool,
-    /// Private input. The Flamingo Token's `compared_entry_hash_1`: `R(SHA-256)` of the live capture.
+    /// Private input. The Flamingo Token's `entry_hash_1`: `R(SHA-256)` of the live capture.
     pub live_capture_hash: FieldElement,
     /// Private input. The Flamingo Token's WIP-107 billing nullifier, or `0` for an RP that is not billed.
     pub billing_nullifier: FieldElement,
-    /// Private input. The salt the Flamingo request's `nonce` was derived with (WIP-202 §4.6 constraint 1.1).
+    /// Private input. The salt the Flamingo request's `nonce` was derived with (WIP-202 §4.7 constraint 1.1).
     pub nonce_salt: FieldElement,
     /// Private input. The Flamingo Verifier's signature over the token digest.
     pub token_signature: EdDSASignature,

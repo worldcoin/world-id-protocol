@@ -9,7 +9,7 @@ use std::{collections::BTreeMap, io::Read};
 
 use ark_ff::PrimeField as _;
 use provekit_common::{InputMap, InputValue, NoirElement};
-use world_id_flamingo::{FlamingoAatClaims, FlamingoClaims};
+use world_id_flamingo::{FlamingoAatClaims, FlamingoClaims, pipeline_type_hash};
 use world_id_primitives::{
     Credential, CredentialVersion, EdDSAPublicKey, FieldElement, ProofRequest, ProofType,
     SessionRef, TREE_DEPTH,
@@ -37,14 +37,14 @@ pub const MIN_HASHES_JSON_BYTES: usize = 1024;
 pub const MAX_HASHES_JSON_BYTES: usize = 5120;
 /// Bytes per sponge chunk: 31 bytes stay below the BN254 modulus.
 pub(crate) const CHUNK_BYTES: usize = 31;
-/// Chunk slots of the circuit's `HashesJsonInputs`: `⌈MAX_HASHES_JSON_BYTES / 31⌉` (WIP-202 §4.5).
+/// Chunk slots of the circuit's `HashesJsonInputs`: `⌈MAX_HASHES_JSON_BYTES / 31⌉` (WIP-202 §4.6).
 pub(crate) const CHUNK_SLOTS: usize = MAX_HASHES_JSON_BYTES.div_ceil(CHUNK_BYTES);
 /// The key of the thumbnail entry; the byte before it must be `{` or `,`.
 pub(crate) const THUMBNAIL_KEY: &[u8] = b"\"thumbnail.png\":\"";
 /// Hex digits of a SHA-256 digest.
 pub(crate) const DIGEST_HEX_LEN: usize = 64;
-/// The `compare_sources` WIP-202 fixes: compared entry 1 is pipeline input 0 (§4.4.1).
-pub const COMPARE_SOURCES: u32 = 256;
+/// The WIP-201 pipeline type WIP-202 requires (`PIPELINE_TYPE` in the circuit holds its hash).
+pub const PIPELINE_TYPE: &str = "WORLD-ID/WIP-202/FLAMINGO-TYPE/V1<3>(credential_thumbnail#,live_capture#,challenge#?,live_capture_evidence*)";
 /// Credential claim holding the `hashes.json` commitment.
 pub(crate) const CLAIM_INDEX: usize = 0;
 
@@ -154,7 +154,7 @@ fn hashes_json_inputs(hashes_json: &[u8]) -> Result<InputValue, ProofInputError>
 }
 
 impl EmbeddingSimilarityRequestInputs {
-    /// The RP's public inputs of a WIP-202 request (WIP-202 §4.3).
+    /// The RP's public inputs of a WIP-202 request (WIP-202 §4.4).
     ///
     /// # Errors
     /// Returns [`ProofInputError::InvalidEmbeddingSimilarityRequest`] if `request` is not a valid
@@ -196,7 +196,7 @@ fn token_digest<const MAX_DEPTH: usize>(
     let (_, credential_digest) = thumbnail_digest(&inputs.hashes_json)?;
     Ok(FlamingoClaims {
         now: inputs.now,
-        compared_entry_hashes: [
+        entry_hashes: [
             credential_digest,
             inputs.live_capture_hash,
             request.challenge_hash,
@@ -212,15 +212,16 @@ fn token_digest<const MAX_DEPTH: usize>(
                 | (u64::from(aat.sec_meta) << 48)
                 | (u64::from(aat.authenticator_meta) << 52),
         }),
-        compare_sources: COMPARE_SOURCES,
         engine_config_hash: inputs.engine_config_hash,
+        pipeline_type: pipeline_type_hash(PIPELINE_TYPE),
+        strictness: inputs.strictness,
         billing_nullifier: inputs.billing_nullifier,
     }
     .digest())
 }
 
 /// The message the World ID's Authenticator signs to authorize a Flamingo Token and the RP's
-/// signal: `H_8(DS_WIP_202_AUTH; digest, flamingo_verifier_key, signal_hash)` (WIP-202 §4.6
+/// signal: `H_8(DS_WIP_202_AUTH; digest, flamingo_verifier_key, signal_hash)` (WIP-202 §4.7
 /// constraint 4), with `flamingo_token_digest` the Flamingo Token's signed digest.
 #[must_use]
 pub fn authorization_message(
@@ -239,7 +240,7 @@ pub fn authorization_message(
     )
 }
 
-/// The Flamingo request's `nonce`, `H_3(DS_WIP_202_NONCE; rp_nonce, nonce_salt)` (WIP-202 §4.6 constraint 1.1).
+/// The Flamingo request's `nonce`, `H_3(DS_WIP_202_NONCE; rp_nonce, nonce_salt)` (WIP-202 §4.7 constraint 1.1).
 #[must_use]
 pub fn flamingo_nonce(rp_nonce: FieldElement, nonce_salt: FieldElement) -> FieldElement {
     poseidon::hash(ds::EMBEDDING_SIMILARITY_NONCE, [rp_nonce, nonce_salt])
@@ -382,7 +383,7 @@ pub fn check_embedding_similarity_input_validity<const MAX_DEPTH: usize>(
     Ok(())
 }
 
-/// The live capture's hash if the proof discloses it, or `0` (WIP-202 §4.6 constraint 2).
+/// The live capture's hash if the proof discloses it, or `0` (WIP-202 §4.7 constraint 2).
 fn disclosed_live_capture_hash<const MAX_DEPTH: usize>(
     input: &EmbeddingSimilarityCircuitInput<MAX_DEPTH>,
 ) -> FieldElement {
@@ -399,6 +400,7 @@ struct ProverChosen<'a> {
     disclosed_live_capture_hash: FieldElement,
     flamingo_verifier_key: &'a EdDSAPublicKey,
     engine_config_hash: FieldElement,
+    strictness: u8,
     aat: Option<&'a AatPublicValues>,
     merkle_root: FieldElement,
     cred_pk: &'a EdDSAPublicKey,
@@ -413,6 +415,7 @@ impl<'a> ProverChosen<'a> {
             disclosed_live_capture_hash: disclosed_live_capture_hash(input),
             flamingo_verifier_key: &input.flamingo_verifier_key,
             engine_config_hash: input.engine_config_hash,
+            strictness: input.strictness,
             aat: input.aat.as_ref(),
             merkle_root: input.inclusion_proof.root,
             cred_pk: &input.cred_pk,
@@ -426,6 +429,7 @@ impl<'a> ProverChosen<'a> {
             disclosed_live_capture_hash: proof.disclosed_live_capture_hash,
             flamingo_verifier_key: &proof.flamingo_verifier_key,
             engine_config_hash: proof.engine_config_hash,
+            strictness: proof.strictness,
             aat: proof.aat.as_ref(),
             merkle_root: proof.merkle_root,
             cred_pk: &proof.cred_pk,
@@ -437,7 +441,7 @@ impl<'a> ProverChosen<'a> {
 fn public_witness(
     request: &EmbeddingSimilarityRequestInputs,
     chosen: &ProverChosen<'_>,
-) -> [(&'static str, InputValue); 20] {
+) -> [(&'static str, InputValue); 21] {
     let field = |value: u64| InputValue::Field(NoirElement::from(value));
     // Without an AAT, the circuit takes every AAT value as `0`.
     let zero = FieldElement::ZERO;
@@ -470,6 +474,7 @@ fn public_witness(
             "engine_config_hash",
             chosen.engine_config_hash.into_noir_value(),
         ),
+        ("strictness", field(chosen.strictness.into())),
         ("has_aat", field(chosen.aat.is_some().into())),
         (
             "trust_anchor_key_hash",
@@ -579,11 +584,20 @@ pub fn generate_embedding_similarity_proof_with_prover(
     check_embedding_similarity_input_validity(&input)?;
 
     let merkle_root = input.inclusion_proof.root;
-    let (now, disclosed_live_capture_hash, flamingo_verifier_key, engine_config_hash, aat, cred_pk) = (
+    let (
+        now,
+        disclosed_live_capture_hash,
+        flamingo_verifier_key,
+        engine_config_hash,
+        strictness,
+        aat,
+        cred_pk,
+    ) = (
         input.now,
         disclosed_live_capture_hash(&input),
         input.flamingo_verifier_key.clone(),
         input.engine_config_hash,
+        input.strictness,
         input.aat.clone(),
         input.cred_pk.clone(),
     );
@@ -595,6 +609,7 @@ pub fn generate_embedding_similarity_proof_with_prover(
         disclosed_live_capture_hash,
         flamingo_verifier_key,
         engine_config_hash,
+        strictness,
         aat,
         merkle_root,
         cred_pk,
@@ -603,7 +618,7 @@ pub fn generate_embedding_similarity_proof_with_prover(
 
 /// Verifies an embedding similarity proof using artifacts from the provided source.
 ///
-/// This is WIP-202 §4.8 item 1 only. The RP must also check items 2-7 itself: the Flamingo Token
+/// This is WIP-202 §4.9 item 1 only. The RP must also check items 2-7 itself: the Flamingo Token
 /// values, including the Verifier's attestation and the Engine configuration (2), the freshness
 /// of `now` (3), the `merkle_root` and the Issuer key (4), that `request` and the challenge image
 /// are its own (5), the session (6), and its AAT policy (7).
@@ -622,7 +637,7 @@ pub fn verify_embedding_similarity_proof(
 }
 
 /// Verifies an embedding similarity proof using the provided verifier. Like
-/// [`verify_embedding_similarity_proof`], it checks only WIP-202 §4.8 item 1.
+/// [`verify_embedding_similarity_proof`], it checks only WIP-202 §4.9 item 1.
 ///
 /// # Errors
 /// Returns an error if the proof bytes are malformed or verification fails.
@@ -1078,9 +1093,9 @@ mod tests {
             .embedding_similarity_verifier()
             .expect("embedded verifier loads");
 
-        // 20 public parameters, two of which are public keys.
-        assert_eq!(prover.r1cs.num_public_inputs, 22);
-        assert_eq!(verifier.r1cs.num_public_inputs, 22);
+        // 21 public parameters, two of which are public keys.
+        assert_eq!(prover.r1cs.num_public_inputs, 23);
+        assert_eq!(verifier.r1cs.num_public_inputs, 23);
         assert_eq!(verifier.r1cs.hash(), prover.r1cs.hash());
     }
 
@@ -1108,14 +1123,16 @@ mod tests {
             assert!(matches!(err, ProofError::Verification(_)));
         }
 
-        // So are the values the proof carries: a different root or Verifier key fails.
+        // So are the values the proof carries: a different root, Verifier key or strictness fails.
         let mut other_root = proof.clone();
         other_root.merkle_root = FieldElement::from(1_u64);
         let mut other_verifier = proof.clone();
         other_verifier.flamingo_verifier_key = proof.cred_pk.clone();
         let mut disclosed = proof.clone();
         disclosed.disclosed_live_capture_hash = embedding_similarity_fixture().live_capture_hash;
-        for tampered in [other_root, other_verifier, disclosed] {
+        let mut other_strictness = proof.clone();
+        other_strictness.strictness = proof.strictness ^ 1;
+        for tampered in [other_root, other_verifier, disclosed, other_strictness] {
             let err =
                 verify_embedding_similarity_proof(&tampered, &request, &artifacts).unwrap_err();
             assert!(matches!(err, ProofError::Verification(_)));
