@@ -8,7 +8,8 @@ use secrecy::ExposeSecret as _;
 use sha2::{Digest as _, Sha256};
 use world_id_flamingo::{
     FlamingoAatClaims, FlamingoClaims, FlamingoToken, MAX_REQUEST_LIFETIME, Payload,
-    PayloadCommitments, ReleaseManifest, Request, RequestError, release_manifest::Pipeline,
+    PayloadCommitments, ReleaseManifest, Request, RequestError,
+    release_manifest::{Input, Pipeline},
 };
 use world_id_primitives::{
     Credential, EmbeddingSimilarityParams, EmbeddingSimilarityResponseItem, FieldElement,
@@ -51,9 +52,9 @@ pub struct FlamingoResult {
 pub struct EmbeddingSimilarityImages {
     /// The PCP thumbnail that the Credential's `hashes.json` lists.
     pub credential_image: Vec<u8>,
-    /// The live captures, one per `live` or `evidence` input of the pipeline, in the order of
-    /// its `inputs`. The `live` one is committed and matched; `evidence` ones are only checked,
-    /// e.g. the unlit frame of a `LightGuard` capture.
+    /// The live captures, one per `live` or `evidence` input of the pipeline, in any order: each
+    /// fills the input of its role and label. The `live` one is committed and matched; `evidence`
+    /// ones are only checked, e.g. the unlit frame of a `LightGuard` capture.
     pub live_captures: Vec<LiveCapture>,
     /// The RP's challenge image, whose `R(SHA-256)` is the request's `challenge_hash`, or `None`
     /// for a request without a challenge.
@@ -77,6 +78,13 @@ pub struct LiveCapture {
     pub label: String,
     /// The encoded image.
     pub data: Vec<u8>,
+}
+
+impl LiveCapture {
+    /// Whether this capture is the entry of `input`.
+    fn fills(&self, input: &Input) -> bool {
+        self.role == input.role && self.label == input.label
+    }
 }
 
 /// Omits the image, which is biometric data.
@@ -116,8 +124,8 @@ const REQUEST_LIFETIME: u64 = MAX_REQUEST_LIFETIME / 2;
 /// §4.7). Keep the returned salt for the [`FlamingoResult`].
 ///
 /// The pipeline is the first in `release` of [`PIPELINE_TYPE`] that lists `strictness` and whose
-/// `live` and `evidence` inputs have the roles and labels of `images.live_captures`, in order, so
-/// only the release, not the Verifier, picks it. The result carries no
+/// `live` and `evidence` inputs have the roles and labels of `images.live_captures`, in any order,
+/// so only the release, not the Verifier, picks it. The result carries no
 /// `aat_inputs`: an AAT signs the request's [`Request::cdh`], so the caller obtains one for this
 /// request and sets it afterwards.
 ///
@@ -216,18 +224,22 @@ fn flamingo_request_with_salt(
         return Err(RequestError::OutOfBounds("expires_at").into());
     }
 
-    // One entry per input, in input order; `pipeline_for` matched the captures to the inputs
-    // that are neither the credential nor the challenge.
+    // One entry per input, in input order; `pipeline_for` matched each capture to the input of
+    // its role and label.
     let mut credential = Some(images.credential_image);
     let mut challenge = images.challenge;
-    let mut live_captures = images.live_captures.into_iter().map(|capture| capture.data);
+    let mut live_captures: Vec<_> = images.live_captures.into_iter().map(Some).collect();
     let entries = pipeline
         .inputs
         .iter()
         .map(|input| match input.role.as_str() {
             CREDENTIAL => credential.take(),
             CHALLENGE => challenge.take(),
-            _ => live_captures.next(),
+            _ => live_captures
+                .iter_mut()
+                .find(|capture| capture.as_ref().is_some_and(|c| c.fills(input)))
+                .and_then(Option::take)
+                .map(|capture| capture.data),
         })
         .collect();
     let payload = Payload {
@@ -266,21 +278,24 @@ fn pipeline_for<'a>(
 }
 
 /// Whether `pipeline` is of [`PIPELINE_TYPE`], its inputs other than the credential and the
-/// challenge have the roles and labels of `captures`, in order, and its response timing stays
-/// within [`MAX_RESPONSE_SLOTS`].
+/// challenge are those of `captures`' roles and labels, in any order, and its response timing
+/// stays within [`MAX_RESPONSE_SLOTS`].
+// TODO: also skip pipelines whose `media_types` exclude the entries' formats. The images carry
+// no media type yet; a pipeline that cannot read one fails at the Engine, closed.
 fn takes_captures(pipeline: &Pipeline, captures: &[LiveCapture]) -> bool {
-    let mut live_inputs = pipeline
+    let live_inputs: Vec<_> = pipeline
         .inputs
         .iter()
-        .filter(|input| input.role != CREDENTIAL && input.role != CHALLENGE);
+        .filter(|input| input.role != CREDENTIAL && input.role != CHALLENGE)
+        .collect();
+    // A release names each input by role and label (WIP-201 §4.4.3), so with equal counts every
+    // input matched means every capture is used exactly once.
     pipeline.type_string == PIPELINE_TYPE
         && pipeline.response_slots.0.len() <= MAX_RESPONSE_SLOTS
-        && captures.iter().all(|capture| {
-            live_inputs
-                .next()
-                .is_some_and(|input| input.role == capture.role && input.label == capture.label)
-        })
-        && live_inputs.next().is_none()
+        && live_inputs.len() == captures.len()
+        && live_inputs
+            .iter()
+            .all(|input| captures.iter().any(|capture| capture.fills(input)))
 }
 
 /// The parameters of a valid Proof of Embedding Similarity request.
@@ -1107,19 +1122,17 @@ mod tests {
         )]);
         let mut evidence_first = light_guard_images();
         evidence_first.live_captures.reverse();
-        let request = build_with(&proof_request(), &release, 1, evidence_first).unwrap();
-        let payload = request.payload().unwrap();
-        assert_eq!(payload.entries[1].as_deref(), Some(&b"unlit frame"[..]));
-        assert_eq!(
-            entry_hashes(&request, &release)[1],
-            image_hash(b"live image")
-        );
-
-        // The captures must come in the pipeline's input order.
-        assert!(matches!(
-            build_with(&proof_request(), &release, 1, light_guard_images()),
-            Err(AuthenticatorError::NoFlamingoPipeline)
-        ));
+        // The captures fill the inputs by role and label, whatever their order.
+        for images in [evidence_first, light_guard_images()] {
+            let request = build_with(&proof_request(), &release, 1, images).unwrap();
+            let payload = request.payload().unwrap();
+            assert_eq!(payload.entries[1].as_deref(), Some(&b"unlit frame"[..]));
+            assert_eq!(payload.entries[2].as_deref(), Some(&b"live image"[..]));
+            assert_eq!(
+                entry_hashes(&request, &release)[1],
+                image_hash(b"live image")
+            );
+        }
     }
 
     #[test]
@@ -1135,7 +1148,9 @@ mod tests {
         recast.live_captures[1].role = LIVE.into();
         let mut empty = images();
         empty.live_captures.clear();
-        for images in [images(), extra, relabeled, recast, empty] {
+        let mut repeated = light_guard_images();
+        repeated.live_captures[1] = repeated.live_captures[0].clone();
+        for images in [images(), extra, relabeled, recast, empty, repeated] {
             assert!(matches!(
                 build_with(&proof_request(), &release, 1, images),
                 Err(AuthenticatorError::NoFlamingoPipeline)
