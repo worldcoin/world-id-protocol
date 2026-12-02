@@ -1,7 +1,7 @@
-//! RP verification of the WIP-202 Proof of Embedding Similarity (§4.8).
+//! RP verification of the WIP-202 Proof of Embedding Similarity (§4.9).
 //!
 //! [`verify_embedding_similarity`] checks a [`ProofResponse`] against the RP's own
-//! [`ProofRequest`] and [`EmbeddingSimilarityPolicy`]: §4.8 items 2–8 first, then the proof
+//! [`ProofRequest`] and [`EmbeddingSimilarityPolicy`]: §4.9 items 2–8 first, then the proof
 //! (item 1), as the spec requires. It verifies the proof inline, which is CPU-bound; an RP
 //! serving requests on an async runtime calls [`check_embedding_similarity`] instead and runs
 //! [`EmbeddingSimilarityProofCheck::verify_proof`] on a blocking thread.
@@ -11,7 +11,7 @@
 //! behind `challenge_hash` MUST be one the RP checked against the party it interacts with.
 //!
 //! An RP that set `return_live_capture` passes the live capture it received next to the proof; the
-//! checks bind it to the proof (§4.8 item 8). It MUST NOT use the image before the proof verifies.
+//! checks bind it to the proof (§4.9 item 8). It MUST NOT use the image before the proof verifies.
 
 use std::{
     collections::HashSet,
@@ -324,6 +324,9 @@ where
     {
         return Err(Error::EngineNotAccepted(proof.engine_config_hash));
     }
+    // TODO: WIP-201 check 8, `proof.strictness` equal to the requested level, once
+    // `EmbeddingSimilarityParams` carries `strictness`. Until then the RP allowlists only the
+    // `engine_config_hashes` of the strictness it wants.
 
     // 3. The proof is recent.
     check_recent(proof.now, now)?;

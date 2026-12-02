@@ -10,7 +10,7 @@ The sidecar is stateless. It checks a proof against the request the RP issued, b
 
 1. Store every `ProofRequest` it issues, keyed by its `id`, until the request's `expires_at`. Each request has its own single-use `nonce`.
 2. When a proof arrives, look up the stored request by the response's `id`, and send that stored copy. Never send a request the client sent back.
-3. On `200`, consume the stored request atomically, for example with Redis `GETDEL`, and accept the proof only if this call removed it. A request accepts at most one proof ([WIP-201 §4.7](../../docs/WIPs/wip-201.md#47-consuming-flamingo-tokens) check 4). A user can obtain several valid proofs for one request, so skipping this step lets one request be redeemed more than once.
+3. On `200`, consume the stored request atomically, for example with Redis `GETDEL`, and accept the proof only if this call removed it. A request accepts at most one proof ([WIP-201 §4.8](../../docs/WIPs/wip-201.md#48-consuming-flamingo-tokens) check 4). A user can obtain several valid proofs for one request, so skipping this step lets one request be redeemed more than once.
 4. Check that the challenge image behind `challenge_hash` is one the RP checked against the party it interacts with ([WIP-202 §4.9](../../docs/WIPs/wip-202.md#49-reference-verification) item 5).
 
 ## API
@@ -89,8 +89,8 @@ The policy file holds what the RP accepts beyond its own request ([WIP-202 §4.9
 
 | Field | Description |
 | --- | --- |
-| `flamingo_verifiers` | The PCR0–2 of each Flamingo Verifier enclave image accepted (WIP-201 §4.7 check 1), as hex. |
-| `engine_config_hashes` | The Engine configurations accepted (WIP-201 §4.7 check 6), as field elements. |
+| `flamingo_verifiers` | The PCR0–2 of each Flamingo Verifier enclave image accepted (WIP-201 §4.8 check 1), as hex. |
+| `engine_config_hashes` | The Engine configurations accepted (WIP-201 §4.8 check 6), as field elements. |
 | `aat.required` | Whether proofs without an Authenticator Assertion are rejected. |
 | `aat.trust_anchor_key_hashes`, `aat.accepted_flags` | The AAT values accepted ([WIP-106 §4](../../docs/WIPs/wip-106.md)). Both must be empty, or both must be set. With both empty, only proofs without an AAT are accepted. |
 

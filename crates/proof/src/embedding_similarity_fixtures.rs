@@ -752,14 +752,15 @@ fn circuit_constants_match_the_noir_constants() {
     assert!(var_hash.contains(&format!("pub global CHUNK_BYTES: u32 = {CHUNK_BYTES};")));
 }
 
-/// Pins the domain separators to the integers hardcoded in the Noir package.
+/// Pins the domain separators to the integers hardcoded in the Noir packages.
 #[test]
 fn domain_separators_match_the_noir_constants() {
     let as_int = |tag: &[u8]| dec(ark_babyjubjub::Fq::from_be_bytes_mod_order(tag));
-    assert_eq!(
-        dec(*DS_TOKEN.as_field_element()),
-        "32666492934021899305490112043451072005703914075407694"
-    );
+    let token = include_str!("../noir/flamingo-token/src/lib.nr");
+    assert!(token.contains(&format!(
+        "pub global DS_WIP_201: Field = {};",
+        dec(*DS_TOKEN.as_field_element())
+    )));
     assert_eq!(
         as_int(b"World ID Query"),
         "1773399373884719043551600379785849"

@@ -1,5 +1,5 @@
 //! The on-chain registries a proof's `merkle_root` and `cred_pk` are checked against (WIP-202
-//! §4.8 item 4).
+//! §4.9 item 4).
 
 use std::{cmp::Reverse, future::Future};
 

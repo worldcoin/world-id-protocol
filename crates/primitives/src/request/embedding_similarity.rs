@@ -71,6 +71,6 @@ pub struct EmbeddingSimilarityResponseItem {
     /// The proof and the public inputs the prover chose. Nested rather than flattened: ProveKit
     /// encodes the proof by whether the format is human-readable, which flattening hides.
     pub proof: EmbeddingSimilarityProof,
-    /// The Flamingo Verifier's attestation of `flamingo_verifier_key` (WIP-201 §4.7).
+    /// The Flamingo Verifier's attestation of `flamingo_verifier_key` (WIP-201 §4.8 check 1).
     pub signing_key_attestation: Bytes,
 }

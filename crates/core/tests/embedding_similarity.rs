@@ -2,7 +2,7 @@
 #![recursion_limit = "256"]
 
 //! WIP-202 end to end: generate a Proof of Embedding Similarity from a Flamingo Verifier result,
-//! unbilled and after a WIP-107 registration for a billed RP, and verify it as an RP (§4.8).
+//! unbilled and after a WIP-107 registration for a billed RP, and verify it as an RP (§4.9).
 
 use std::{
     sync::Arc,
@@ -22,7 +22,9 @@ use world_id_core::{
     },
     requests::{ProofRequest, ProofType},
 };
-use world_id_flamingo::{FlamingoClaims, FlamingoToken, engine_config_hash, pipeline_type};
+use world_id_flamingo::{
+    FlamingoClaims, FlamingoToken, PayloadCommitments, engine_config_hash, pipeline_type,
+};
 use world_id_primitives::{EmbeddingSimilarityParams, FieldElement};
 use world_id_proof::embedding_similarity_proof::{PIPELINE_TYPE, flamingo_nonce};
 use world_id_test_utils::embedding_similarity::{EmbeddingSimilarityFixture, image_hash};
@@ -46,7 +48,7 @@ fn now_secs() -> u64 {
 }
 
 /// The Flamingo Verifier's result for one attempt at `proof_request`, comparing the thumbnail, a
-/// live capture and the challenge under the WIP-202 entry layout (§4.4.1).
+/// live capture and the challenge under the WIP-202 entry layout (§4.5.1).
 fn flamingo_result(
     proof_request: &ProofRequest,
     thumbnail: &[u8],
@@ -78,8 +80,12 @@ fn flamingo_result(
         verifier_key: verifier_sk.public(),
         signing_key_attestation: Bytes::from(verifier_sk.public().to_compressed_bytes()?.to_vec()),
         nonce_salt,
-        entry_hashes: claims.entry_hashes,
-        strictness: claims.strictness,
+        commitments: PayloadCommitments {
+            entry_hashes: claims.entry_hashes,
+            pipeline_type: claims.pipeline_type,
+            strictness: claims.strictness,
+            engine_config_hash: claims.engine_config_hash,
+        },
     })
 }
 

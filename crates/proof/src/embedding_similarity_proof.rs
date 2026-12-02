@@ -1123,14 +1123,16 @@ mod tests {
             assert!(matches!(err, ProofError::Verification(_)));
         }
 
-        // So are the values the proof carries: a different root or Verifier key fails.
+        // So are the values the proof carries: a different root, Verifier key or strictness fails.
         let mut other_root = proof.clone();
         other_root.merkle_root = FieldElement::from(1_u64);
         let mut other_verifier = proof.clone();
         other_verifier.flamingo_verifier_key = proof.cred_pk.clone();
         let mut disclosed = proof.clone();
         disclosed.disclosed_live_capture_hash = embedding_similarity_fixture().live_capture_hash;
-        for tampered in [other_root, other_verifier, disclosed] {
+        let mut other_strictness = proof.clone();
+        other_strictness.strictness = proof.strictness ^ 1;
+        for tampered in [other_root, other_verifier, disclosed, other_strictness] {
             let err =
                 verify_embedding_similarity_proof(&tampered, &request, &artifacts).unwrap_err();
             assert!(matches!(err, ProofError::Verification(_)));

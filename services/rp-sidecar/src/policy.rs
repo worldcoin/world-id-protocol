@@ -25,7 +25,7 @@ pub enum PolicyError {
     #[error("the policy accepts no Flamingo Verifier")]
     NoFlamingoVerifiers,
     /// A Flamingo Verifier's PCR0 is all zero, which every debug-mode enclave reports (WIP-201
-    /// §4.7 check 1).
+    /// §4.8 check 1).
     #[error("flamingo_verifiers[{0}] has an all-zero PCR0, which every debug-mode enclave reports")]
     DebugModePcrs(usize),
     /// The policy accepts no Engine configuration, so it would reject every proof.
@@ -69,7 +69,7 @@ struct PolicyFile {
     aat: AatPolicyFile,
 }
 
-/// PCR0–2 of a Flamingo Verifier enclave image the RP accepts (WIP-201 §4.7 check 1).
+/// PCR0–2 of a Flamingo Verifier enclave image the RP accepts (WIP-201 §4.8 check 1).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FlamingoVerifierPcrs {

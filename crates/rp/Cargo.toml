@@ -13,7 +13,7 @@ include = ["src/**/*", "Cargo.toml", "README.md"]
 
 [dependencies]
 eddsa-babyjubjub = { workspace = true }
-# Nitro attestation check of the Flamingo Verifier's signing key (WIP-201 §4.7 check 1).
+# Nitro attestation check of the Flamingo Verifier's signing key (WIP-201 §4.8 check 1).
 pontifex = { workspace = true, features = ["attestation"] }
 # `R(SHA-256)` of a delivered live capture (WIP-202 §4.9 item 8).
 sha2 = { workspace = true }

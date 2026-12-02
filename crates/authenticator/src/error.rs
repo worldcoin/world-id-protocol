@@ -199,7 +199,7 @@ pub enum AuthenticatorError {
     #[error("the Flamingo release does not offer strictness {0}")]
     StrictnessNotOffered(u8),
 
-    /// The Flamingo request is out of the bounds of WIP-201 §4.4.1, e.g. already expired.
+    /// The Flamingo request is out of the bounds of WIP-201 §4.5.1, e.g. already expired.
     #[error(transparent)]
     FlamingoRequest(#[from] world_id_flamingo::RequestError),
 
@@ -208,7 +208,7 @@ pub enum AuthenticatorError {
     FlamingoToken(#[from] world_id_flamingo::TokenError),
 
     /// The Flamingo Token does not answer the Proof of Embedding Similarity request (WIP-202
-    /// §4.3): the named claim differs from what the request requires.
+    /// §4.5 step 5): the named claim differs from what the request requires.
     #[error("the Flamingo Token does not answer the proof request: {0}")]
     FlamingoTokenMismatch(&'static str),
 

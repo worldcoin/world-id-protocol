@@ -238,11 +238,14 @@ mod tests {
         assert!(ty.has_level(0) && !ty.has_level(1));
         assert_eq!(ty.committed_roles().collect::<Vec<_>>(), ["b", "e_1"]);
         assert_eq!(PipelineType::parse("T<255>(a)").unwrap().levels(), 255);
+        let longest = format!("T<1>({})", "a".repeat(MAX_TYPE_BYTES - 6));
+        assert_eq!(longest.len(), MAX_TYPE_BYTES);
+        assert!(PipelineType::parse(&longest).is_ok());
     }
 
     #[test]
     fn rejects_strings_outside_the_grammar() {
-        let long = format!("T<1>({})", "a".repeat(MAX_TYPE_BYTES));
+        let long = format!("T<1>({})", "a".repeat(MAX_TYPE_BYTES - 5));
         for bad in [
             "",
             "T(a)",

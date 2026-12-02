@@ -7,8 +7,8 @@ use rand::rngs::OsRng;
 use secrecy::ExposeSecret as _;
 use sha2::{Digest as _, Sha256};
 use world_id_flamingo::{
-    FlamingoAatClaims, FlamingoClaims, FlamingoToken, MAX_COMMITTED, MAX_REQUEST_LIFETIME, Payload,
-    ReleaseManifest, Request, RequestError, release_manifest::Pipeline,
+    FlamingoAatClaims, FlamingoClaims, FlamingoToken, MAX_REQUEST_LIFETIME, Payload,
+    PayloadCommitments, ReleaseManifest, Request, RequestError, release_manifest::Pipeline,
 };
 use world_id_primitives::{
     Credential, EmbeddingSimilarityParams, EmbeddingSimilarityResponseItem, FieldElement,
@@ -41,14 +41,12 @@ pub struct FlamingoResult {
     pub signing_key_attestation: Bytes,
     /// The salt the request's `nonce` was derived with, from [`FlamingoAttempt::nonce_salt`].
     pub nonce_salt: FieldElement,
-    /// The request's committed entry hashes, from [`FlamingoAttempt::entry_hashes`].
-    pub entry_hashes: [FieldElement; MAX_COMMITTED],
-    /// The request's strictness, from [`FlamingoAttempt::strictness`].
-    pub strictness: u8,
+    /// What the request commits the token to, from [`FlamingoAttempt::commitments`].
+    pub commitments: PayloadCommitments,
 }
 
-/// The images a Proof of Embedding Similarity compares, in the order of the WIP-202 entry layout
-/// (§4.4.1).
+/// The entries of a Proof of Embedding Similarity, which [`flamingo_request`] places in the
+/// pipeline's input order (WIP-202 §4.5.1).
 #[derive(Clone)]
 pub struct EmbeddingSimilarityImages {
     /// The PCP thumbnail that the Credential's `hashes.json` lists.
@@ -128,7 +126,7 @@ const REQUEST_LIFETIME: u64 = MAX_REQUEST_LIFETIME / 2;
 /// - `release`: the release manifest the Verifier's attestation binds (WIP-201 §4.7). The
 ///   attestation binds the manifest but does not vouch for it, so it MUST also verify under a
 ///   release key of an Engine Provider the caller trusts (§4.4.3).
-/// - `strictness`: the Authenticator Provider's level; WIP-202 requests set none.
+/// - `strictness`: the level to run at (WIP-202 §4.4).
 /// - `images`: the entries to compare; the challenge must be present exactly when the request
 ///   has a `challenge_hash`, and hash to it.
 /// - `billing_nullifier`: the WIP-107 `billingNullifier` registered for the RP, or `0`.
@@ -161,10 +159,9 @@ pub fn flamingo_request(
         nonce_salt,
         now,
     )?;
-    let payload = request.payload()?;
+    let commitments = request.payload()?.fit(release)?;
     Ok(FlamingoAttempt {
-        entry_hashes: payload.fit(release)?.entry_hashes,
-        strictness: payload.strictness,
+        commitments,
         request,
         nonce_salt,
     })
@@ -177,11 +174,8 @@ pub struct FlamingoAttempt {
     pub request: Request,
     /// The salt of the request's `nonce`, for [`FlamingoResult::nonce_salt`].
     pub nonce_salt: FieldElement,
-    /// `R(SHA-256)` of each committed entry, or `0` past the last, for
-    /// [`FlamingoResult::entry_hashes`].
-    pub entry_hashes: [FieldElement; MAX_COMMITTED],
-    /// The request's strictness, for [`FlamingoResult::strictness`].
-    pub strictness: u8,
+    /// What the request commits the token to, for [`FlamingoResult::commitments`].
+    pub commitments: PayloadCommitments,
 }
 
 /// Omits the request, which carries biometric data.
@@ -312,8 +306,7 @@ fn check_token_answers_request(
     rp_id: FieldElement,
     rp_nonce: FieldElement,
     nonce_salt: FieldElement,
-    sent_entry_hashes: &[FieldElement; MAX_COMMITTED],
-    sent_strictness: u8,
+    sent: &PayloadCommitments,
     params: &EmbeddingSimilarityParams,
 ) -> Result<(), AuthenticatorError> {
     let mismatch = |attribute| Err(AuthenticatorError::FlamingoTokenMismatch(attribute));
@@ -323,18 +316,20 @@ fn check_token_answers_request(
     if claims.nonce != flamingo_nonce(rp_nonce, nonce_salt) {
         return mismatch("nonce");
     }
-    if claims.entry_hashes[0] != sent_entry_hashes[0] {
+    if claims.entry_hashes[0] != sent.entry_hashes[0] {
         return mismatch("entry_hash_0");
     }
-    if claims.entry_hashes[1] != sent_entry_hashes[1] {
+    if claims.entry_hashes[1] != sent.entry_hashes[1] {
         return mismatch("entry_hash_1");
     }
     if claims.pipeline_type != world_id_flamingo::pipeline_type(PIPELINE_TYPE) {
         return mismatch("pipeline_type");
     }
-    // The proof keeps `strictness` private, so the RP sees it only through `engine_config_hash`.
-    if claims.strictness != sent_strictness {
+    if claims.strictness != sent.strictness {
         return mismatch("strictness");
+    }
+    if claims.engine_config_hash != sent.engine_config_hash {
+        return mismatch("engine_config_hash");
     }
     if claims.entry_hashes[2] != params.challenge_hash.unwrap_or(FieldElement::ZERO) {
         return mismatch("entry_hash_2");
@@ -349,7 +344,7 @@ fn check_token_answers_request(
 }
 
 /// Maps the token's AAT claims to the values the proof reveals. WIP-202 fixes
-/// `min_build_version` to `0` (§4.4).
+/// `min_build_version` to `0` (§4.5.1).
 fn aat_public_values(aat: &FlamingoAatClaims) -> Result<AatPublicValues, AuthenticatorError> {
     let flags = aat.flags();
     if flags.min_build_version != 0 {
@@ -405,7 +400,7 @@ impl Authenticator {
     /// # Arguments
     /// - `proof_request`: the RP's [`ProofType::EmbeddingSimilarity`] request.
     /// - `flamingo`: the Flamingo Verifier's result for this request. Its token must answer the
-    ///   request under the WIP-202 entry layout (§4.4.1).
+    ///   request under the WIP-202 entry layout (§4.5.1).
     /// - `credential`: the PoH Credential for the request's single item, whose claim 0 commits to
     ///   `hashes_json`.
     /// - `hashes_json`: the PCP's Orb-signed `hashes.json` (WIP-202 §4.1).
@@ -451,8 +446,7 @@ impl Authenticator {
             proof_request.rp_id.into(),
             proof_request.nonce,
             flamingo.nonce_salt,
-            &flamingo.entry_hashes,
-            flamingo.strictness,
+            &flamingo.commitments,
             params,
         )?;
         let aat = claims.aat.as_ref().map(aat_public_values).transpose()?;
@@ -557,7 +551,10 @@ mod tests {
     use super::*;
     use alloy::primitives::{Signature, U160, U256};
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    use world_id_flamingo::release_manifest::{Input, ManifestPayload, ResponseSlots};
+    use world_id_flamingo::{
+        MAX_COMMITTED,
+        release_manifest::{Input, ManifestPayload, ResponseSlots},
+    };
     use world_id_primitives::{
         OprfKeyId, RequestItem, RequestVersion, authenticator_assertion::AatRequirements,
         oprf::OprfPrefix, rp::RpId,
@@ -579,6 +576,15 @@ mod tests {
             pipeline_type: world_id_flamingo::pipeline_type(PIPELINE_TYPE),
             strictness: 2,
             billing_nullifier: FieldElement::ZERO,
+        }
+    }
+
+    fn sent(claims: &FlamingoClaims) -> PayloadCommitments {
+        PayloadCommitments {
+            entry_hashes: claims.entry_hashes,
+            pipeline_type: claims.pipeline_type,
+            strictness: claims.strictness,
+            engine_config_hash: claims.engine_config_hash,
         }
     }
 
@@ -669,8 +675,7 @@ mod tests {
             FieldElement::from(9u64),
             FieldElement::from(5u64),
             FieldElement::from(NONCE_SALT),
-            &self::claims().entry_hashes,
-            2,
+            &sent(&self::claims()),
             params,
         )
         .map_err(|err| match err {
@@ -697,7 +702,7 @@ mod tests {
     #[test]
     fn a_token_for_another_request_is_rejected() {
         type Tamper = fn(&mut FlamingoClaims);
-        let cases: [(&str, Tamper); 8] = [
+        let cases: [(&str, Tamper); 9] = [
             ("aud", |c| c.aud = FieldElement::from(10u64)),
             // A token over the RP's own nonce rather than the derived one.
             ("nonce", |c| c.nonce = FieldElement::from(5u64)),
@@ -705,6 +710,9 @@ mod tests {
                 c.pipeline_type = FieldElement::from(8u64);
             }),
             ("strictness", |c| c.strictness = 1),
+            ("engine_config_hash", |c| {
+                c.engine_config_hash = FieldElement::from(8u64);
+            }),
             ("entry_hash_0", |c| {
                 c.entry_hashes[0] = FieldElement::from(8u64);
             }),
@@ -955,11 +963,11 @@ mod tests {
                 attempt.request.nonce,
                 flamingo_nonce(FieldElement::from(42u64), attempt.nonce_salt)
             );
-            assert_eq!(attempt.strictness, 1);
             assert_eq!(
-                attempt.entry_hashes,
-                entry_hashes(&attempt.request, &release)
+                attempt.commitments,
+                attempt.request.payload().unwrap().fit(&release).unwrap()
             );
+            assert_eq!(attempt.commitments.strictness, 1);
         }
     }
 
