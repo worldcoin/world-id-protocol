@@ -7,10 +7,7 @@
     }
   ],
   "engine_config_hashes": [
-    {
-      "engine_config_hash": "0x<64 hex characters: the engine_config_hash of an accepted release, pipeline and strictness>",
-      "strictness": 2
-    }
+    "0x<64 hex characters: the engine_config_hash of an accepted release and pipeline>"
   ],
   "aat": {
     "required": false,

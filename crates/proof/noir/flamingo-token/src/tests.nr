@@ -7,10 +7,10 @@ global VERIFIER_KEY: PublicKey = PublicKey {
     y: 8192095922678382794800511095399932292627837066826129560890929861066610234610,
 };
 global SIG_WITH_AAT: Signature = Signature {
-    s: 2031309174716827707623010221389519885313978162025361233377794419472221062122,
+    s: 2648111902805238158447248327028502902554641800209229452850692852338209642119,
     r: [
-        20912884977208786685384409272660943129890804061870675888546036845202683370996,
-        3648206410505437953514755587274540817326819979994828116042746664770909037337,
+        12411358967027946645210819854383752166904754080127654871994045387391837973980,
+        2455040959390621228146203272421297968629246214817050876516042225098406185078,
     ],
 };
 
@@ -27,7 +27,7 @@ fn public() -> FlamingoTokenPublic {
         sec_meta: 3,
         authenticator_meta: 10,
         min_build_version: 0,
-        engine_config_hash: 0x2f0bcb30b9051ec78ed6ac1bb206c612546c6ad9872ad0463e55984e2c78ad1d,
+        engine_config_hash: 0x2b49b93c935ad8a73f73791c5dd98c685131d306ec61d7903fc046a5745bd448,
     }
 }
 
@@ -61,17 +61,17 @@ fn claims() -> FlamingoTokenClaims {
 fn test_digests_match_the_wip_201_vectors() {
     assert_eq(
         digest(public(), claims()),
-        0x020fdf466e0a1e0f0fde36ce03a9459bbcbc4355a2c8e479d2a06ddd584621df,
+        0x1a457cda06ac313a090f570ed842e51933f4a7d30fccc4475ff68e14591de635,
     );
     assert_eq(
         digest(public_without_aat(), claims()),
-        0x1e8e707bff80c78a20f7c176a7eb9dd846d8988db3a8028bf5411bdb028644df,
+        0x1457ec9b89bcc9d74903ab8da12a943bb2914aca7ed8d7efaf02ce78bd79266f,
     );
     let mut billed = claims();
     billed.billing_nullifier = 7;
     assert_eq(
         digest(public(), billed),
-        0x298c48deeedeac4f445952140118e2859c549f94faadb4d42569d2e29ad003e4,
+        0x0ecb81db4a9c148d30ec007d8f89499d0049374b9ede00920f7fded0e39ddf22,
     );
 }
 
@@ -79,7 +79,7 @@ fn test_digests_match_the_wip_201_vectors() {
 fn test_verifies_the_vector_token() {
     assert_eq(
         verify(public(), claims(), SIG_WITH_AAT),
-        0x020fdf466e0a1e0f0fde36ce03a9459bbcbc4355a2c8e479d2a06ddd584621df,
+        0x1a457cda06ac313a090f570ed842e51933f4a7d30fccc4475ff68e14591de635,
     );
 }
 

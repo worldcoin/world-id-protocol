@@ -212,7 +212,7 @@ pub struct PayloadCommitments {
     pub pipeline_type: FieldElement,
     /// The payload's `strictness`, which the pipeline lists.
     pub strictness: u8,
-    /// `engine_config_hash` of the release, pipeline and strictness.
+    /// `engine_config_hash` of the release and pipeline.
     pub engine_config_hash: FieldElement,
 }
 
@@ -306,11 +306,7 @@ impl Payload {
             entry_hashes: self.entry_hashes(pipeline, pipeline_type),
             pipeline_type: pipeline_type.hash(),
             strictness: self.strictness,
-            engine_config_hash: engine_config_hash(
-                &release.release_hash(),
-                self.pipeline_id,
-                self.strictness,
-            ),
+            engine_config_hash: engine_config_hash(&release.release_hash(), self.pipeline_id),
         })
     }
 
@@ -590,7 +586,7 @@ mod tests {
                 ],
                 pipeline_type: crate::pipeline_type_hash(TYPE),
                 strictness: 2,
-                engine_config_hash: engine_config_hash(&release.release_hash(), 1, 2),
+                engine_config_hash: engine_config_hash(&release.release_hash(), 1),
             }
         );
     }

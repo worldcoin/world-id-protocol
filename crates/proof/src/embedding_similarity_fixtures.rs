@@ -105,7 +105,7 @@ const SEC_LEVEL: u8 = 1;
 const SEC_META: u8 = 3;
 /// `user_presence` 2 with provider bits `0b01`.
 const AUTHENTICATOR_META: u8 = 10;
-const ENGINE_CONFIG_HASH: &str = "2f0bcb30b9051ec78ed6ac1bb206c612546c6ad9872ad0463e55984e2c78ad1d";
+const ENGINE_CONFIG_HASH: &str = "2b49b93c935ad8a73f73791c5dd98c685131d306ec61d7903fc046a5745bd448";
 const TRUST_ANCHOR_KEY_HASH: &str =
     "14b904063236db16ecda3a3fa9aaa42b3f605706baa2fdb25afeab8df8f252d8";
 /// The strictness the fixture token's pipeline ran at.

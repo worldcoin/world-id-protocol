@@ -38,7 +38,7 @@ pub const TYPE_DOMAIN: &[u8] = b"WORLD-ID/WIP-201/TYPE\0";
 /// Separates the signed digest of a Flamingo Token, over its 14 claims.
 pub const DS_TOKEN: DomainSeparator<14> = DomainSeparator::new(b"WORLD-ID/WIP-201/TOKEN");
 /// Separates [`engine_config_hash`].
-pub const DS_ENGINE: DomainSeparator<3> = DomainSeparator::new(b"WORLD-ID/WIP-201/ENGINE");
+pub const DS_ENGINE: DomainSeparator<2> = DomainSeparator::new(b"WORLD-ID/WIP-201/ENGINE");
 
 /// `EngineError` code `engine_timeout`: the Engine did not finish by the last response slot.
 pub const ENGINE_TIMEOUT: u16 = 0x0000;
@@ -93,20 +93,14 @@ pub fn pipeline_type_hash(type_string: &str) -> FieldElement {
     FieldElement::from_digest(&digest.into())
 }
 
-/// `engine_config_hash = H_4(DS_ENGINE; R(release_hash), pipeline_id, strictness)`, the value
-/// RPs allowlist.
+/// `engine_config_hash = H_3(DS_ENGINE; R(release_hash), pipeline_id)`, the value RPs allowlist.
 #[must_use]
-pub fn engine_config_hash(
-    release_hash: &[u8; 32],
-    pipeline_id: u16,
-    strictness: u8,
-) -> FieldElement {
+pub fn engine_config_hash(release_hash: &[u8; 32], pipeline_id: u16) -> FieldElement {
     poseidon::hash(
         DS_ENGINE,
         [
             FieldElement::from_digest(release_hash),
             u64::from(pipeline_id).into(),
-            u64::from(strictness).into(),
         ],
     )
 }
