@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.26.0...world-id-primitives-v0.27.0) - 2026-12-02
+
+### Added
+
+- [**breaking**] let the RP request a strictness and check it per engine config ([#1322](https://github.com/worldcoin/world-id-protocol/pull/1322))
+- [**breaking**] implement typed WIP-201 pipelines and the WIP-202 type ([#1318](https://github.com/worldcoin/world-id-protocol/pull/1318))
+- [**breaking**] drop strictness from engine_config_hash and clean up token ([#1325](https://github.com/worldcoin/world-id-protocol/pull/1325))
+
+### Fixed
+
+- stop linking public authenticator docs to a private const ([#1324](https://github.com/worldcoin/world-id-protocol/pull/1324))
+- failing unit test (embedding_similarity_fixtures) ([#1320](https://github.com/worldcoin/world-id-protocol/pull/1320))
+
+### Other
+
+- *(authenticator)* decode WIP-109 registration messages in one typed pass ([#1284](https://github.com/worldcoin/world-id-protocol/pull/1284))
+
 ## [0.26.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.25.0...world-id-primitives-v0.26.0) - 2026-12-01
 
 ### Added
