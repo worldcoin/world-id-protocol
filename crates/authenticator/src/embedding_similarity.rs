@@ -72,7 +72,7 @@ impl std::fmt::Debug for EmbeddingSimilarityImages {
 /// One live capture, the entry of one pipeline input.
 #[derive(Clone)]
 pub struct LiveCapture {
-    /// The WIP-202 role of the pipeline input it is: [`LIVE`] or [`EVIDENCE`].
+    /// The WIP-202 role of the pipeline input it is: [`ROLE_LIVE_CAPTURE`] or [`ROLE_LIVE_CAPTURE_EVIDENCE`].
     pub role: String,
     /// The pipeline input's Engine `label`, e.g. `unlit_frame`.
     pub label: String,
@@ -98,13 +98,13 @@ impl std::fmt::Debug for LiveCapture {
 }
 
 /// The role of the PCP thumbnail in [`PIPELINE_TYPE`].
-const CREDENTIAL: &str = "credential_thumbnail";
+const ROLE_CREDENTIAL_THUMBNAIL: &str = "credential_thumbnail";
 /// The role of the RP's challenge image in [`PIPELINE_TYPE`].
-const CHALLENGE: &str = "challenge";
+const ROLE_CHALLENGE: &str = "challenge";
 /// The role of the matched live capture in [`PIPELINE_TYPE`].
-pub const LIVE: &str = "live_capture";
+pub const ROLE_LIVE_CAPTURE: &str = "live_capture";
 /// The role of a live capture the pipeline only checks, in [`PIPELINE_TYPE`].
-pub const EVIDENCE: &str = "live_capture_evidence";
+pub const ROLE_LIVE_CAPTURE_EVIDENCE: &str = "live_capture_evidence";
 
 /// Most response release times a chosen pipeline may list, so a response's timing reveals at most
 /// 3 bits (WIP-201 §4.7).
@@ -233,8 +233,8 @@ fn flamingo_request_with_salt(
         .inputs
         .iter()
         .map(|input| match input.role.as_str() {
-            CREDENTIAL => credential.take(),
-            CHALLENGE => challenge.take(),
+            ROLE_CREDENTIAL_THUMBNAIL => credential.take(),
+            ROLE_CHALLENGE => challenge.take(),
             _ => live_captures
                 .iter_mut()
                 .find(|capture| capture.as_ref().is_some_and(|c| c.fills(input)))
@@ -286,7 +286,7 @@ fn takes_captures(pipeline: &Pipeline, captures: &[LiveCapture]) -> bool {
     let live_inputs: Vec<_> = pipeline
         .inputs
         .iter()
-        .filter(|input| input.role != CREDENTIAL && input.role != CHALLENGE)
+        .filter(|input| input.role != ROLE_CREDENTIAL_THUMBNAIL && input.role != ROLE_CHALLENGE)
         .collect();
     // A release names each input by role and label (WIP-201 §4.4.3), so with equal counts every
     // input matched means every capture is used exactly once.
@@ -778,7 +778,7 @@ mod tests {
     fn images() -> EmbeddingSimilarityImages {
         EmbeddingSimilarityImages {
             credential_image: b"credential image".to_vec(),
-            live_captures: vec![capture(LIVE, "front_frame", b"live image")],
+            live_captures: vec![capture(ROLE_LIVE_CAPTURE, "front_frame", b"live image")],
             challenge: Some(b"challenge image".to_vec()),
         }
     }
@@ -788,8 +788,8 @@ mod tests {
     fn light_guard_images() -> EmbeddingSimilarityImages {
         EmbeddingSimilarityImages {
             live_captures: vec![
-                capture(LIVE, "lit_frame", b"live image"),
-                capture(EVIDENCE, "unlit_frame", b"unlit frame"),
+                capture(ROLE_LIVE_CAPTURE, "lit_frame", b"live image"),
+                capture(ROLE_LIVE_CAPTURE_EVIDENCE, "unlit_frame", b"unlit frame"),
             ],
             ..images()
         }
@@ -846,9 +846,9 @@ mod tests {
     /// A WIP-202 pipeline with the credential first, then `captures` as `(role, label)`, then the
     /// challenge.
     fn pipeline(pipeline_id: u16, captures: &[(&str, &str)]) -> Pipeline {
-        let mut inputs = vec![input(CREDENTIAL, "orb_thumbnail")];
+        let mut inputs = vec![input(ROLE_CREDENTIAL_THUMBNAIL, "orb_thumbnail")];
         inputs.extend(captures.iter().map(|(role, label)| input(role, label)));
-        inputs.push(input(CHALLENGE, "stream_frame"));
+        inputs.push(input(ROLE_CHALLENGE, "stream_frame"));
         Pipeline {
             pipeline_id,
             type_string: PIPELINE_TYPE.into(),
@@ -859,13 +859,13 @@ mod tests {
     }
 
     fn front_frame(pipeline_id: u16) -> Pipeline {
-        pipeline(pipeline_id, &[(LIVE, "front_frame")])
+        pipeline(pipeline_id, &[(ROLE_LIVE_CAPTURE, "front_frame")])
     }
 
     fn light_guard(pipeline_id: u16) -> Pipeline {
         pipeline(
             pipeline_id,
-            &[(LIVE, "lit_frame"), (EVIDENCE, "unlit_frame")],
+            &[(ROLE_LIVE_CAPTURE, "lit_frame"), (ROLE_LIVE_CAPTURE_EVIDENCE, "unlit_frame")],
         )
     }
 
@@ -1118,7 +1118,7 @@ mod tests {
     fn the_live_role_is_committed_wherever_its_input_is() {
         let release = release(vec![pipeline(
             1,
-            &[(EVIDENCE, "unlit_frame"), (LIVE, "lit_frame")],
+            &[(ROLE_LIVE_CAPTURE_EVIDENCE, "unlit_frame"), (ROLE_LIVE_CAPTURE, "lit_frame")],
         )]);
         let mut evidence_first = light_guard_images();
         evidence_first.live_captures.reverse();
@@ -1141,11 +1141,11 @@ mod tests {
         let mut extra = light_guard_images();
         extra
             .live_captures
-            .push(capture(EVIDENCE, "depth_map", b"depth"));
+            .push(capture(ROLE_LIVE_CAPTURE_EVIDENCE, "depth_map", b"depth"));
         let mut relabeled = light_guard_images();
         relabeled.live_captures[1].label = "depth_map".into();
         let mut recast = light_guard_images();
-        recast.live_captures[1].role = LIVE.into();
+        recast.live_captures[1].role = ROLE_LIVE_CAPTURE.into();
         let mut empty = images();
         empty.live_captures.clear();
         let mut repeated = light_guard_images();

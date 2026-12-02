@@ -8,8 +8,8 @@ mod account;
 pub use account::AccountAuthenticators;
 mod embedding_similarity;
 pub use embedding_similarity::{
-    EVIDENCE, EmbeddingSimilarityImages, FlamingoAttempt, FlamingoResult, LIVE, LiveCapture,
-    flamingo_request,
+    EmbeddingSimilarityImages, FlamingoAttempt, FlamingoResult, LiveCapture, ROLE_LIVE_CAPTURE,
+    ROLE_LIVE_CAPTURE_EVIDENCE, flamingo_request,
 };
 mod init;
 mod prove;
