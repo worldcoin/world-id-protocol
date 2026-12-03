@@ -2,6 +2,7 @@
 members = [
   "crates/core",
   "crates/flamingo",
+  "crates/flamingo-cli",
   "crates/authenticator",
   "crates/issuer",
   "crates/proof",

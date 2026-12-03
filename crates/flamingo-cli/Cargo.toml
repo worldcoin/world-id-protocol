@@ -1,0 +1,32 @@
+[package]
+name = "world-id-flamingo-cli"
+description = "Prepares, assembles and checks WIP-201 Engine release manifests and maintains Engine Provider metadata"
+publish = false
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+authors.workspace = true
+homepage.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "world-id-flamingo"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true, features = ["derive"] }
+eyre = { workspace = true }
+hex = { workspace = true }
+jose-jwk = { workspace = true }
+p256 = { workspace = true, features = ["pkcs8"] }
+reqwest = { workspace = true, features = ["blocking"] }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+world-id-flamingo = { workspace = true }
+
+[dev-dependencies]
+p256 = { workspace = true, features = ["ecdsa"] }
+
+[lints]
+workspace = true
