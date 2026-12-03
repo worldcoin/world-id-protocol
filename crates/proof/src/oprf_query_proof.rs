@@ -910,6 +910,7 @@ mod tests {
                 proof_type: ProofType::EmbeddingSimilarity(EmbeddingSimilarityParams {
                     action: prefixed(OprfPrefix::EmbeddingSimilarity),
                     challenge_hash: Some(FieldElement::from(7u64)),
+                    strictness: 2,
                     return_live_capture: false,
                     aat: None,
                 }),

@@ -352,6 +352,7 @@ impl EmbeddingSimilarityFixture {
             proof_type: ProofType::EmbeddingSimilarity(EmbeddingSimilarityParams {
                 action,
                 challenge_hash: Some(image_hash(&challenge)),
+                strictness: 2,
                 return_live_capture: false,
                 aat: None,
             }),
@@ -454,8 +455,8 @@ impl EmbeddingSimilarityFixture {
         Ok(result.proof_response)
     }
 
-    /// The RP's policy for the fixture's Credential, accepting `engine_config_hashes` and
-    /// Flamingo Verifiers that `attestation` accepts, with no AAT.
+    /// The RP's policy for the fixture's Credential, accepting `engine_config_hashes` and Flamingo
+    /// Verifiers that `attestation` accepts, with no AAT.
     pub fn policy<A>(
         &self,
         attestation: A,

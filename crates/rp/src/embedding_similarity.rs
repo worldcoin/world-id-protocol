@@ -1,17 +1,17 @@
-//! RP verification of the WIP-202 Proof of Embedding Similarity (§4.8).
+//! RP verification of the WIP-202 Proof of Embedding Similarity (§4.9).
 //!
 //! [`verify_embedding_similarity`] checks a [`ProofResponse`] against the RP's own
-//! [`ProofRequest`] and [`EmbeddingSimilarityPolicy`]: §4.8 items 2–8 first, then the proof
+//! [`ProofRequest`] and [`EmbeddingSimilarityPolicy`]: §4.9 items 2–8 first, then the proof
 //! (item 1), as the spec requires. It verifies the proof inline, which is CPU-bound; an RP
 //! serving requests on an async runtime calls [`check_embedding_similarity`] instead and runs
 //! [`EmbeddingSimilarityProofCheck::verify_proof`] on a blocking thread.
 //!
 //! The RP remains responsible for the request itself: it MUST be the RP's own, and its `nonce`
-//! one the RP issued and has not seen used before (WIP-201 §4.7 check 4). The challenge image
+//! one the RP issued and has not seen used before (WIP-201 §4.8 check 4). The challenge image
 //! behind `challenge_hash` MUST be one the RP checked against the party it interacts with.
 //!
 //! An RP that set `return_live_capture` passes the live capture it received next to the proof; the
-//! checks bind it to the proof (§4.8 item 8). It MUST NOT use the image before the proof verifies.
+//! checks bind it to the proof (§4.9 item 8). It MUST NOT use the image before the proof verifies.
 
 use std::{
     collections::HashSet,
@@ -26,14 +26,16 @@ use world_id_primitives::{
     ValidationError, authenticator_assertion::AatPublicValues,
 };
 use world_id_proof::{
-    ProofError, artifacts::ZkArtifactSource, circuit_inputs::EmbeddingSimilarityRequestInputs,
-    embedding_similarity_proof::verify_embedding_similarity_proof,
+    ProofError,
+    artifacts::ZkArtifactSource,
+    circuit_inputs::EmbeddingSimilarityRequestInputs,
+    embedding_similarity_proof::{PIPELINE_TYPE, verify_embedding_similarity_proof},
 };
 
-/// How far the proof's `now` may be from the RP's clock, in seconds (WIP-202 §4.8 item 3).
+/// How far the proof's `now` may be from the RP's clock, in seconds (WIP-202 §4.9 item 3).
 pub const MAX_CLOCK_SKEW: u64 = 300;
 
-/// Checks a Flamingo Verifier's `signing_key_attestation` (WIP-201 §4.7 check 1).
+/// Checks a Flamingo Verifier's `signing_key_attestation` (WIP-201 §4.8 check 1).
 pub trait FlamingoAttestationVerifier {
     /// Verifies `attestation` and returns the signing key it attests.
     ///
@@ -98,7 +100,7 @@ impl From<&AatPublicValues> for AcceptedAatFlags {
     }
 }
 
-/// The RP's policy for the AAT values a proof reveals (WIP-202 §4.8 item 7).
+/// The RP's policy for the AAT values a proof reveals (WIP-202 §4.9 item 7).
 #[derive(Debug, Clone, Default)]
 pub struct AatPolicy {
     /// Whether proofs without an AAT are rejected.
@@ -115,24 +117,24 @@ pub struct AatPolicy {
 pub struct EmbeddingSimilarityPolicy<A> {
     /// Checks the Flamingo Verifier's attestation, e.g. [`nitro_attestation_verifier`].
     pub attestation: A,
-    /// The Engine configurations the RP accepts (WIP-201 §4.7 check 6), e.g. from
+    /// The Engine configurations the RP accepts (WIP-201 §4.8 check 6), e.g. from
     /// [`accepted_engine_configs`].
     pub engine_config_hashes: HashSet<FieldElement>,
     /// The AAT policy.
     pub aat: AatPolicy,
 }
 
-/// The `engine_config_hash`es of `pipelines`, given as `(pipeline_id, match_strictness)`, in
-/// every manifest at or above `min_version` that defines them.
+/// The `engine_config_hash`es of `pipelines` (`pipeline_id`s) in every manifest at or above
+/// `min_version` that defines them as WIP-202 pipelines.
 ///
 /// Pass only manifests verified under an active key of their `iss`, e.g.
 /// [`EngineProviderMetadata::verified_manifests`](world_id_flamingo::EngineProviderMetadata::verified_manifests),
-/// and one `min_version` per `iss` (WIP-201 §4.7 check 6).
+/// and one `min_version` per `iss` (WIP-201 §4.8 check 6).
 #[must_use]
 pub fn accepted_engine_configs(
     manifests: &[ReleaseManifest],
     min_version: u64,
-    pipelines: &[(u16, u8)],
+    pipelines: &[u16],
 ) -> HashSet<FieldElement> {
     manifests
         .iter()
@@ -140,13 +142,12 @@ pub fn accepted_engine_configs(
         .flat_map(|manifest| {
             pipelines
                 .iter()
-                .filter(|(pipeline_id, match_strictness)| {
-                    manifest.pipeline(*pipeline_id).is_some()
-                        && manifest.has_match_strictness(*match_strictness)
+                .filter(|pipeline_id| {
+                    manifest
+                        .pipeline(**pipeline_id)
+                        .is_some_and(|pipeline| pipeline.type_string == PIPELINE_TYPE)
                 })
-                .map(|(pipeline_id, match_strictness)| {
-                    engine_config_hash(&manifest.release_hash(), *pipeline_id, *match_strictness)
-                })
+                .map(|pipeline_id| engine_config_hash(&manifest.release_hash(), *pipeline_id))
         })
         .collect()
 }
@@ -175,6 +176,14 @@ pub enum EmbeddingSimilarityVerificationError {
     /// The attestation attests another key than the one that signed the token.
     #[error("the attestation does not attest the proof's flamingo_verifier_key")]
     AttestedKeyMismatch,
+    /// The proof's strictness is not the level the request asks for.
+    #[error("the proof's strictness {proof} is not the requested {requested}")]
+    StrictnessMismatch {
+        /// The request's `strictness`.
+        requested: u8,
+        /// The proof's `strictness`.
+        proof: u8,
+    },
     /// The Engine configuration is not one the RP accepts.
     #[error("engine_config_hash {0} is not accepted")]
     EngineNotAccepted(FieldElement),
@@ -223,7 +232,7 @@ pub enum EmbeddingSimilarityVerificationError {
     Proof(#[from] ProofError),
 }
 
-/// Verifies a Proof of Embedding Similarity under WIP-202 §4.8: [`check_embedding_similarity`],
+/// Verifies a Proof of Embedding Similarity under WIP-202 §4.9: [`check_embedding_similarity`],
 /// then [`EmbeddingSimilarityProofCheck::verify_proof`] inline.
 ///
 /// # Errors
@@ -258,13 +267,13 @@ where
     .verify_proof(artifacts)
 }
 
-/// Checks WIP-202 §4.8 items 2–8 of a Proof of Embedding Similarity, and returns the check of
+/// Checks WIP-202 §4.9 items 2–8 of a Proof of Embedding Similarity, and returns the check of
 /// item 1, the proof itself, which the RP MUST still run.
 ///
 /// Time checks use the system clock. `live_capture` is the image the RP received next to the
 /// proof, required exactly when the request sets `return_live_capture`.
 ///
-/// `is_valid_root` checks Root Freshness (WIP-202 §4.7) at verification time, e.g. through
+/// `is_valid_root` checks Root Freshness (WIP-202 §4.8) at verification time, e.g. through
 /// `WorldIDRegistry.isValidRoot` or a cache bounded by the root's expiration. An error rejects the
 /// proof, as an invalid root does.
 ///
@@ -305,7 +314,7 @@ where
     })?;
     let proof = &item.proof;
 
-    // 2. The Flamingo Token values: WIP-201 checks 1, 4 (through 3 and 5), 5 (through 7) and 6.
+    // 2. The Flamingo Token values: WIP-201 checks 1, 4 (through 3 and 5), 5 (through 7), 6 and 8.
     let attested = policy
         .attestation
         .attested_key(&item.signing_key_attestation)
@@ -313,12 +322,12 @@ where
     if attested.pk != proof.flamingo_verifier_key.pk {
         return Err(Error::AttestedKeyMismatch);
     }
-    if !policy
-        .engine_config_hashes
-        .contains(&proof.engine_config_hash)
-    {
-        return Err(Error::EngineNotAccepted(proof.engine_config_hash));
-    }
+    check_engine(
+        proof.strictness,
+        proof.engine_config_hash,
+        params.strictness,
+        &policy.engine_config_hashes,
+    )?;
 
     // 3. The proof is recent.
     check_recent(proof.now, now)?;
@@ -357,7 +366,7 @@ where
     })
 }
 
-/// The remaining check of WIP-202 §4.8 item 1, that the proof verifies, after
+/// The remaining check of WIP-202 §4.9 item 1, that the proof verifies, after
 /// [`check_embedding_similarity`] passed. It owns its values, so it can move to a blocking thread.
 #[must_use = "the proof is not verified until `verify_proof` returns `Ok`"]
 #[derive(Debug, Clone)]
@@ -379,6 +388,28 @@ impl EmbeddingSimilarityProofCheck {
         verify_embedding_similarity_proof(&self.proof, &self.public, artifacts)?;
         Ok(())
     }
+}
+
+/// WIP-201 checks 6 and 8: the proof runs at the requested strictness, under an Engine
+/// configuration the RP accepts.
+fn check_engine(
+    strictness: u8,
+    engine_config_hash: FieldElement,
+    requested: u8,
+    engine_config_hashes: &HashSet<FieldElement>,
+) -> Result<(), EmbeddingSimilarityVerificationError> {
+    if strictness != requested {
+        return Err(EmbeddingSimilarityVerificationError::StrictnessMismatch {
+            requested,
+            proof: strictness,
+        });
+    }
+    if !engine_config_hashes.contains(&engine_config_hash) {
+        return Err(EmbeddingSimilarityVerificationError::EngineNotAccepted(
+            engine_config_hash,
+        ));
+    }
+    Ok(())
 }
 
 const fn check_unexpired(
@@ -483,23 +514,39 @@ mod tests {
         }
     }
 
-    /// A manifest of `version` defining pipelines 1 and 2 at strictness levels 1 and 2. The
-    /// signature is not checked by [`ReleaseManifest::from_jws`].
+    /// A manifest of `version` defining WIP-202 pipelines 1 and 2 at strictness levels 1 and 2,
+    /// and pipeline 3 of another type. The signature is not checked by
+    /// [`ReleaseManifest::from_jws`].
     fn manifest(version: u64) -> ReleaseManifest {
-        let pipeline = |pipeline_id| Pipeline {
+        let input = |role: &str, label: &str| Input {
+            role: role.into(),
+            label: label.into(),
+            media_types: vec!["image/jpeg".into()],
+        };
+        let pipeline = |pipeline_id, type_string: &str| Pipeline {
             pipeline_id,
-            inputs: vec![Input {
-                role: "live_frame".into(),
-                media_types: vec!["image/jpeg".into()],
-            }],
+            type_string: type_string.into(),
+            strictness_levels: vec![1, 2],
+            inputs: vec![
+                input("credential_thumbnail", "orb_thumbnail"),
+                input("live_capture", "front_frame"),
+                input("challenge", "stream_frame"),
+            ],
             response_slots: ResponseSlots(vec![500, 1587]),
         };
         let payload = ManifestPayload {
             iss: "https://engines.example.com".into(),
             engine_hash: [u8::try_from(version).unwrap(); 48],
             version,
-            match_strictness_levels: vec![1, 2],
-            pipelines: vec![pipeline(1), pipeline(2)],
+            pipelines: vec![
+                pipeline(1, PIPELINE_TYPE),
+                pipeline(2, PIPELINE_TYPE),
+                pipeline(
+                    3,
+                    "OTHER<3>(credential_thumbnail#,live_capture#,challenge#?,live_capture_evidence*)",
+                ),
+            ],
+            errors: std::collections::BTreeMap::new(),
         };
         let header = r#"{"alg":"ES256","kid":"release-1","typ":"world-id-engine-manifest"}"#;
         let jws = format!(
@@ -514,14 +561,31 @@ mod tests {
     #[test]
     fn engine_configs_come_from_accepted_releases_and_pipelines() {
         let (old, new) = (manifest(1), manifest(2));
-        let accepted =
-            accepted_engine_configs(&[old.clone(), new.clone()], 2, &[(1, 2), (3, 2), (2, 9)]);
-        // Only the release at or above the minimum, and only the pipeline and level it defines.
+        let accepted = accepted_engine_configs(&[old.clone(), new.clone()], 2, &[1, 3, 4]);
+        // Only the release at or above the minimum, and only a WIP-202 pipeline defined in it.
         assert_eq!(
             accepted,
-            HashSet::from([engine_config_hash(&new.release_hash(), 1, 2)])
+            HashSet::from([engine_config_hash(&new.release_hash(), 1)])
         );
-        assert!(!accepted.contains(&engine_config_hash(&old.release_hash(), 1, 2)));
+        assert!(!accepted.contains(&engine_config_hash(&old.release_hash(), 1)));
+    }
+
+    #[test]
+    fn proofs_must_run_at_the_requested_strictness_under_an_accepted_engine() {
+        let engine = FieldElement::from(2u64);
+        let accepted = HashSet::from([engine]);
+        assert!(check_engine(2, engine, 2, &accepted).is_ok());
+        assert!(matches!(
+            check_engine(2, engine, 3, &accepted),
+            Err(EmbeddingSimilarityVerificationError::StrictnessMismatch {
+                requested: 3,
+                proof: 2,
+            })
+        ));
+        assert!(matches!(
+            check_engine(2, FieldElement::from(4u64), 2, &accepted),
+            Err(EmbeddingSimilarityVerificationError::EngineNotAccepted(_))
+        ));
     }
 
     #[test]

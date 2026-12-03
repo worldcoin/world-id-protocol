@@ -12,7 +12,7 @@ use crate::{
         GENESIS_ISSUED_AT_MIN, HASHES_JSON_CHUNKS, HASHES_JSON_LEN, ISSUER_SCHEMA_ID,
         ISSUER_VERSION, LEAF_INDEX, LIVE_CAPTURE_HASH, MERKLE_ROOT, NONCE, NONCE_SALT, NOW,
         PLATFORM, RP_ID, SEC_LEVEL, SEC_META, SESSION_ID, SESSION_ID_R, SIBLINGS, SIGNAL_HASH,
-        SUB_BLINDING_FACTOR, TOKEN_SIG, TOKEN_SIG_AT_EXPIRY, TOKEN_SIG_BILLED,
+        STRICTNESS, SUB_BLINDING_FACTOR, TOKEN_SIG, TOKEN_SIG_AT_EXPIRY, TOKEN_SIG_BILLED,
         TOKEN_SIG_BILLED_OTHER_LEAF, TOKEN_SIG_BILLED_OTHER_RP, TOKEN_SIG_NO_AAT,
         TOKEN_SIG_NO_CHALLENGE, TOKEN_SIG_RP_NONCE, TRUST_ANCHOR_KEY_HASH, USER_PK,
     },
@@ -34,6 +34,7 @@ struct Public {
     sec_meta: u8,
     authenticator_meta: u8,
     engine_config_hash: Field,
+    strictness: u8,
     disclosed_live_capture_hash: Field,
     challenge_hash: Field,
     signal_hash: Field,
@@ -54,6 +55,7 @@ fn public() -> Public {
         sec_meta: SEC_META,
         authenticator_meta: AUTHENTICATOR_META,
         engine_config_hash: ENGINE_CONFIG_HASH,
+        strictness: STRICTNESS,
         disclosed_live_capture_hash: 0,
         challenge_hash: CHALLENGE_HASH,
         signal_hash: SIGNAL_HASH,
@@ -114,6 +116,7 @@ fn prove(p: Public, inputs: PrivateInputs) {
         p.session_id,
         FLAMINGO_VERIFIER_KEY,
         p.engine_config_hash,
+        p.strictness,
         p.has_aat,
         p.trust_anchor_key_hash,
         p.platform,
@@ -234,6 +237,13 @@ fn test_rejects_another_disclosed_live_capture_hash() {
 fn test_rejects_another_engine_config() {
     let mut p = public();
     p.engine_config_hash += 1;
+    prove(p, inputs());
+}
+
+#[test(should_fail_with = "invalid flamingo token signature")]
+fn test_rejects_another_strictness() {
+    let mut p = public();
+    p.strictness += 1;
     prove(p, inputs());
 }
 

@@ -25,7 +25,7 @@ use taceo_oprf::{
     core::oprf::{BlindedOprfResponse, BlindingFactor, client},
     types::OprfKeyId,
 };
-use world_id_flamingo::{DS_SIGN, FlamingoAatClaims, FlamingoClaims};
+use world_id_flamingo::{DS_TOKEN, FlamingoAatClaims, FlamingoClaims, pipeline_type_hash};
 use world_id_primitives::{
     AuthenticatorPublicKeySet, Credential, EmbeddingSimilarityParams, FieldElement, OprfPrefix,
     POH_ISSUER_SCHEMA_ID, ProofRequest, ProofType, RequestItem, RequestVersion, SessionId,
@@ -42,8 +42,8 @@ use crate::{
     NoirCircuitInput as _,
     circuit_inputs::{EmbeddingSimilarityCircuitInput, EmbeddingSimilarityRequestInputs},
     embedding_similarity_proof::{
-        CHUNK_BYTES, CHUNK_SLOTS, CLAIM_INDEX, COMPARE_SOURCES, DIGEST_HEX_LEN,
-        MAX_HASHES_JSON_BYTES, MIN_HASHES_JSON_BYTES, THUMBNAIL_KEY, flamingo_nonce,
+        CHUNK_BYTES, CHUNK_SLOTS, CLAIM_INDEX, DIGEST_HEX_LEN, MAX_HASHES_JSON_BYTES,
+        MIN_HASHES_JSON_BYTES, PIPELINE_TYPE, THUMBNAIL_KEY, flamingo_nonce,
     },
     fixtures::toml_types::{PublicKey, Signature},
 };
@@ -105,13 +105,11 @@ const SEC_LEVEL: u8 = 1;
 const SEC_META: u8 = 3;
 /// `user_presence` 2 with provider bits `0b01`.
 const AUTHENTICATOR_META: u8 = 10;
-const ENGINE_CONFIG_HASH: &str = "2f0bcb30b9051ec78ed6ac1bb206c612546c6ad9872ad0463e55984e2c78ad1d";
+const ENGINE_CONFIG_HASH: &str = "2b49b93c935ad8a73f73791c5dd98c685131d306ec61d7903fc046a5745bd448";
 const TRUST_ANCHOR_KEY_HASH: &str =
     "14b904063236db16ecda3a3fa9aaa42b3f605706baa2fdb25afeab8df8f252d8";
-const DIGEST_WITH_AAT: &str = "24a02c43c27878dc6623224138ec390efe9044be4271c8a2f82bb5a78910bc4f";
-const DIGEST_WITHOUT_AAT: &str = "045442bd20ef9bbcf96e1d5534508467891d17532204659aa56e80c8a5ff0b06";
-/// WIP-201 Appendix A1 "Billed RP": the AAT vector with `billing_nullifier = 7`.
-const DIGEST_BILLED_7: &str = "247f7f653466f20e24fbac90c9c36055c7036d2c8d26c100907164723c7bb118";
+/// The strictness the fixture token's pipeline ran at.
+const STRICTNESS: u8 = 2;
 const CREDENTIAL_IMAGE: &[u8] = b"credential image";
 const LIVE_IMAGE: &[u8] = b"live image";
 const CHALLENGE_IMAGE: &[u8] = b"challenge image";
@@ -206,15 +204,16 @@ fn token_digest(
 ) -> FieldElement {
     FlamingoClaims {
         now,
-        compared_entry_hashes: compared,
+        entry_hashes: compared,
         aud: FieldElement::from(RP_ID),
         nonce,
         aat: has_aat.then(|| FlamingoAatClaims {
             trust_anchor_key_hash: from_hex(TRUST_ANCHOR_KEY_HASH),
             aat_flags: aat_flags(),
         }),
-        compare_sources: COMPARE_SOURCES,
         engine_config_hash: from_hex(ENGINE_CONFIG_HASH),
+        pipeline_type: pipeline_type_hash(PIPELINE_TYPE),
+        strictness: STRICTNESS,
         billing_nullifier,
     }
     .digest()
@@ -317,6 +316,7 @@ struct ProverToml {
     sec_meta: String,
     authenticator_meta: String,
     engine_config_hash: String,
+    strictness: String,
     disclosed_live_capture_hash: String,
     challenge_hash: String,
     signal_hash: String,
@@ -531,6 +531,7 @@ fn render() -> Rendered {
         ("SESSION_ID", "Field", dec(*session_id)),
         // Flamingo Token witness
         ("LIVE_CAPTURE_HASH", "Field", dec(*compared[1])),
+        ("STRICTNESS", "u8", STRICTNESS.to_string()),
         ("NONCE_SALT", "Field", NONCE_SALT.to_string()),
         ("TOKEN_SIG", "Signature", noir_sig(&token)),
         // Account witness
@@ -603,6 +604,7 @@ fn render() -> Rendered {
         sec_meta: SEC_META.to_string(),
         authenticator_meta: AUTHENTICATOR_META.to_string(),
         engine_config_hash,
+        strictness: STRICTNESS.to_string(),
         disclosed_live_capture_hash: "0".into(),
         challenge_hash: dec(*compared[2]),
         signal_hash: dec(*signal_hash),
@@ -710,7 +712,9 @@ fn hashes_json_bounds_match_the_spec() {
         .map(|v| v.trim().trim_matches('`').parse().unwrap())
         .collect();
     assert_eq!(values[1], MAX_HASHES_JSON_BYTES);
-    assert!(spec.contains("| `hashes_json` | [Field element; ⌈`MAX_HASHES_JSON_BYTES` / 31⌉] |"));
+    assert!(spec.contains(
+        r"| `hashes_json` | [Field element; $\lceil$`MAX_HASHES_JSON_BYTES` / 31$\rceil$] |"
+    ));
     assert_eq!(CHUNK_SLOTS, MAX_HASHES_JSON_BYTES.div_ceil(31));
 }
 
@@ -732,7 +736,6 @@ fn circuit_constants_match_the_noir_constants() {
     };
     assert_eq!(global("MIN_HASHES_JSON_BYTES"), MIN_HASHES_JSON_BYTES);
     assert_eq!(global("MAX_HASHES_JSON_BYTES"), MAX_HASHES_JSON_BYTES);
-    assert_eq!(global("COMPARE_SOURCES"), COMPARE_SOURCES as usize);
     assert_eq!(global("CLAIM_INDEX"), CLAIM_INDEX);
     assert_eq!(global("DIGEST_HEX_LEN"), DIGEST_HEX_LEN);
     // A Noir string literal escapes quotes like Rust's `Debug` of a `str`.
@@ -741,37 +744,25 @@ fn circuit_constants_match_the_noir_constants() {
         "pub global THUMBNAIL_KEY: [u8; {}] = {thumbnail_key:?}.as_bytes();",
         THUMBNAIL_KEY.len()
     )));
+    // `nargo fmt` may wrap the value onto its own line.
+    let unwrapped = constants.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(unwrapped.contains(&format!(
+        "pub global PIPELINE_TYPE: Field = 0x{};",
+        hex::encode(pipeline_type_hash(PIPELINE_TYPE).to_be_bytes())
+    )));
     let var_hash = include_str!("../noir/world-id-components/src/var_hash.nr");
     assert!(var_hash.contains(&format!("pub global CHUNK_BYTES: u32 = {CHUNK_BYTES};")));
 }
 
-/// Over the RP's nonce, the fixture's token digests are the WIP-201 Appendix A1 test vectors.
-#[test]
-fn token_digests_match_the_wip_201_vectors() {
-    let (zero, nonce) = (FieldElement::ZERO, FieldElement::from(NONCE));
-    assert_eq!(
-        token_digest(true, NOW, compared(), nonce, zero),
-        from_hex(DIGEST_WITH_AAT)
-    );
-    assert_eq!(
-        token_digest(false, NOW, compared(), nonce, zero),
-        from_hex(DIGEST_WITHOUT_AAT)
-    );
-    assert_eq!(
-        token_digest(true, NOW, compared(), nonce, FieldElement::from(7_u64)),
-        from_hex(DIGEST_BILLED_7)
-    );
-    assert_eq!(aat_flags(), 0x00a3_0000_0000_0102);
-}
-
-/// Pins the domain separators to the integers hardcoded in the Noir package.
+/// Pins the domain separators to the integers hardcoded in the Noir packages.
 #[test]
 fn domain_separators_match_the_noir_constants() {
     let as_int = |tag: &[u8]| dec(ark_babyjubjub::Fq::from_be_bytes_mod_order(tag));
-    assert_eq!(
-        dec(*DS_SIGN.as_field_element()),
-        "127603488023523044162070750169730750022280897185614"
-    );
+    let token = include_str!("../noir/flamingo-token/src/lib.nr");
+    assert!(token.contains(&format!(
+        "pub global DS_WIP_201: Field = {};",
+        dec(*DS_TOKEN.as_field_element())
+    )));
     assert_eq!(
         as_int(b"World ID Query"),
         "1773399373884719043551600379785849"
@@ -832,6 +823,21 @@ fn flamingo_nonce_matches_the_wip_202_vector() {
     assert_eq!(vector("flamingo_nonce"), dec(*token_nonce()));
 }
 
+/// Pins [`PIPELINE_TYPE`] and its hash to the WIP-202 §4.3 constants and the Appendix A1 vector.
+#[test]
+fn pipeline_type_matches_the_wip_202_spec() {
+    let spec = include_str!("../../../docs/WIPs/wip-202.md");
+    let hash = dec(*pipeline_type_hash(PIPELINE_TYPE));
+    assert!(spec.contains(&format!("| `WIP202_TYPE` | `{PIPELINE_TYPE}` |")));
+    assert!(spec.contains(&format!("| `WIP202_PIPELINE_TYPE` | `{hash}` |")));
+    assert!(
+        spec.lines()
+            .any(|line| line == format!("pipeline_type = {hash}"))
+    );
+    let levels = world_id_primitives::request::STRICTNESS_LEVELS;
+    assert!(PIPELINE_TYPE.contains(&format!("/V1<{levels}>(")));
+}
+
 // Deterministic test keys, not real key material. The Verifier key is WIP-201's.
 fn authenticator_sk() -> EdDSAPrivateKey {
     EdDSAPrivateKey::from_bytes([42_u8; 32])
@@ -867,6 +873,7 @@ pub(crate) fn embedding_similarity_request(session_id_r: FieldElement) -> ProofR
         proof_type: ProofType::EmbeddingSimilarity(EmbeddingSimilarityParams {
             action: prefixed(OprfPrefix::EmbeddingSimilarity, 1),
             challenge_hash: Some(sha256_field(CHALLENGE_IMAGE)),
+            strictness: 2,
             return_live_capture: false,
             aat: None,
         }),
@@ -928,6 +935,7 @@ pub(crate) fn embedding_similarity_fixture() -> EmbeddingSimilarityCircuitInput<
         cred_pk: credential.issuer.clone(),
         disclose_live_capture: false,
         live_capture_hash: compared[1],
+        strictness: STRICTNESS,
         billing_nullifier: FieldElement::ZERO,
         nonce_salt: NONCE_SALT.into(),
         token_signature: credential.signature.clone().unwrap(),
@@ -993,7 +1001,7 @@ pub(crate) fn resign(input: &mut EmbeddingSimilarityCircuitInput<TREE_DEPTH>) {
     let request = &input.request;
     let digest = FlamingoClaims {
         now: input.now,
-        compared_entry_hashes: [
+        entry_hashes: [
             thumbnail,
             input.live_capture_hash,
             request.challenge_hash,
@@ -1008,8 +1016,9 @@ pub(crate) fn resign(input: &mut EmbeddingSimilarityCircuitInput<TREE_DEPTH>) {
                 + (u64::from(aat.sec_meta) << 48)
                 + (u64::from(aat.authenticator_meta) << 52),
         }),
-        compare_sources: COMPARE_SOURCES,
         engine_config_hash: input.engine_config_hash,
+        pipeline_type: pipeline_type_hash(PIPELINE_TYPE),
+        strictness: input.strictness,
         billing_nullifier: input.billing_nullifier,
     }
     .digest();
