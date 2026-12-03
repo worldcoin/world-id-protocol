@@ -45,6 +45,7 @@ use world_id_primitives::{
 };
 
 use crate::{
+    SharedPostgres,
     anvil::{TestAnvil, world_id_billing::IWorldIDBilling},
     fixtures::{
         MerkleFixture, RegistryTestContext, build_base_credential, generate_rp_fixture,
@@ -100,6 +101,7 @@ struct Services {
     _gateway: GatewayHandle,
     _indexer: tokio::task::JoinHandle<()>,
     _key_gens: SpawnedKeyGens,
+    _postgres: Arc<SharedPostgres>,
 }
 
 impl EmbeddingSimilarityFixture {
@@ -204,9 +206,10 @@ impl EmbeddingSimilarityFixture {
         .await?;
 
         // OPRF nodes for credential blinding, and billing queries if billed.
-        let connection_string = crate::shared_postgres_testcontainer().await?;
+        let postgres = crate::shared_postgres_testcontainer().await?;
+        let connection_string = &postgres.connection_string;
         let secret_managers =
-            crate::stubs::init_test_secret_managers(connection_string.to_string().into()).await?;
+            crate::stubs::init_test_secret_managers(connection_string.clone().into()).await?;
         let key_gens =
             crate::stubs::spawn_key_gens(&anvil, connection_string, oprf_key_registry).await?;
         let nodes = spawn_oprf_nodes_with_billing(
@@ -250,7 +253,7 @@ impl EmbeddingSimilarityFixture {
         ] {
             health_checks::oprf_public_key_from_services(
                 key_id,
-                ShareEpoch::default(),
+                Some(ShareEpoch::default()),
                 &nodes,
                 Duration::from_secs(120),
             )
@@ -390,6 +393,7 @@ impl EmbeddingSimilarityFixture {
                 _gateway: gateway,
                 _indexer: indexer,
                 _key_gens: key_gens,
+                _postgres: postgres,
             },
         })
     }

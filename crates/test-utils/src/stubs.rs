@@ -9,7 +9,10 @@ use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
 use eyre::{Context as _, Result};
 use secrecy::SecretString;
 use semver::VersionReq;
-use taceo_nodes_common::{postgres::PostgresConfig, web3::HttpRpcProviderConfig};
+use taceo_oprf::{
+    nodes_common::{postgres::PostgresConfig, web3::HttpRpcProviderConfig},
+    service::secret_manager::postgres::StorageReadConfig,
+};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
     core::{Host, IntoContainerPort, WaitFor, wait::HttpWaitStrategy},
@@ -309,7 +312,7 @@ pub async fn spawn_oprf_nodes_with_billing(
 }
 
 const OPRF_KEY_GEN_IMAGE: &str = "ghcr.io/taceolabs/oprf-service/oprf-key-gen";
-const OPRF_KEY_GEN_TAG: &str = "v1.2.0-rc.5";
+const OPRF_KEY_GEN_TAG: &str = "v1.2.10";
 const OPRF_KEY_GEN_INTERNAL_PORT: u16 = 8080;
 
 pub struct SpawnedKeyGens {
@@ -475,8 +478,11 @@ pub async fn init_oprf_secret_manager(
         schema.parse().expect("should be valid config"),
     );
     let node = Arc::new(
-        taceo_oprf::service::secret_manager::postgres::PostgresSecretManager::init(&db_config)
-            .await?,
+        taceo_oprf::service::secret_manager::postgres::PostgresSecretManager::init(
+            &db_config,
+            &StorageReadConfig::Direct,
+        )
+        .await?,
     );
     Ok(node)
 }

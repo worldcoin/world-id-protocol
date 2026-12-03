@@ -181,10 +181,11 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
 
     let rp_fixture = generate_rp_fixture();
 
-    let connection_string = world_id_test_utils::shared_postgres_testcontainer().await?;
+    let postgres = world_id_test_utils::shared_postgres_testcontainer().await?;
+    let connection_string = &postgres.connection_string;
 
     let node_secret_managers =
-        world_id_test_utils::stubs::init_test_secret_managers(connection_string.to_string().into())
+        world_id_test_utils::stubs::init_test_secret_managers(connection_string.clone().into())
             .await?;
 
     // OPRF key-gen instances
@@ -237,7 +238,7 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
     // Wait for RP OPRF key-gen and until the public key is available from the nodes.
     let _oprf_public_key = health_checks::oprf_public_key_from_services(
         rp_fixture.oprf_key_id,
-        ShareEpoch::default(),
+        Some(ShareEpoch::default()),
         &nodes,
         Duration::from_secs(120),
     )
@@ -246,7 +247,7 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
     // This key-gen is started in `RegistryTestContext::new()`
     let _oprf_public_key = health_checks::oprf_public_key_from_services(
         OprfKeyId::new(U160::from(issuer_schema_id)),
-        ShareEpoch::default(),
+        Some(ShareEpoch::default()),
         &nodes,
         Duration::from_secs(120),
     )

@@ -230,7 +230,7 @@ impl WorldIdIssuerSchemaDevClient {
         tracing::info!("fetching key from nodes..");
         health_checks::oprf_public_key_from_services(
             OprfKeyId::from(self.issuer_schema_id),
-            ShareEpoch::default(),
+            Some(ShareEpoch::default()),
             &config.nodes,
             config.max_wait_time,
         )

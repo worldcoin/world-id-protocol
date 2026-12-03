@@ -1013,7 +1013,9 @@ fn test_billing_config_rejects_zero_values() {
 
 const DISPATCH_TIMEOUT: Duration = Duration::from_secs(1);
 
-fn mock_session_auth(rpc_provider: taceo_nodes_common::web3::HttpRpcProvider) -> RpModuleAuth {
+fn mock_session_auth(
+    rpc_provider: taceo_oprf::nodes_common::web3::HttpRpcProvider,
+) -> RpModuleAuth {
     let vk: VerificationKey<Bn254> =
         serde_json::from_str(QUERY_VERIFICATION_KEY).expect("can deserialize embedded vk");
     RpModuleAuth::new_session(RpModuleAuthArgs {

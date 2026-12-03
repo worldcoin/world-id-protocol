@@ -4,7 +4,7 @@ use alloy::{
     primitives::{Address, Bytes, U256},
     sol_types::SolCall as _,
 };
-use taceo_nodes_common::web3::{self, erc165::ERC165ConfirmError};
+use taceo_oprf::nodes_common::web3::{self, erc165::ERC165ConfirmError};
 use tracing::instrument;
 use world_id_primitives::{
     RequestVersion,

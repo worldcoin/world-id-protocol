@@ -96,11 +96,12 @@ pub fn start(
     let started_services = StartedServices::default();
 
     tracing::info!("connecting to RPC..");
-    let http_rpc_provider =
-        taceo_nodes_common::web3::HttpRpcProviderBuilder::with_config(&config.rpc_provider_config)
-            .environment(node_config.environment)
-            .build()
-            .context("while init blockchain connection")?;
+    let http_rpc_provider = taceo_oprf::nodes_common::web3::HttpRpcProviderBuilder::with_config(
+        &config.rpc_provider_config,
+    )
+    .environment(node_config.environment)
+    .build()
+    .context("while init blockchain connection")?;
 
     tracing::info!("init merkle watcher..");
     let merkle_watcher = MerkleWatcher::init(
@@ -171,7 +172,7 @@ pub fn start(
         secret_manager,
         started_services,
         node_information,
-        taceo_nodes_common::version_info!(),
+        taceo_oprf::nodes_common::version_info!(),
     )
     .module(
         &format!("/{}", OprfModule::Nullifier),

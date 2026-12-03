@@ -16,7 +16,6 @@ ark-groth16 = { workspace = true, features = ["parallel"] }
 backon = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 eyre = { workspace = true }
-humantime = { workspace = true }
 rand = { workspace = true }
 rand_chacha = { workspace = true }
 reqwest.workspace = true

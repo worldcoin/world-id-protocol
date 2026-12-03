@@ -4,8 +4,10 @@ use std::{num::NonZeroU64, time::Duration};
 
 use alloy::primitives::Address;
 use serde::Deserialize;
-use taceo_nodes_common::web3::{self};
-use taceo_oprf::service::{VersionReq, config::OprfNodeServiceConfig};
+use taceo_oprf::{
+    nodes_common::web3::{self},
+    service::{VersionReq, config::OprfNodeServiceConfig},
+};
 
 /// The configuration for the OPRF node.
 #[derive(Clone, Debug, Deserialize)]
@@ -43,14 +45,14 @@ pub struct WorldOprfNodeConfig {
     /// Maximum delta between the received `created_at` and the node's local time.
     #[serde(
         default = "WorldOprfNodeConfig::default_created_at_max_difference",
-        with = "humantime_serde"
+        with = "jiff::fmt::serde::unsigned_duration::friendly::compact::required"
     )]
     pub created_at_max_difference: Duration,
 
     /// Maximum allowed delta between `expires_at` and `created_at` on RP signatures.
     #[serde(
         default = "WorldOprfNodeConfig::default_expires_at_max_difference",
-        with = "humantime_serde"
+        with = "jiff::fmt::serde::unsigned_duration::friendly::compact::required"
     )]
     pub expires_at_max_difference: Duration,
 
@@ -59,7 +61,7 @@ pub struct WorldOprfNodeConfig {
     /// During runtime, the nodes may perform `eth_call`s to unknown contracts (i.e. wip101 verification). To prevent malicious contracts to `DoS` attack, we wrap these calls in a timeout.
     #[serde(
         default = "WorldOprfNodeConfig::default_timeout_external_eth_call",
-        with = "humantime_serde"
+        with = "jiff::fmt::serde::unsigned_duration::friendly::compact::required"
     )]
     pub timeout_external_eth_call: Duration,
 
@@ -115,14 +117,17 @@ pub struct WatcherCacheConfig {
     /// Will drop entries that are older than this time.
     #[serde(
         default = "WatcherCacheConfig::default_time_to_live",
-        with = "humantime_serde"
+        with = "jiff::fmt::serde::unsigned_duration::friendly::compact::required"
     )]
     pub time_to_live: Duration,
 
     /// TTI of the cache.
     ///
     /// Will drop entries that are not accessed (read/write) for this time.
-    #[serde(default, with = "humantime_serde")]
+    #[serde(
+        default,
+        with = "jiff::fmt::serde::unsigned_duration::friendly::compact::optional"
+    )]
     pub time_to_idle: Option<Duration>,
 }
 

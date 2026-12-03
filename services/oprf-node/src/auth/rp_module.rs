@@ -31,10 +31,12 @@ use ark_groth16::PreparedVerifyingKey;
 use async_trait::async_trait;
 use chrono::Utc;
 use std::{fmt, sync::Arc, time::Duration};
-use taceo_nodes_common::web3;
-use taceo_oprf::types::{
-    OprfKeyId,
-    api::{OprfRequest, OprfRequestAuthenticator, OprfRequestAuthenticatorError},
+use taceo_oprf::{
+    nodes_common::web3,
+    types::{
+        OprfKeyId,
+        api::{OprfRequest, OprfRequestAuthenticator, OprfRequestAuthenticatorError},
+    },
 };
 use tracing::instrument;
 use world_id_primitives::{
