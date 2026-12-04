@@ -11,8 +11,8 @@ pub use embedding_similarity::{
 
 use crate::{
     FieldElement, Nullifier, OprfPrefix, OprfPrefixedFieldElement as _, POH_ISSUER_SCHEMA_ID,
-    PrimitiveError, SessionId, SessionNullifier, SessionRef, ZeroKnowledgeProof,
-    authenticator_assertion::AatRequirements, rp::RpId,
+    PrimitiveError, SELFIE_CHECK_ISSUER_SCHEMA_ID, SessionId, SessionNullifier, SessionRef,
+    ZeroKnowledgeProof, authenticator_assertion::AatRequirements, rp::RpId,
 };
 use serde::{Deserialize, Serialize, de::Error as _};
 use std::collections::HashSet;
@@ -704,11 +704,14 @@ impl ProofRequest {
                         reason: "must be omitted for embedding similarity proofs".to_string(),
                     });
                 }
-                if self.requests[0].issuer_schema_id != POH_ISSUER_SCHEMA_ID {
+                if ![POH_ISSUER_SCHEMA_ID, SELFIE_CHECK_ISSUER_SCHEMA_ID]
+                    .contains(&self.requests[0].issuer_schema_id)
+                {
                     return Err(PrimitiveError::InvalidInput {
                         attribute: "issuer_schema_id".to_string(),
                         reason: format!(
-                            "must be the PoH Credential's {POH_ISSUER_SCHEMA_ID} for embedding \
+                            "must be the PoH Credential's {POH_ISSUER_SCHEMA_ID} or the Selfie \
+                             Check Credential's {SELFIE_CHECK_ISSUER_SCHEMA_ID} for embedding \
                              similarity proofs"
                         ),
                     });
@@ -995,7 +998,8 @@ impl ProofResponse {
         self.responses
             .iter()
             .map(|item| item.issuer_schema_id)
-            // A Proof of Embedding Similarity always proves the PoH Credential.
+            // TODO: a Selfie Check proof also reports the PoH Credential, since the response item
+            // carries no `issuer_schema_id`; add it there before relying on this for schema 11.
             .chain(
                 self.embedding_similarity
                     .iter()

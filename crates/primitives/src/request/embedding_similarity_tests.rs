@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     EdDSAPrivateKey, EdDSAPublicKey, EmbeddingSimilarityProof, POH_ISSUER_SCHEMA_ID,
+    SELFIE_CHECK_ISSUER_SCHEMA_ID,
     authenticator_assertion::{AatPublicValues, AatRequirements},
 };
 use alloy::{
@@ -221,6 +222,13 @@ fn validate_proof_type_accepts_a_request_without_a_challenge() {
     request(ProofType::EmbeddingSimilarity(p), SessionRef::None)
         .validate_proof_type()
         .unwrap();
+}
+
+#[test]
+fn validate_proof_type_accepts_the_selfie_check_credential() {
+    let mut selfie = es_request();
+    selfie.requests[0].issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+    selfie.validate_proof_type().unwrap();
 }
 
 #[test]
