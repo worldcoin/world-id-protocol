@@ -210,14 +210,17 @@ impl EngineProviderMetadata {
     }
 
     /// Checks what a provider must publish: version `1`, public P-256 release keys with distinct,
-    /// non-blank `kid`s, and manifests that all parse, are of one `iss` and have distinct
-    /// `release_hash`es. [`Self::parse`] does not check this, since RPs skip bad entries instead.
+    /// non-blank `kid`s, and manifests that all parse, are of one `iss`, have distinct
+    /// `release_hash`es and verify under their listed key, whatever its status, as a Flamingo host
+    /// requires. [`Self::parse`] does not check this, since RPs skip bad entries instead.
     ///
     /// # Errors
     /// [`ManifestError::Invalid`] for another version or a blank `kid`,
     /// [`ManifestError::Duplicate`] for a repeated `kid` or `release_hash`,
-    /// [`ManifestError::Malformed`] for a key or manifest that does not parse, and
-    /// [`ManifestError::IssuerMismatch`] for manifests of different issuers.
+    /// [`ManifestError::Malformed`] for a key or manifest that does not parse,
+    /// [`ManifestError::IssuerMismatch`] for manifests of different issuers,
+    /// [`ManifestError::UnknownKey`] for a manifest whose `kid` no key has, and
+    /// [`ManifestError::SignatureInvalid`] for one that does not verify under its key.
     pub fn validate(&self) -> Result<(), ManifestError> {
         if self.version != 1 {
             return Err(ManifestError::Invalid("metadata version"));
@@ -242,6 +245,12 @@ impl EngineProviderMetadata {
             if !release_hashes.insert(manifest.release_hash()) {
                 return Err(ManifestError::Duplicate("manifest"));
             }
+            let key = self
+                .release_keys
+                .iter()
+                .find(|k| k.jwk.prm.kid.as_deref() == Some(manifest.kid()))
+                .ok_or(ManifestError::UnknownKey)?;
+            manifest.verify(&key.jwk)?;
         }
         Ok(())
     }
@@ -518,7 +527,7 @@ mod tests {
     #[test]
     fn writes_only_metadata_a_provider_may_publish() {
         type Change = fn(&mut EngineProviderMetadata);
-        let cases: [(Change, ManifestError); 5] = [
+        let cases: [(Change, ManifestError); 7] = [
             (
                 |m| m.version = 2,
                 ManifestError::Invalid("metadata version"),
@@ -547,12 +556,35 @@ mod tests {
                 },
                 ManifestError::IssuerMismatch,
             ),
+            (
+                |m| {
+                    m.manifests = vec![sign_raw(
+                        &header("ES256", MANIFEST_TYP),
+                        &serde_json::to_vec(&payload()).unwrap(),
+                        &other_key(),
+                    )];
+                },
+                ManifestError::SignatureInvalid,
+            ),
+            (
+                |m| {
+                    m.release_keys[0].jwk.prm.kid = Some("release-2".into());
+                    m.manifests = vec![sign(&payload())];
+                },
+                ManifestError::UnknownKey,
+            ),
         ];
         for (change, error) in cases {
             let mut metadata = metadata();
             change(&mut metadata);
             assert_eq!(metadata.to_json(usize::MAX), Err(error));
         }
+
+        // A revoked key's manifests still verify, so revocations can be published.
+        let mut revoked = metadata();
+        revoked.add_manifest(&manifest(&payload()), ISS).unwrap();
+        revoked.set_key_status(KID, ReleaseStatus::Revoked).unwrap();
+        assert!(revoked.to_json(usize::MAX).is_ok());
     }
 
     #[test]
