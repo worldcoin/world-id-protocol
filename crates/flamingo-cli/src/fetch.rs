@@ -14,9 +14,14 @@ const MAX_REDIRECTS: usize = 5;
 /// The metadata file of `iss`, at most `max_bytes` long, fetched over HTTPS without following
 /// redirects to another origin.
 pub fn metadata(iss: &str, max_bytes: usize) -> eyre::Result<Vec<u8>> {
+    get(&https_metadata_url(iss)?, max_bytes, true)
+}
+
+/// The `https` metadata URL of `iss`; fails for an `iss` an RP could not fetch from.
+pub fn https_metadata_url(iss: &str) -> eyre::Result<Url> {
     let url = metadata_url(iss)?;
     ensure!(url.scheme() == "https", "iss {iss:?} is not an https URL");
-    get(&url, max_bytes, true)
+    Ok(url)
 }
 
 /// `<iss>/.well-known/world-id-engine.json`, for an `iss` with a host and no credentials, query
@@ -41,7 +46,6 @@ fn get(url: &Url, max_bytes: usize, https_only: bool) -> eyre::Result<Vec<u8>> {
     let origin = url.origin();
     let client = Client::builder()
         .https_only(https_only)
-        .timeout(TIMEOUT)
         .redirect(Policy::custom(move |attempt| {
             if attempt.previous().len() > MAX_REDIRECTS {
                 attempt.error("too many redirects")
@@ -56,6 +60,8 @@ fn get(url: &Url, max_bytes: usize, https_only: bool) -> eyre::Result<Vec<u8>> {
     let context = || format!("fetching {url}");
     let response = client
         .get(url.clone())
+        // Per request, so the deadline covers the body; the client's applies per read.
+        .timeout(TIMEOUT)
         .send()
         .and_then(reqwest::blocking::Response::error_for_status)
         .wrap_err_with(context)?;

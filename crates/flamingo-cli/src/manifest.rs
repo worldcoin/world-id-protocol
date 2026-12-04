@@ -24,12 +24,15 @@ const SIGNING_INPUT_FILE: &str = "signing_input.txt";
 /// File `prepare` writes the signing input's SHA-256 to, the digest a KMS signs.
 const DIGEST_FILE: &str = "digest.bin";
 
-/// Checks the payload at `payload_path` and that its `engine_hash` is the SHA-384 of `worker`,
+/// Checks the payload at `payload_path`, that RPs can fetch metadata from its `iss`, and that its
+/// `engine_hash` is the SHA-384 of `worker`,
 /// then writes [`SIGNING_INPUT_FILE`] and [`DIGEST_FILE`] into `out_dir`, creating it if needed.
 pub fn prepare(payload_path: &Path, kid: &str, worker: &Path, out_dir: &Path) -> eyre::Result<()> {
     let payload: ManifestPayload = serde_json::from_slice(&read(payload_path)?)
         .wrap_err_with(|| format!("parsing {}", payload_path.display()))?;
     let signing_input = ReleaseManifest::signing_input(&payload, kid)
+        .wrap_err_with(|| format!("checking {}", payload_path.display()))?;
+    fetch::https_metadata_url(&payload.iss)
         .wrap_err_with(|| format!("checking {}", payload_path.display()))?;
     let worker_hash = sha384_file(worker)?;
     ensure!(

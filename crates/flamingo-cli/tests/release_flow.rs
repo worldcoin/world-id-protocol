@@ -208,6 +208,39 @@ fn leaves_the_metadata_unchanged_above_the_size_limit() {
     assert_eq!(fs::read(dir.join("metadata.json")).unwrap(), before);
 }
 
+#[test]
+fn refuses_an_issuer_rps_cannot_fetch_before_signing() {
+    let dir = fresh_dir("unfetchable_iss");
+    fs::write(dir.join("engine"), WORKER).unwrap();
+    let mut payload: serde_json::Value =
+        serde_json::from_str(&payload(&Sha384::digest(WORKER))).unwrap();
+    payload["iss"] = "https://engines.example.com:abc".into();
+    fs::write(dir.join("payload.json"), payload.to_string()).unwrap();
+    let error = fail(&dir, PREPARE);
+    assert!(error.contains("invalid iss"), "{error}");
+    assert!(!dir.join("digest.bin").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn keeps_the_metadata_permissions_on_edits() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = fresh_dir("metadata_permissions");
+    fs::write(dir.join("key.der"), spki(&signing_key())).unwrap();
+    succeed(&dir, "metadata init --metadata metadata.json");
+    let path = dir.join("metadata.json");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    succeed(
+        &dir,
+        "metadata key add --metadata metadata.json --spki key.der --kid release-1",
+    );
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
 /// A directory in which a release was prepared, signed as `aws kms sign --message-type DIGEST`
 /// does, and assembled into `manifest.jws` under `metadata.json`'s key `release-1`.
 fn signed_release(name: &str) -> PathBuf {
