@@ -21,7 +21,8 @@ const _: () = assert!(MAX_PIPELINE_INPUTS <= u8::MAX as usize);
 /// Why a release manifest or metadata file was rejected.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ManifestError {
-    /// Not a compact JWS with the required header, or not the specified JSON.
+    /// Not in the specified encoding: a compact JWS with the required header, an `ES256`
+    /// signature, a public P-256 JWK, or the specified JSON.
     #[error("malformed {0}")]
     Malformed(&'static str),
     /// A field breaks a rule of WIP-201 §4.4.3.
@@ -237,7 +238,7 @@ impl ReleaseManifest {
     /// Parses a compact JWS and checks the header and payload rules, but not the signature.
     ///
     /// # Errors
-    /// Fails for a header other than `ES256`/`world-id-engine-manifest` with a `kid`, a payload
+    /// Fails for a header other than `ES256`/`world-id-engine-manifest` with a non-blank `kid`, a payload
     /// that is not the specified JSON, or a rule of WIP-201 §4.4.3 it breaks.
     pub fn from_jws(jws: &str) -> Result<Self, ManifestError> {
         let malformed = || ManifestError::Malformed("release manifest");
@@ -256,6 +257,7 @@ impl ReleaseManifest {
         if header.alg != "ES256"
             || header.typ != MANIFEST_TYP
             || header.extensions.contains_key("crit")
+            || header.kid.trim().is_empty()
         {
             return Err(malformed());
         }
@@ -689,6 +691,39 @@ mod tests {
             ReleaseManifest::assemble(&format!("{signing_input}.x"), &signature, &metadata()),
             Err(ManifestError::Malformed(_))
         ));
+    }
+
+    #[test]
+    fn assembles_high_s_signatures_as_aws_kms_may_return_them() {
+        let signing_input = ReleaseManifest::signing_input(&payload(), KID).unwrap();
+        let signature: Signature = signing_key().sign(signing_input.as_bytes());
+        // `normalize_s` returns the low-S form only for a high-S signature.
+        let high = if signature.normalize_s().is_some() {
+            signature
+        } else {
+            let (r, s) = signature.split_scalars();
+            Signature::from_scalars(r, -*s).unwrap()
+        };
+        assert!(high.normalize_s().is_some());
+        let manifest =
+            ReleaseManifest::assemble(&signing_input, high.to_der().as_bytes(), &metadata())
+                .unwrap();
+        assert_eq!(manifest.verify(&jwk(&signing_key(), KID)), Ok(&payload()));
+    }
+
+    #[test]
+    fn rejects_blank_kids() {
+        for kid in ["", " "] {
+            let jws = sign_raw(
+                &format!(r#"{{"alg":"ES256","kid":"{kid}","typ":"{MANIFEST_TYP}"}}"#),
+                &serde_json::to_vec(&payload()).unwrap(),
+                &signing_key(),
+            );
+            assert_eq!(
+                ReleaseManifest::from_jws(&jws),
+                Err(ManifestError::Malformed("release manifest"))
+            );
+        }
     }
 
     #[test]

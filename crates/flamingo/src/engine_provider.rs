@@ -65,13 +65,18 @@ impl EngineProviderMetadata {
         Ok(metadata)
     }
 
-    /// The active release key with `kid`, if any.
+    /// The release key with `kid` if it is active. None if several keys share `kid`, so a
+    /// duplicate entry can never override a revoked one.
     #[must_use]
     pub fn active_key(&self, kid: &str) -> Option<&ReleaseKeyJwk> {
-        self.release_keys
+        let mut keys = self
+            .release_keys
             .iter()
-            .find(|k| k.status == ReleaseStatus::Active && k.jwk.prm.kid.as_deref() == Some(kid))
-            .map(|k| &k.jwk)
+            .filter(|k| k.jwk.prm.kid.as_deref() == Some(kid));
+        match (keys.next(), keys.next()) {
+            (Some(key), None) if key.status == ReleaseStatus::Active => Some(&key.jwk),
+            _ => None,
+        }
     }
 
     /// The listed manifests of `iss`, the issuer the file was fetched for, that parse and
@@ -188,26 +193,67 @@ impl EngineProviderMetadata {
         Ok(())
     }
 
-    /// Removes the manifest with `release_hash`, which withdraws its release.
+    /// Removes every manifest with `release_hash`, which withdraws its release.
     ///
     /// # Errors
     /// [`ManifestError::Malformed`] if a listed manifest does not parse, and
     /// [`ManifestError::NotListed`] if none has `release_hash`.
     pub fn remove_manifest(&mut self, release_hash: &[u8; 32]) -> Result<(), ManifestError> {
-        let index = self
-            .listed_manifests()?
-            .iter()
-            .position(|m| m.release_hash() == *release_hash)
-            .ok_or(ManifestError::NotListed)?;
-        self.manifests.remove(index);
+        let listed = self.listed_manifests()?;
+        let before = self.manifests.len();
+        let mut keep = listed.iter().map(|m| m.release_hash() != *release_hash);
+        self.manifests.retain(|_| keep.next().unwrap_or(true));
+        if self.manifests.len() == before {
+            return Err(ManifestError::NotListed);
+        }
         Ok(())
     }
 
-    /// The metadata file as pretty-printed JSON, which [`Self::parse`] reads back.
+    /// Checks what a provider must publish: version `1`, public P-256 release keys with distinct,
+    /// non-blank `kid`s, and manifests that all parse, are of one `iss` and have distinct
+    /// `release_hash`es. [`Self::parse`] does not check this, since RPs skip bad entries instead.
     ///
     /// # Errors
-    /// [`ManifestError::TooLarge`] above `max_bytes`, e.g. the 64 KiB a Flamingo host accepts.
+    /// [`ManifestError::Invalid`] for another version or a blank `kid`,
+    /// [`ManifestError::Duplicate`] for a repeated `kid` or `release_hash`,
+    /// [`ManifestError::Malformed`] for a key or manifest that does not parse, and
+    /// [`ManifestError::IssuerMismatch`] for manifests of different issuers.
+    pub fn validate(&self) -> Result<(), ManifestError> {
+        if self.version != 1 {
+            return Err(ManifestError::Invalid("metadata version"));
+        }
+        let mut kids = std::collections::HashSet::new();
+        for key in &self.release_keys {
+            let kid = key.jwk.prm.kid.as_deref().unwrap_or_default();
+            if kid.trim().is_empty() {
+                return Err(ManifestError::Invalid("kid"));
+            }
+            if !kids.insert(kid) {
+                return Err(ManifestError::Duplicate("release key kid"));
+            }
+            verifying_key(&key.jwk)?;
+        }
+        let listed = self.listed_manifests()?;
+        let mut release_hashes = std::collections::HashSet::new();
+        for manifest in &listed {
+            if manifest.payload().iss != listed[0].payload().iss {
+                return Err(ManifestError::IssuerMismatch);
+            }
+            if !release_hashes.insert(manifest.release_hash()) {
+                return Err(ManifestError::Duplicate("manifest"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The metadata file as pretty-printed JSON, which [`Self::parse`] reads back, once it passes
+    /// [`Self::validate`].
+    ///
+    /// # Errors
+    /// Any error of [`Self::validate`], and [`ManifestError::TooLarge`] above `max_bytes`, e.g.
+    /// the 64 KiB a Flamingo host accepts.
     pub fn to_json(&self, max_bytes: usize) -> Result<Vec<u8>, ManifestError> {
+        self.validate()?;
         let json =
             serde_json::to_vec_pretty(self).map_err(|_| ManifestError::Malformed("metadata"))?;
         if json.len() > max_bytes {
@@ -433,6 +479,80 @@ mod tests {
             metadata.remove_manifest(&release.release_hash()),
             Err(ManifestError::NotListed)
         );
+    }
+
+    #[test]
+    fn duplicate_kids_have_no_active_key() {
+        let mut metadata = metadata();
+        metadata.release_keys.push(ReleaseKey {
+            jwk: jwk(&other_key(), KID),
+            status: ReleaseStatus::Active,
+        });
+        assert!(metadata.active_key(KID).is_none());
+        assert_eq!(
+            metadata.add_manifest(&manifest(&payload()), ISS),
+            Err(ManifestError::NoActiveKey)
+        );
+        assert_eq!(
+            metadata.to_json(usize::MAX),
+            Err(ManifestError::Duplicate("release key kid"))
+        );
+    }
+
+    #[test]
+    fn removes_every_copy_of_a_manifest() {
+        let mut metadata = metadata();
+        let release = sign(&payload());
+        metadata.manifests = vec![release.clone(), release];
+        assert_eq!(
+            metadata.to_json(usize::MAX),
+            Err(ManifestError::Duplicate("manifest"))
+        );
+        metadata
+            .remove_manifest(&manifest(&payload()).release_hash())
+            .unwrap();
+        assert!(metadata.manifests.is_empty());
+        assert!(metadata.to_json(usize::MAX).is_ok());
+    }
+
+    #[test]
+    fn writes_only_metadata_a_provider_may_publish() {
+        type Change = fn(&mut EngineProviderMetadata);
+        let cases: [(Change, ManifestError); 5] = [
+            (
+                |m| m.version = 2,
+                ManifestError::Invalid("metadata version"),
+            ),
+            (
+                |m| m.release_keys[0].jwk.prm.kid = Some(" ".into()),
+                ManifestError::Invalid("kid"),
+            ),
+            (
+                |m| {
+                    m.release_keys[0].jwk =
+                        serde_json::from_str(r#"{"kty":"oct","k":"AAAA","kid":"release-1"}"#)
+                            .unwrap();
+                },
+                ManifestError::Malformed("release key"),
+            ),
+            (
+                |m| m.manifests.push("not.a.jws".into()),
+                ManifestError::Malformed("release manifest"),
+            ),
+            (
+                |m| {
+                    let mut foreign = payload();
+                    foreign.iss = "https://other.example".into();
+                    m.manifests = vec![sign(&payload()), sign(&foreign)];
+                },
+                ManifestError::IssuerMismatch,
+            ),
+        ];
+        for (change, error) in cases {
+            let mut metadata = metadata();
+            change(&mut metadata);
+            assert_eq!(metadata.to_json(usize::MAX), Err(error));
+        }
     }
 
     #[test]
