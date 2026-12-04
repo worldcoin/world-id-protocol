@@ -7,12 +7,14 @@ pub mod engine_provider;
 pub mod pipeline_type;
 pub mod release_manifest;
 pub mod request;
+pub mod response;
 mod token;
 
 pub use engine_provider::{EngineProviderMetadata, ReleaseStatus};
 pub use pipeline_type::{MAX_TYPE_BYTES, PipelineType, TypeError};
 pub use release_manifest::{MAX_PIPELINE_INPUTS, ManifestError, ReleaseManifest, ResponseSlots};
 pub use request::{AatInputs, Payload, PayloadCommitments, Request, RequestError};
+pub use response::{PADDED_RESPONSE_BYTES, Response, ResponseError};
 pub use token::{
     AatFlags, EAT_PROFILE, FlamingoAatClaims, FlamingoClaims, FlamingoToken, TokenError,
 };
@@ -83,6 +85,17 @@ impl VerifierErrorCode {
     }
 }
 
+/// `SHA-256(CHANNEL_KEY_DOMAIN || channel_key)`, the channel attestation's `public_key` value
+/// (WIP-201 §4.5.2).
+#[must_use]
+pub fn channel_key_commitment(channel_key: &[u8]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(CHANNEL_KEY_DOMAIN)
+        .chain_update(channel_key)
+        .finalize()
+        .into()
+}
+
 /// `pipeline_type = R(SHA-256(TYPE_DOMAIN || type))`, the hash of a pipeline's type string.
 #[must_use]
 pub fn pipeline_type_hash(type_string: &str) -> FieldElement {
@@ -108,6 +121,18 @@ pub fn engine_config_hash(release_hash: &[u8; 32], pipeline_id: u16) -> FieldEle
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_key_commitment_includes_domain() {
+        let key = b"channel-key";
+        let expected: [u8; 32] = Sha256::new()
+            .chain_update(b"WORLD-ID/WIP-201/CHANNEL-KEY\0")
+            .chain_update(key)
+            .finalize()
+            .into();
+        assert_eq!(channel_key_commitment(key), expected);
+        assert_ne!(channel_key_commitment(key), Sha256::digest(key).as_slice());
+    }
 
     #[test]
     fn verifier_error_codes_round_trip() {
