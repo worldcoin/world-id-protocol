@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.27.0...world-id-primitives-v0.28.0) - 2026-12-04
+
+### Added
+
+- add WIP-201 Response wire format and padding ([#1327](https://github.com/worldcoin/world-id-protocol/pull/1327))
+- [**breaking**] add sign-free release manifest tooling to world-id-flamingo ([#1329](https://github.com/worldcoin/world-id-protocol/pull/1329))
+
 ## [0.27.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.26.0...world-id-primitives-v0.27.0) - 2026-12-02
 
 ### Added
