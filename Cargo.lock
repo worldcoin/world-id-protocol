@@ -12467,6 +12467,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "world-id-flamingo-cli"
+version = "0.27.0"
+dependencies = [
+ "clap",
+ "eyre",
+ "hex",
+ "jose-jwk",
+ "mockito",
+ "p256 0.13.2",
+ "reqwest 0.13.2",
+ "rustls",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "world-id-flamingo",
+]
+
+[[package]]
 name = "world-id-gateway"
 version = "0.1.4"
 dependencies = [

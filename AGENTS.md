@@ -70,6 +70,7 @@ You are the owner and long-term maintainer of this codebase, and its design is u
 - `crates/authenticator/`: Authenticator functionality for World ID.
 - `crates/core/`: Top-level integration layer that exposes full protocol functionality.
 - `crates/flamingo/`: WIP-201 Flamingo Verifier types (Flamingo Token, Engine configuration hash).
+- `crates/flamingo-cli/`: `world-id-flamingo` CLI for Engine Providers: prepares, assembles and checks release manifests and edits the provider metadata; signing stays outside it.
 - `crates/issuer/`: Issuer functionality for World ID.
 - `crates/primitives/`: Foundational raw types with minimal dependencies.
 - `crates/proof/`: Proof generation/verification; ZK artifacts provided at runtime via `ZkArtifactSource`, with opt-in embed features (`embed-zkeys`, `embed-ownership-prover`/`-verifier`, the unaudited `embed-embedding-similarity-prover`/`-verifier`, umbrella `embed-zk-artifacts`); nothing is embedded by default.
