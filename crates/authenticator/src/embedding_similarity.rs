@@ -994,7 +994,7 @@ mod tests {
         slow.response_slots = ResponseSlots((1..=9).map(|i| i * 1000).collect());
         let mut other_type = front_frame(2);
         other_type.type_string =
-            "OTHER<3>(credential_thumbnail#,live_capture#,challenge#?,live_capture_evidence*)"
+            "OTHER<3>(credential_thumbnail#sha256,live_capture#sha256,challenge#sha256?,live_capture_evidence*)"
                 .into();
         let mut strict_only = front_frame(3);
         strict_only.strictness_levels = vec![2];
@@ -1119,7 +1119,7 @@ mod tests {
         slow.response_slots = ResponseSlots((1..=9).map(|i| i * 1000).collect());
         let mut other_type = front_frame(2);
         other_type.type_string =
-            "OTHER<3>(credential_thumbnail#,live_capture#,challenge#?,live_capture_evidence*)"
+            "OTHER<3>(credential_thumbnail#sha256,live_capture#sha256,challenge#sha256?,live_capture_evidence*)"
                 .into();
         let release = release(vec![slow, other_type, front_frame(3)]);
         for (pipeline_id, expected_reason) in [

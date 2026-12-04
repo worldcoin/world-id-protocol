@@ -102,8 +102,8 @@ impl FlamingoAatClaims {
 pub struct FlamingoClaims {
     /// The Verifier's time, in Unix seconds; its trusted clock dates every token.
     pub now: u32,
-    /// `R(SHA-256(data))` of the entry of committed role `k`, or `0` if that entry is absent or
-    /// the type has no committed role `k`.
+    /// The entry hash of committed role `k`, by the role's `#sha256` or `#hvar` rule, or `0` if
+    /// that entry is absent or the type has no committed role `k`.
     pub entry_hashes: [FieldElement; MAX_COMMITTED],
     /// The request's `aud`.
     pub aud: FieldElement,

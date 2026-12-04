@@ -4,9 +4,9 @@
 // integer (all tags are shorter than 31 bytes, so no reduction occurs).
 
 /// The WIP-201 `pipeline_type` WIP-202 requires: the hash of
-/// `WORLD-ID/WIP-202/FLAMINGO-TYPE/V1<3>(credential_thumbnail#,live_capture#,challenge#?,live_capture_evidence*)` (WIP-202 §4.3).
+/// `WORLD-ID/WIP-202/FLAMINGO-TYPE/V1<3>(credential_thumbnail#sha256,live_capture#sha256,challenge#sha256?,live_capture_evidence*)` (WIP-202 §4.3).
 pub global PIPELINE_TYPE: Field =
-    0x0f1b993ba4ba5f2cddda44b7eec83b30e69b56dab590d26dcd2584c0399e1529;
+    0x0004b6a9270b5e3d99d8d138d65b2e67058bf65660fe62c42d2dde77a775f2c5;
 
 /// Credential claim holding the PCP `hashes.json` commitment.
 pub global CLAIM_INDEX: u32 = 0;

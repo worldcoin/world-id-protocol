@@ -1,11 +1,12 @@
 //! Pipeline type strings (WIP-201 §4.3.1).
 //!
 //! A type string names a pipeline's roles, which of them the Flamingo Token commits to, and how
-//! many strictness levels it has, e.g. `EXAMPLE<2>(reference#,live#,evidence*)`.
+//! many strictness levels it has, e.g. `EXAMPLE<2>(reference#hvar,live#sha256,evidence*)`.
 
 use std::collections::HashSet;
 
-use world_id_primitives::FieldElement;
+use sha2::{Digest as _, Sha256};
+use world_id_primitives::{FieldElement, sponge::hash_bytes_unlabeled};
 
 use crate::{MAX_COMMITTED, pipeline_type_hash};
 
@@ -31,10 +32,30 @@ pub struct PipelineType {
 pub struct Member {
     /// What the input is to the type, e.g. `live`.
     pub role: String,
-    /// Whether the Flamingo Token carries the hash of its entry (`#`).
-    pub committed: bool,
+    /// The hash the Flamingo Token carries of its entry, or `None` for a role it does not commit.
+    pub commitment: Option<EntryHash>,
     /// How many inputs a pipeline gives the role.
     pub cardinality: Cardinality,
+}
+
+/// How the Flamingo Token hashes the entry of a committed role (WIP-201 §4.3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryHash {
+    /// `#sha256`: `R(SHA-256(entry))`.
+    Sha256,
+    /// `#hvar`: WIP-100 `H_var` with the empty label.
+    Hvar,
+}
+
+impl EntryHash {
+    /// The entry hash of `entry`, or `None` for a `#hvar` entry that is empty or over `u32::MAX` bytes.
+    #[must_use]
+    pub fn of(self, entry: &[u8]) -> Option<FieldElement> {
+        match self {
+            Self::Sha256 => Some(FieldElement::from_digest(&Sha256::digest(entry).into())),
+            Self::Hvar => hash_bytes_unlabeled(entry).ok(),
+        }
+    }
 }
 
 /// How many inputs a pipeline of a type gives a role.
@@ -94,7 +115,7 @@ impl PipelineType {
         if !members.iter().all(|m| roles.insert(m.role.as_str())) {
             return Err(TypeError("repeated role"));
         }
-        if members.iter().filter(|m| m.committed).count() > MAX_COMMITTED {
+        if members.iter().filter(|m| m.commitment.is_some()).count() > MAX_COMMITTED {
             return Err(TypeError("more than MAX_COMMITTED committed roles"));
         }
         Ok(Self {
@@ -139,12 +160,12 @@ impl PipelineType {
         self.members.iter().find(|m| m.role == role)
     }
 
-    /// The committed roles in type order: committed role `k` fills `entry_hash_k`.
-    pub fn committed_roles(&self) -> impl Iterator<Item = &str> {
+    /// The committed roles and their hashes in type order: committed role `k` fills
+    /// `entry_hash_k`.
+    pub fn committed_roles(&self) -> impl Iterator<Item = (&str, EntryHash)> {
         self.members
             .iter()
-            .filter(|m| m.committed)
-            .map(|m| m.role.as_str())
+            .filter_map(|m| m.commitment.map(|hash| (m.role.as_str(), hash)))
     }
 
     /// `pipeline_type`, the hash the Flamingo Token carries.
@@ -173,7 +194,8 @@ fn parse_levels(levels: &str) -> Option<u8> {
     if canonical { levels.parse().ok() } else { None }
 }
 
-/// `role ["#"] ["?" / "*" / "+"]` with `role = %x61-7A *(%x61-7A / DIGIT / "_")`.
+/// `role [commit] ["?" / "*" / "+"]` with `commit = "#" ("sha256" / "hvar")` and
+/// `role = %x61-7A *(%x61-7A / DIGIT / "_")`.
 fn parse_member(member: &str) -> Result<Member, TypeError> {
     let (member, cardinality) = [
         ('?', Cardinality::Optional),
@@ -183,9 +205,12 @@ fn parse_member(member: &str) -> Result<Member, TypeError> {
     .into_iter()
     .find_map(|(suffix, cardinality)| member.strip_suffix(suffix).map(|rest| (rest, cardinality)))
     .unwrap_or((member, Cardinality::One));
-    let (role, committed) = member
-        .strip_suffix('#')
-        .map_or((member, false), |role| (role, true));
+    let (role, commitment) = match member.split_once('#') {
+        None => (member, None),
+        Some((role, "sha256")) => (role, Some(EntryHash::Sha256)),
+        Some((role, "hvar")) => (role, Some(EntryHash::Hvar)),
+        Some(_) => return Err(TypeError("commitment")),
+    };
     let valid_role = role.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
         && role
             .bytes()
@@ -193,12 +218,12 @@ fn parse_member(member: &str) -> Result<Member, TypeError> {
     if !valid_role {
         return Err(TypeError("role"));
     }
-    if committed && matches!(cardinality, Cardinality::Any | Cardinality::AtLeastOne) {
+    if commitment.is_some() && matches!(cardinality, Cardinality::Any | Cardinality::AtLeastOne) {
         return Err(TypeError("committed role with * or +"));
     }
     Ok(Member {
         role: role.to_owned(),
-        committed,
+        commitment,
         cardinality,
     })
 }
@@ -207,7 +232,7 @@ fn parse_member(member: &str) -> Result<Member, TypeError> {
 mod tests {
     use super::*;
 
-    const EXAMPLE: &str = "EXAMPLE<2>(reference#,live#,evidence*)";
+    const EXAMPLE: &str = "EXAMPLE<2>(reference#hvar,live#sha256,evidence*)";
 
     #[test]
     fn parses_the_spec_example() {
@@ -217,7 +242,7 @@ mod tests {
         assert!(!ty.has_level(0) && ty.has_level(1) && ty.has_level(2) && !ty.has_level(3));
         assert_eq!(
             ty.committed_roles().collect::<Vec<_>>(),
-            ["reference", "live"]
+            [("reference", EntryHash::Hvar), ("live", EntryHash::Sha256)]
         );
         assert_eq!(ty.member("evidence").unwrap().cardinality, Cardinality::Any);
         assert_eq!(ty.hash(), pipeline_type_hash(EXAMPLE));
@@ -225,7 +250,7 @@ mod tests {
 
     #[test]
     fn parses_every_cardinality_and_level_form() {
-        let ty = PipelineType::parse("WORLD-ID/WIP-9/T/V1<0>(a,b#?,c*,d+,e_1#)").unwrap();
+        let ty = PipelineType::parse("WORLD-ID/WIP-9/T/V1<0>(a,b#sha256?,c*,d+,e_1#hvar)").unwrap();
         let cards: Vec<_> = ty.members().iter().map(|m| m.cardinality).collect();
         assert_eq!(
             cards,
@@ -238,7 +263,10 @@ mod tests {
             ]
         );
         assert!(ty.has_level(0) && !ty.has_level(1));
-        assert_eq!(ty.committed_roles().collect::<Vec<_>>(), ["b", "e_1"]);
+        assert_eq!(
+            ty.committed_roles().collect::<Vec<_>>(),
+            [("b", EntryHash::Sha256), ("e_1", EntryHash::Hvar)]
+        );
         assert_eq!(PipelineType::parse("T<255>(a)").unwrap().levels(), 255);
         let longest = format!("T<1>({})", "a".repeat(MAX_TYPE_BYTES - 6));
         assert_eq!(longest.len(), MAX_TYPE_BYTES);
@@ -270,9 +298,16 @@ mod tests {
             "T<-1>(a)",
             "T<1>(A)",
             "T<1>(1a)",
+            "T<1>(#sha256)",
+            "T<1>(a#HVAR)",
             "T<1>(_a)",
-            "T<1>(a?#)",
-            "T<1>(a##)",
+            "T<1>(a#)",
+            "T<1>(a#?)",
+            "T<1>(a#sha)",
+            "T<1>(a#SHA256)",
+            "T<1>(a#hvar#sha256)",
+            "T<1>(a?#sha256)",
+            "T<1>(a##sha256)",
             "T<1>(a?*)",
             "T<1>(a, b)",
             "T<1>(a)(b)",
@@ -287,16 +322,33 @@ mod tests {
     fn rejects_rule_violations() {
         for (bad, reason) in [
             ("T<1>(a,a)", "repeated role"),
-            ("T<1>(a#*)", "committed role with * or +"),
-            ("T<1>(a#+)", "committed role with * or +"),
+            ("T<1>(a#sha256*)", "committed role with * or +"),
+            ("T<1>(a#hvar+)", "committed role with * or +"),
+            ("T<1>(a#)", "commitment"),
             (
-                "T<1>(a#,b#,c#,d#,e#)",
+                "T<1>(a#sha256,b#sha256,c#hvar,d#hvar,e#sha256)",
                 "more than MAX_COMMITTED committed roles",
             ),
         ] {
             assert_eq!(PipelineType::parse(bad), Err(TypeError(reason)));
         }
-        assert!(PipelineType::parse("T<1>(a#,b#,c#,d#,e)").is_ok());
+        assert!(PipelineType::parse("T<1>(a#sha256,b#sha256,c#hvar,d#hvar,e)").is_ok());
+    }
+
+    #[test]
+    fn entry_hashes_follow_their_rule() {
+        assert_eq!(
+            EntryHash::Sha256.of(b"live image"),
+            Some(FieldElement::from_digest(
+                &Sha256::digest(b"live image").into()
+            ))
+        );
+        assert_eq!(
+            EntryHash::Hvar.of(b"reference image"),
+            hash_bytes_unlabeled(b"reference image").ok()
+        );
+        assert!(EntryHash::Sha256.of(b"").is_some());
+        assert_eq!(EntryHash::Hvar.of(b""), None);
     }
 
     #[test]

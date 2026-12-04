@@ -206,7 +206,7 @@ impl std::fmt::Debug for Payload {
 /// The values a Flamingo Token derives from a request that fits the loaded release.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PayloadCommitments {
-    /// `entry_hash_k`: `R(SHA-256)` of the entry of committed role `k`, or `0`.
+    /// `entry_hash_k`: the entry hash of committed role `k`, or `0`.
     pub entry_hashes: [FieldElement; MAX_COMMITTED],
     /// The `pipeline_type` of the pipeline that runs.
     pub pipeline_type: FieldElement,
@@ -277,8 +277,8 @@ impl Payload {
     ///
     /// # Errors
     /// Returns [`RequestError::OutOfBounds`] when the release has no such pipeline, the pipeline
-    /// does not list `strictness`, `entries` does not have one entry per input, or an entry is
-    /// absent for a role that is not optional (`?`).
+    /// does not list `strictness`, `entries` does not have one entry per input, an entry is
+    /// absent for a role that is not optional (`?`), or the entry of a `#hvar` role is empty.
     pub fn fit(&self, release: &ReleaseManifest) -> Result<PayloadCommitments, RequestError> {
         let (pipeline, pipeline_type) = release
             .pipeline_with_type(self.pipeline_id)
@@ -303,22 +303,22 @@ impl Payload {
             return Err(RequestError::OutOfBounds("entries"));
         }
         Ok(PayloadCommitments {
-            entry_hashes: self.entry_hashes(pipeline, pipeline_type),
+            entry_hashes: self.entry_hashes(pipeline, pipeline_type)?,
             pipeline_type: pipeline_type.hash(),
             strictness: self.strictness,
             engine_config_hash: engine_config_hash(&release.release_hash(), self.pipeline_id),
         })
     }
 
-    /// `entry_hash_k = R(SHA-256(entries[i]))` for the input `i` of committed role `k`, `0` if
-    /// that entry is absent or the type has no committed role `k`.
+    /// `entry_hash_k`, the entry hash of `entries[i]` for the input `i` of committed role `k`, `0`
+    /// if that entry is absent or the type has no committed role `k`.
     fn entry_hashes(
         &self,
         pipeline: &Pipeline,
         pipeline_type: &PipelineType,
-    ) -> [FieldElement; MAX_COMMITTED] {
+    ) -> Result<[FieldElement; MAX_COMMITTED], RequestError> {
         let mut hashes = [FieldElement::ZERO; MAX_COMMITTED];
-        for (hash, role) in hashes.iter_mut().zip(pipeline_type.committed_roles()) {
+        for (hash, (role, rule)) in hashes.iter_mut().zip(pipeline_type.committed_roles()) {
             // Conformance gives a committed role exactly one input.
             let entry = pipeline
                 .inputs
@@ -327,10 +327,10 @@ impl Payload {
                 .and_then(|i| self.entries.get(i))
                 .and_then(Option::as_ref);
             if let Some(data) = entry {
-                *hash = FieldElement::from_digest(&Sha256::digest(data).into());
+                *hash = rule.of(data).ok_or(RequestError::OutOfBounds("entries"))?;
             }
         }
-        hashes
+        Ok(hashes)
     }
 
     fn to_value(&self) -> Value {
@@ -470,7 +470,7 @@ mod tests {
     const TRUST_ANCHOR_KEY_HASH: &str =
         "14b904063236db16ecda3a3fa9aaa42b3f605706baa2fdb25afeab8df8f252d8";
     const ENTRY_HASHES: [&str; 2] = [
-        "24fd129204ff263484224657d234fd2eb3438b02900efdc8d1afb07a81064b03",
+        "1877743b58ec2d5a364c1e4eb34169314ec17bfbb0f67f976b1e884e990a6f43",
         "010cff8544f0007179c076ddb49de551bd5743797bfe05cb3b26f55c696f507b",
     ];
 
@@ -493,7 +493,7 @@ mod tests {
         FieldElement::from_digest(&Sha256::digest(data).into())
     }
 
-    /// Pipeline 1 of the fixture release, `EXAMPLE<2>(reference#,live#,evidence*)`.
+    /// Pipeline 1 of the fixture release, `EXAMPLE<2>(reference#hvar,live#sha256,evidence*)`.
     fn payload() -> Payload {
         Payload {
             pipeline_id: 1,
@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(
             payload.fit(&release).unwrap().entry_hashes,
             [
-                sha256_field(b"reference image"),
+                hex_field(ENTRY_HASHES[0]),
                 sha256_field(b"live image"),
                 FieldElement::ZERO,
                 FieldElement::ZERO,
@@ -621,10 +621,50 @@ mod tests {
         );
     }
 
+    /// An empty `#hvar` entry has no `H_var`, so it must not pass as absent (`0`).
+    #[test]
+    fn rejects_an_empty_hvar_entry() {
+        let release = release(&fixtures::payload());
+        let empty_reference = Payload {
+            entries: vec![Some(Vec::new()), Some(b"live image".to_vec())],
+            ..payload()
+        };
+        assert_eq!(
+            empty_reference.fit(&release),
+            Err(RequestError::OutOfBounds("entries"))
+        );
+        let empty_live = Payload {
+            entries: vec![Some(b"reference image".to_vec()), Some(Vec::new())],
+            ..payload()
+        };
+        assert!(empty_live.fit(&release).is_ok());
+    }
+
+    /// An optional `#hvar?` role may be absent (`0`), but not present and empty.
+    #[test]
+    fn an_optional_hvar_role_is_absent_or_non_empty() {
+        let mut manifest = fixtures::payload();
+        manifest.pipelines[0].type_string = "T<2>(reference#hvar?,live#sha256)".into();
+        let release = release(&manifest);
+        let with = |reference: Option<Vec<u8>>| Payload {
+            entries: vec![reference, Some(b"live image".to_vec())],
+            ..payload()
+        };
+        assert_eq!(
+            with(None).fit(&release).unwrap().entry_hashes[0],
+            FieldElement::ZERO
+        );
+        assert_eq!(
+            with(Some(Vec::new())).fit(&release),
+            Err(RequestError::OutOfBounds("entries"))
+        );
+    }
+
     #[test]
     fn only_optional_roles_may_be_absent() {
         let mut manifest = fixtures::payload();
-        manifest.pipelines[0].type_string = "T<2>(reference#,challenge#?,live#)".into();
+        manifest.pipelines[0].type_string =
+            "T<2>(reference#sha256,challenge#sha256?,live#sha256)".into();
         manifest.pipelines[0].inputs = vec![
             input("reference", "stored_image"),
             input("challenge", "stream_frame"),
