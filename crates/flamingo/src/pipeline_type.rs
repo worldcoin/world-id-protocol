@@ -48,7 +48,7 @@ pub enum EntryHash {
 }
 
 impl EntryHash {
-    /// The entry hash of `entry`, or `None` for an empty `#hvar` entry, which has none.
+    /// The entry hash of `entry`, or `None` for a `#hvar` entry that is empty or over `u32::MAX` bytes.
     #[must_use]
     pub fn of(self, entry: &[u8]) -> Option<FieldElement> {
         match self {
@@ -298,6 +298,8 @@ mod tests {
             "T<-1>(a)",
             "T<1>(A)",
             "T<1>(1a)",
+            "T<1>(#sha256)",
+            "T<1>(a#HVAR)",
             "T<1>(_a)",
             "T<1>(a#)",
             "T<1>(a#?)",

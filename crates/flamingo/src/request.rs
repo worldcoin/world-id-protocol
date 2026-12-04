@@ -640,6 +640,26 @@ mod tests {
         assert!(empty_live.fit(&release).is_ok());
     }
 
+    /// An optional `#hvar?` role may be absent (`0`), but not present and empty.
+    #[test]
+    fn an_optional_hvar_role_is_absent_or_non_empty() {
+        let mut manifest = fixtures::payload();
+        manifest.pipelines[0].type_string = "T<2>(reference#hvar?,live#sha256)".into();
+        let release = release(&manifest);
+        let with = |reference: Option<Vec<u8>>| Payload {
+            entries: vec![reference, Some(b"live image".to_vec())],
+            ..payload()
+        };
+        assert_eq!(
+            with(None).fit(&release).unwrap().entry_hashes[0],
+            FieldElement::ZERO
+        );
+        assert_eq!(
+            with(Some(Vec::new())).fit(&release),
+            Err(RequestError::OutOfBounds("entries"))
+        );
+    }
+
     #[test]
     fn only_optional_roles_may_be_absent() {
         let mut manifest = fixtures::payload();
