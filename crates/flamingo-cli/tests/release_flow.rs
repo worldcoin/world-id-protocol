@@ -320,7 +320,7 @@ fn payload(engine_hash: &[u8]) -> String {
         "version": 1_764_000_000,
         "pipelines": [{
             "pipeline_id": 1,
-            "type": "EXAMPLE<2>(reference#,live#,evidence*)",
+            "type": "EXAMPLE<2>(reference#hvar,live#sha256,evidence*)",
             "strictness_levels": [1, 2],
             "inputs": [
                 {"role": "reference", "label": "stored_image", "media_types": ["image/jpeg"]},
