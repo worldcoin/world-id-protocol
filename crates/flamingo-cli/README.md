@@ -26,6 +26,12 @@ world-id-flamingo metadata add --metadata metadata.json --manifest manifest.jws 
 
 Then publish `metadata.json` at `<iss>/.well-known/world-id-engine.json`.
 
+## Rules the CLI cannot enforce
+
+- **Publish conditionally.** Fetch the published metadata, edit that copy, and upload it only if the published file is unchanged since the fetch, e.g. S3 `If-Match` on its `ETag`. Otherwise a release that read the file before a revocation can publish the revoked key as active again. Revocations follow the same rule.
+- **Never reuse a version.** WIP-201 §4.4.4 requires every release's `version` to exceed every earlier one, including withdrawn releases the metadata no longer lists. Deriving it from the release time, e.g. Unix seconds, keeps it rising without a history.
+- **Rotate keys through a release.** RPs only accept manifests under an active key, so retiring a key drops the releases it signed. Add the new key, publish a release signed with it, then retire the old key.
+
 ## Other commands
 
 - `manifest verify --manifest manifest.jws --iss <iss> [--metadata <file>]`: an RP's check, against a local file or the published metadata. Prints the `release_hash`.
@@ -33,4 +39,4 @@ Then publish `metadata.json` at `<iss>/.well-known/world-id-engine.json`.
 - `metadata key status --metadata metadata.json --kid <kid> --status active|retired|revoked`: reactivates, retires or revokes a key. A revoked key stays revoked.
 - `engine-config-hash --manifest manifest.jws --pipeline <id>`: the value RPs allowlist for a pipeline. It does not verify the manifest; run `manifest verify` first.
 
-Commands that edit the metadata rewrite it in place through a rename. They refuse a result above `--max-bytes` (default 65536, the Flamingo host's limit) and metadata with duplicate keys or manifests, invalid entries or manifests of several issuers. Release succession (WIP-201 §4.4.4 item 2) is the Engine Provider's to enforce.
+Commands that edit the metadata rewrite it in place through a rename that keeps its permissions. They refuse a result above `--max-bytes` (default 65536, the Flamingo host's limit) and metadata with duplicate keys or manifests, invalid entries, manifests of several issuers, or manifests that do not verify under their listed key, whatever its status, since a Flamingo host rejects such a file. Release succession (WIP-201 §4.4.4 item 2) is the Engine Provider's to enforce.
