@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.28.0...world-id-primitives-v0.29.0) - 2026-12-04
+
+### Added
+
+- [**breaking**] hash WIP-201 entries by their #sha256 or #hvar rule ([#1331](https://github.com/worldcoin/world-id-protocol/pull/1331))
+- [**breaking**] name the entry hash of each committed WIP-201 role ([#1330](https://github.com/worldcoin/world-id-protocol/pull/1330))
+
 ## [0.28.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.27.0...world-id-primitives-v0.28.0) - 2026-12-04
 
 ### Added
