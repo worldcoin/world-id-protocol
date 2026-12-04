@@ -44,7 +44,7 @@ pub(crate) const THUMBNAIL_KEY: &[u8] = b"\"thumbnail.png\":\"";
 /// Hex digits of a SHA-256 digest.
 pub(crate) const DIGEST_HEX_LEN: usize = 64;
 /// The WIP-201 pipeline type WIP-202 requires (`PIPELINE_TYPE` in the circuit holds its hash).
-pub const PIPELINE_TYPE: &str = "WORLD-ID/WIP-202/FLAMINGO-TYPE/V1<3>(credential_thumbnail#,live_capture#,challenge#?,live_capture_evidence*)";
+pub const PIPELINE_TYPE: &str = "WORLD-ID/WIP-202/FLAMINGO-TYPE/V1<3>(credential_thumbnail#sha256,live_capture#sha256,challenge#sha256?,live_capture_evidence*)";
 /// Credential claim holding the `hashes.json` commitment.
 pub(crate) const CLAIM_INDEX: usize = 0;
 

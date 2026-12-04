@@ -61,6 +61,14 @@ pub fn hash_bytes_to_field_element(
     hash_bytes_with_poseidon2_t16_r15(data, ds.as_bytes(), "associated_data")
 }
 
+/// Hashes bytes with WIP-100 `H_var` under the empty label, e.g. a WIP-201 `#hvar` entry hash.
+///
+/// # Errors
+/// Will error if the data is empty or longer than `u32::MAX` bytes.
+pub fn hash_bytes_unlabeled(data: &[u8]) -> Result<FieldElement, PrimitiveError> {
+    hash_bytes_with_poseidon2_t16_r15(data, b"", "data")
+}
+
 /// Convert arbitrary bytes into field elements using fixed-size chunks.
 #[must_use]
 pub fn bytes_to_field_elements(chunk_size: usize, data: &[u8]) -> Vec<Fq> {
@@ -214,7 +222,22 @@ mod tests {
         sponge::hash_bytes_with_poseidon2_t16_r15,
     };
 
-    use super::hash_bytes_to_field_element;
+    use super::{hash_bytes_to_field_element, hash_bytes_unlabeled};
+
+    /// WIP-201 Appendix A1 `entry_hash_0`, the `#hvar` hash of `"reference image"`.
+    #[test]
+    fn unlabeled_hash_matches_the_wip_201_vector() {
+        let hash = hash_bytes_unlabeled(b"reference image").unwrap();
+        assert_eq!(
+            hex::encode(hash.to_be_bytes()),
+            "1877743b58ec2d5a364c1e4eb34169314ec17bfbb0f67f976b1e884e990a6f43"
+        );
+        assert_eq!(
+            hash,
+            hash_bytes_with_poseidon2_t16_r15(b"reference image", b"", "x").unwrap()
+        );
+        assert!(hash_bytes_unlabeled(b"").is_err());
+    }
 
     const TEST_DS_TAG: VariableLengthDomainSeparator =
         VariableLengthDomainSeparator::new(b"TEST_DS_TAG");

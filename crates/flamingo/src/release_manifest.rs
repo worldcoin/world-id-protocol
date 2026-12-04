@@ -545,7 +545,7 @@ pub(crate) mod fixtures {
     pub const ISS: &str = "https://engines.example.com";
 
     /// The example type of WIP-201 §4.3.1.
-    pub const TYPE: &str = "EXAMPLE<2>(reference#,live#,evidence*)";
+    pub const TYPE: &str = "EXAMPLE<2>(reference#hvar,live#sha256,evidence*)";
 
     pub fn input(role: &str, label: &str) -> Input {
         Input {
@@ -936,7 +936,7 @@ mod tests {
                 "strictness_levels",
             ),
             (
-                Box::new(|p| p.pipelines[0].type_string = "EXAMPLE(reference#)".into()),
+                Box::new(|p| p.pipelines[0].type_string = "EXAMPLE(reference#sha256)".into()),
                 "type",
             ),
             // A role the type lacks, a missing single role, two inputs for a single role.
@@ -1002,7 +1002,7 @@ mod tests {
     #[test]
     fn a_type_without_levels_lists_only_zero() {
         let mut payload = payload();
-        payload.pipelines[0].type_string = "LIVENESS<0>(reference#,live#)".into();
+        payload.pipelines[0].type_string = "LIVENESS<0>(reference#sha256,live#sha256)".into();
         payload.pipelines[0].strictness_levels = vec![0];
         assert!(ReleaseManifest::from_jws(&sign(&payload)).is_ok());
         for levels in [vec![1], vec![0, 1]] {

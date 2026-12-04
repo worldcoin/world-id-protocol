@@ -543,7 +543,7 @@ mod tests {
                 pipeline(2, PIPELINE_TYPE),
                 pipeline(
                     3,
-                    "OTHER<3>(credential_thumbnail#,live_capture#,challenge#?,live_capture_evidence*)",
+                    "OTHER<3>(credential_thumbnail#sha256,live_capture#sha256,challenge#sha256?,live_capture_evidence*)",
                 ),
             ],
             errors: std::collections::BTreeMap::new(),
