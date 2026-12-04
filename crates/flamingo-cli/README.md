@@ -10,7 +10,8 @@ aws kms get-public-key --key-id "$KEY_ARN" --query PublicKey --output text | bas
 world-id-flamingo metadata init --metadata metadata.json
 world-id-flamingo metadata key add --metadata metadata.json --spki key.der --kid release-1
 
-# Per release: check the payload against the executable and write signing_input.txt and digest.bin.
+# Per release: check the payload against the executable and write signing_input.txt and digest.bin
+# into --out-dir (default ".", created if missing).
 world-id-flamingo manifest prepare --payload payload.json --kid release-1 --worker ./engine
 
 # Sign the 32-byte digest; KMS's limit on raw messages does not apply.
@@ -29,7 +30,7 @@ Then publish `metadata.json` at `<iss>/.well-known/world-id-engine.json`.
 
 - `manifest verify --manifest manifest.jws --iss <iss> [--metadata <file>]`: an RP's check, against a local file or the published metadata. Prints the `release_hash`.
 - `metadata remove --metadata metadata.json --release-hash <hex>`: withdraws a release.
-- `metadata key status --metadata metadata.json --kid <kid> --status retired|revoked`: retires or revokes a key. A revoked key stays revoked.
-- `engine-config-hash --manifest manifest.jws --pipeline <id>`: the value RPs allowlist for a pipeline.
+- `metadata key status --metadata metadata.json --kid <kid> --status active|retired|revoked`: reactivates, retires or revokes a key. A revoked key stays revoked.
+- `engine-config-hash --manifest manifest.jws --pipeline <id>`: the value RPs allowlist for a pipeline. It does not verify the manifest; run `manifest verify` first.
 
-Commands that edit the metadata rewrite it in place, and refuse a result above `--max-bytes` (default 65536, the Flamingo host's limit). Release succession (WIP-201 §4.4.4 item 2) is the Engine Provider's to enforce.
+Commands that edit the metadata rewrite it in place through a rename. They refuse a result above `--max-bytes` (default 65536, the Flamingo host's limit) and metadata with duplicate keys or manifests, invalid entries or manifests of several issuers. Release succession (WIP-201 §4.4.4 item 2) is the Engine Provider's to enforce.

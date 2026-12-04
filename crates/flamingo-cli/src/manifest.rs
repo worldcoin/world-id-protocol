@@ -1,6 +1,10 @@
 //! `manifest` and `engine-config-hash` commands.
 
-use std::{fs::File, io::Read as _, path::Path};
+use std::{
+    fs::{self, File},
+    io::Read as _,
+    path::Path,
+};
 
 use eyre::{WrapErr as _, bail, ensure};
 use sha2::{Digest as _, Sha256, Sha384};
@@ -11,7 +15,7 @@ use world_id_flamingo::{
 
 use crate::{
     fetch,
-    files::{read, write},
+    files::{read, replace},
     metadata,
 };
 
@@ -21,7 +25,7 @@ const SIGNING_INPUT_FILE: &str = "signing_input.txt";
 const DIGEST_FILE: &str = "digest.bin";
 
 /// Checks the payload at `payload_path` and that its `engine_hash` is the SHA-384 of `worker`,
-/// then writes [`SIGNING_INPUT_FILE`] and [`DIGEST_FILE`] into `out_dir`.
+/// then writes [`SIGNING_INPUT_FILE`] and [`DIGEST_FILE`] into `out_dir`, creating it if needed.
 pub fn prepare(payload_path: &Path, kid: &str, worker: &Path, out_dir: &Path) -> eyre::Result<()> {
     let payload: ManifestPayload = serde_json::from_slice(&read(payload_path)?)
         .wrap_err_with(|| format!("parsing {}", payload_path.display()))?;
@@ -35,8 +39,9 @@ pub fn prepare(payload_path: &Path, kid: &str, worker: &Path, out_dir: &Path) ->
         hex::encode(worker_hash),
         worker.display()
     );
-    write(&out_dir.join(SIGNING_INPUT_FILE), signing_input.as_bytes())?;
-    write(&out_dir.join(DIGEST_FILE), &Sha256::digest(&signing_input))
+    fs::create_dir_all(out_dir).wrap_err_with(|| format!("creating {}", out_dir.display()))?;
+    replace(&out_dir.join(SIGNING_INPUT_FILE), signing_input.as_bytes())?;
+    replace(&out_dir.join(DIGEST_FILE), &Sha256::digest(&signing_input))
 }
 
 /// Writes to `out` the manifest assembled from `signing_input_path` and `signature_path`, once it
@@ -54,12 +59,12 @@ pub fn assemble(
     let manifest =
         ReleaseManifest::assemble(signing_input.trim_end(), &read(signature_path)?, &metadata)
             .wrap_err("assembling the manifest")?;
-    write(out, manifest.as_jws().as_bytes())
+    replace(out, manifest.as_jws().as_bytes())
 }
 
 /// Checks the manifest at `manifest_path` as an RP does: of `iss`, listed in the metadata and
 /// signed by an active key. The metadata is read from `metadata_path`, or fetched from `iss`
-/// without one. Returns the manifest's `release_hash`.
+/// without one, after the manifest's `iss` is checked. Returns the manifest's `release_hash`.
 pub fn verify(
     manifest_path: &Path,
     iss: &str,
@@ -67,6 +72,12 @@ pub fn verify(
     max_bytes: usize,
 ) -> eyre::Result<[u8; 32]> {
     let manifest = load(manifest_path)?;
+    ensure!(
+        manifest.payload().iss == iss,
+        "{} is of iss {:?}, not {iss:?}",
+        manifest_path.display(),
+        manifest.payload().iss
+    );
     let metadata = match metadata_path {
         Some(path) => metadata::load(path)?,
         None => EngineProviderMetadata::parse(&fetch::metadata(iss, max_bytes)?)
@@ -89,8 +100,8 @@ pub fn verify(
     Ok(release_hash)
 }
 
-/// The `engine_config_hash` of `pipeline_id` in the manifest at `manifest_path`, which this does
-/// not verify.
+/// The `engine_config_hash` of `pipeline_id` in the manifest at `manifest_path`. The manifest's
+/// signature is not checked; run [`verify`] first.
 pub fn engine_config_hash(manifest_path: &Path, pipeline_id: u16) -> eyre::Result<String> {
     let manifest = load(manifest_path)?;
     ensure!(

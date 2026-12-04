@@ -98,6 +98,92 @@ fn assembles_only_under_an_active_key() {
 }
 
 #[test]
+fn assembles_raw_signatures_and_lists_only_rising_versions() {
+    let dir = signed_release("raw_signature");
+    let digest = fs::read(dir.join("digest.bin")).unwrap();
+    let signature: Signature = signing_key().sign_prehash(&digest).unwrap();
+    fs::write(dir.join("sig.der"), signature.to_bytes()).unwrap();
+    succeed(&dir, ASSEMBLE);
+    let add = format!("metadata add --metadata metadata.json --manifest manifest.jws --iss {ISS}");
+    succeed(&dir, &add);
+
+    let mut stale: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("payload.json")).unwrap()).unwrap();
+    stale["errors"]["0002"] = "Another release".into();
+    fs::write(dir.join("payload.json"), stale.to_string()).unwrap();
+    succeed(&dir, PREPARE);
+    let digest = fs::read(dir.join("digest.bin")).unwrap();
+    let signature: Signature = signing_key().sign_prehash(&digest).unwrap();
+    fs::write(dir.join("sig.der"), signature.to_der().as_bytes()).unwrap();
+    succeed(&dir, ASSEMBLE);
+    assert_eq!(
+        fail(&dir, &add),
+        "error: updating metadata.json: manifest version must be greater than every listed version"
+    );
+}
+
+#[test]
+fn verify_refuses_a_manifest_of_another_issuer_before_fetching() {
+    let dir = signed_release("verify_iss");
+    assert_eq!(
+        fail(
+            &dir,
+            "manifest verify --manifest manifest.jws --iss https://other.example"
+        ),
+        format!("error: manifest.jws is of iss {ISS:?}, not \"https://other.example\"")
+    );
+}
+
+#[test]
+fn reactivates_a_retired_key() {
+    let dir = signed_release("reactivate_key");
+    for status in ["retired", "active"] {
+        succeed(
+            &dir,
+            &format!(
+                "metadata key status --metadata metadata.json --kid release-1 --status {status}"
+            ),
+        );
+    }
+    succeed(&dir, ASSEMBLE);
+    assert_eq!(
+        fail(
+            &dir,
+            "metadata key status --metadata metadata.json --kid release-2 --status retired"
+        ),
+        "error: updating metadata.json: no release key has that kid"
+    );
+}
+
+#[test]
+fn refuses_release_hashes_that_are_not_64_hex_digits() {
+    let dir = signed_release("bad_release_hash");
+    let before = fs::read(dir.join("metadata.json")).unwrap();
+    for hash in ["00", &"g".repeat(64), &"0".repeat(66)] {
+        let output = run(
+            &dir,
+            &format!("metadata remove --metadata metadata.json --release-hash {hash}"),
+        );
+        assert!(!output.status.success(), "{hash}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("expected 64 hex digits"), "{stderr}");
+    }
+    assert_eq!(fs::read(dir.join("metadata.json")).unwrap(), before);
+}
+
+#[test]
+fn prepare_creates_the_output_directory() {
+    let dir = fresh_dir("prepare_out_dir");
+    fs::write(dir.join("engine"), WORKER).unwrap();
+    fs::write(dir.join("payload.json"), payload(&Sha384::digest(WORKER))).unwrap();
+    succeed(
+        &dir,
+        "manifest prepare --payload payload.json --kid release-1 --worker engine --out-dir out/new",
+    );
+    assert_eq!(fs::read(dir.join("out/new/digest.bin")).unwrap().len(), 32);
+}
+
+#[test]
 fn refuses_a_worker_that_does_not_match_the_engine_hash() {
     let dir = fresh_dir("worker_mismatch");
     fs::write(dir.join("payload.json"), payload(&Sha384::digest(WORKER))).unwrap();

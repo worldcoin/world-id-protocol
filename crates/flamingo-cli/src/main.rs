@@ -30,7 +30,8 @@ enum Command {
     /// The Engine Provider metadata file.
     #[command(subcommand)]
     Metadata(MetadataCommand),
-    /// Prints the `engine_config_hash` RPs allowlist for a pipeline of a manifest.
+    /// Prints the `engine_config_hash` RPs allowlist for a pipeline of a manifest. It does not
+    /// verify the manifest; run `manifest verify` first.
     EngineConfigHash {
         /// The release manifest, a compact JWS.
         #[arg(long)]
@@ -55,7 +56,7 @@ enum ManifestCommand {
         /// The Engine executable, whose SHA-384 must be the payload's `engine_hash`.
         #[arg(long)]
         worker: PathBuf,
-        /// Where to write the two files.
+        /// Where to write the two files; created if missing.
         #[arg(long, default_value = ".")]
         out_dir: PathBuf,
     },
@@ -185,6 +186,8 @@ impl From<KeyStatus> for ReleaseStatus {
 }
 
 fn main() -> ExitCode {
+    // The workspace enables more than one rustls provider, so the HTTPS client needs one chosen.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     match run(Cli::parse().command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

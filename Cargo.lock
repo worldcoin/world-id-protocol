@@ -12474,10 +12474,13 @@ dependencies = [
  "eyre",
  "hex",
  "jose-jwk",
+ "mockito",
  "p256 0.13.2",
  "reqwest 0.13.2",
+ "rustls",
  "serde_json",
  "sha2 0.11.0",
+ "tempfile",
  "world-id-flamingo",
 ]
 
