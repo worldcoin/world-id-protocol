@@ -478,6 +478,7 @@ mod tests {
         let cwts = [CWT_WITH_AAT, CWT_WITHOUT_AAT, CWT_BILLED];
         let vectors = [
             format!("pipeline_type      = 0x{PIPELINE_TYPE}"),
+            format!("entry_hash_0 = 0x{ENTRY_HASH_REFERENCE}"),
             format!("engine_config_hash = 0x{ENGINE_CONFIG_HASH}"),
             format!("kid    = {KID}"),
         ]
