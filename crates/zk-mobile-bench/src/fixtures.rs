@@ -21,7 +21,7 @@ use world_id_primitives::{
 };
 use world_id_proof::{
     circuit_inputs::{
-        EmbeddingSimilarityCircuitInput, EmbeddingSimilarityRequestInputs,
+        CredentialBinding, EmbeddingSimilarityCircuitInput, EmbeddingSimilarityRequestInputs,
         OwnershipProofCircuitInput,
     },
     embedding_similarity_proof::{PIPELINE_TYPE, flamingo_nonce},
@@ -345,7 +345,7 @@ pub fn embedding_similarity_fixture() -> EmbeddingSimilarityCircuitInput<TREE_DE
         credential_id: CRED_ID,
         issuer_version: ISSUER_VERSION,
         credential_signature: credential.signature.expect("signed credential"),
-        hashes_json,
+        binding: CredentialBinding::Orb { hashes_json },
         session_id_r,
         billing_action: FieldElement::ZERO,
         billing_oprf_output: [FieldElement::ZERO; 2],

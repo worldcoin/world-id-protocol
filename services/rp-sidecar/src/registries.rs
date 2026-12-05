@@ -116,6 +116,8 @@ impl Registries for OnchainRegistries {
             .map_err(|source| self.error("WorldIDRegistry.isValidRoot", &source))
     }
 
+    // TODO: trusts only the PoH Issuer, so Selfie Check proofs (schema 11) fail closed here; pass
+    // the request's `issuer_schema_id` to support them.
     async fn is_trusted_issuer(&self, key: EdDSAPublicKey) -> Result<bool, RegistryError> {
         let registered = self
             .issuer_registry

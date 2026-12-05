@@ -12,6 +12,10 @@
 //!
 //! An RP that set `return_live_capture` passes the live capture it received next to the proof; the
 //! checks bind it to the proof (§4.9 item 8). It MUST NOT use the image before the proof verifies.
+//!
+//! The request names the Credential: the `PoH` Credential or the Selfie Check Credential. The proof's
+//! `issuer_schema_id` is the request's, and the circuit fixes the token's pipeline type by it, so a
+//! token of the Selfie Check pipeline type verifies only for a request that asks for schema 11.
 
 use std::{
     collections::HashSet,
@@ -29,7 +33,7 @@ use world_id_proof::{
     ProofError,
     artifacts::ZkArtifactSource,
     circuit_inputs::EmbeddingSimilarityRequestInputs,
-    embedding_similarity_proof::{PIPELINE_TYPE, verify_embedding_similarity_proof},
+    embedding_similarity_proof::{pipeline_type_for, verify_embedding_similarity_proof},
 };
 
 /// How far the proof's `now` may be from the RP's clock, in seconds (WIP-202 §4.9 item 3).
@@ -124,8 +128,10 @@ pub struct EmbeddingSimilarityPolicy<A> {
     pub aat: AatPolicy,
 }
 
-/// The `engine_config_hash`es of `pipelines` (`pipeline_id`s) in every manifest at or above
-/// `min_version` that defines them as WIP-202 pipelines.
+/// The `engine_config_hash`es of the WIP-202 `pipelines` for the Credential `issuer_schema_id`.
+///
+/// Those are the `pipeline_id`s every manifest at or above `min_version` defines with the
+/// Credential's pipeline type; none for a Credential WIP-202 does not prove.
 ///
 /// Pass only manifests verified under an active key of their `iss`, e.g.
 /// [`EngineProviderMetadata::verified_manifests`](world_id_flamingo::EngineProviderMetadata::verified_manifests),
@@ -135,7 +141,11 @@ pub fn accepted_engine_configs(
     manifests: &[ReleaseManifest],
     min_version: u64,
     pipelines: &[u16],
+    issuer_schema_id: u64,
 ) -> HashSet<FieldElement> {
+    let Some(pipeline_type) = pipeline_type_for(issuer_schema_id) else {
+        return HashSet::new();
+    };
     manifests
         .iter()
         .filter(|manifest| manifest.payload().version >= min_version)
@@ -145,7 +155,7 @@ pub fn accepted_engine_configs(
                 .filter(|pipeline_id| {
                     manifest
                         .pipeline(**pipeline_id)
-                        .is_some_and(|pipeline| pipeline.type_string == PIPELINE_TYPE)
+                        .is_some_and(|pipeline| pipeline.type_string == pipeline_type)
                 })
                 .map(|pipeline_id| engine_config_hash(&manifest.release_hash(), *pipeline_id))
         })
@@ -158,6 +168,9 @@ pub enum EmbeddingSimilarityVerificationError {
     /// The request is not a Proof of Embedding Similarity request.
     #[error("the request is not an embedding_similarity request")]
     NotEmbeddingSimilarity,
+    /// The request names a Credential WIP-202 does not prove.
+    #[error("issuer_schema_id {0} is not a Credential WIP-202 proves")]
+    UnsupportedCredential(u64),
     /// The response does not answer the request.
     #[error(transparent)]
     Response(#[from] ValidationError),
@@ -205,7 +218,7 @@ pub enum EmbeddingSimilarityVerificationError {
     #[error("could not check cred_pk: {0}")]
     IssuerCheck(Box<dyn std::error::Error + Send + Sync>),
     /// The Issuer key is not one the RP trusts.
-    #[error("cred_pk is not a trusted PoH Issuer key")]
+    #[error("cred_pk is not a trusted Issuer key of the requested Credential")]
     UntrustedIssuerKey,
     /// The RP requires an AAT and the proof carries none.
     #[error("the proof carries no AAT")]
@@ -277,8 +290,8 @@ where
 /// `WorldIDRegistry.isValidRoot` or a cache bounded by the root's expiration. An error rejects the
 /// proof, as an invalid root does.
 ///
-/// `is_trusted_issuer` checks `cred_pk` is the current key of the Proof of Human Issuer, e.g. against
-/// `CredentialSchemaIssuerRegistry.issuerSchemaIdToPubkey(POH_ISSUER_SCHEMA_ID)` as
+/// `is_trusted_issuer` checks `cred_pk` is the current key of the Issuer of the request's Credential,
+/// e.g. against `CredentialSchemaIssuerRegistry.issuerSchemaIdToPubkey(issuer_schema_id)` as
 /// `WorldIDVerifier` does. An error rejects the proof.
 ///
 /// # Errors
@@ -306,6 +319,11 @@ where
         return Err(Error::NotEmbeddingSimilarity);
     };
     request.validate_response(response)?;
+    // `validate_response` guarantees the request's single item.
+    let issuer_schema_id = request.requests[0].issuer_schema_id;
+    if pipeline_type_for(issuer_schema_id).is_none() {
+        return Err(Error::UnsupportedCredential(issuer_schema_id));
+    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     check_unexpired(request.expires_at, now)?;
     // `validate_response` guarantees the item for the request's single item.
@@ -484,6 +502,8 @@ mod tests {
         ResponseSlots,
         release_manifest::{Input, ManifestPayload, Pipeline},
     };
+    use world_id_primitives::{POH_ISSUER_SCHEMA_ID, SELFIE_CHECK_ISSUER_SCHEMA_ID};
+    use world_id_proof::embedding_similarity_proof::{FACE_PIPELINE_TYPE, PIPELINE_TYPE};
 
     use super::*;
 
@@ -545,6 +565,14 @@ mod tests {
                     3,
                     "OTHER<3>(credential_thumbnail#sha256,live_capture#sha256,challenge#sha256?,live_capture_evidence*)",
                 ),
+                Pipeline {
+                    inputs: vec![
+                        input("credential_image", "face_image"),
+                        input("live_capture", "front_frame"),
+                        input("challenge", "stream_frame"),
+                    ],
+                    ..pipeline(5, FACE_PIPELINE_TYPE)
+                },
             ],
             errors: std::collections::BTreeMap::new(),
         };
@@ -561,13 +589,37 @@ mod tests {
     #[test]
     fn engine_configs_come_from_accepted_releases_and_pipelines() {
         let (old, new) = (manifest(1), manifest(2));
-        let accepted = accepted_engine_configs(&[old.clone(), new.clone()], 2, &[1, 3, 4]);
+        let accepted = accepted_engine_configs(
+            &[old.clone(), new.clone()],
+            2,
+            &[1, 3, 4, 5],
+            POH_ISSUER_SCHEMA_ID,
+        );
         // Only the release at or above the minimum, and only a WIP-202 pipeline defined in it.
         assert_eq!(
             accepted,
             HashSet::from([engine_config_hash(&new.release_hash(), 1)])
         );
         assert!(!accepted.contains(&engine_config_hash(&old.release_hash(), 1)));
+    }
+
+    #[test]
+    fn engine_configs_are_those_of_the_requested_credential() {
+        let manifest = manifest(1);
+        let accepted = |issuer_schema_id| {
+            accepted_engine_configs(
+                std::slice::from_ref(&manifest),
+                1,
+                &[1, 2, 3, 5],
+                issuer_schema_id,
+            )
+        };
+        assert_eq!(
+            accepted(SELFIE_CHECK_ISSUER_SCHEMA_ID),
+            HashSet::from([engine_config_hash(&manifest.release_hash(), 5)])
+        );
+        assert_eq!(accepted(POH_ISSUER_SCHEMA_ID).len(), 2);
+        assert!(accepted(2).is_empty());
     }
 
     #[test]
