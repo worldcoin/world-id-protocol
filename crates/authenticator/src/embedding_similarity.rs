@@ -19,9 +19,12 @@ use world_id_primitives::{
 };
 use world_id_proof::{
     ProofError,
-    circuit_inputs::{EmbeddingSimilarityCircuitInput, EmbeddingSimilarityRequestInputs},
+    circuit_inputs::{
+        CredentialBinding, EmbeddingSimilarityCircuitInput, EmbeddingSimilarityRequestInputs,
+    },
     embedding_similarity_proof::{
-        PIPELINE_TYPE, authorization_message, flamingo_nonce, generate_embedding_similarity_proof,
+        authorization_message, flamingo_nonce, generate_embedding_similarity_proof,
+        pipeline_type_for,
     },
 };
 
@@ -47,11 +50,13 @@ pub struct FlamingoResult {
     pub commitments: PayloadCommitments,
 }
 
-/// The entries of a Proof of Embedding Similarity, matching the roles of [`PIPELINE_TYPE`], which
-/// [`flamingo_request`] places in the pipeline's input order (WIP-202 §4.2, §4.5.1).
+/// The entries of a Proof of Embedding Similarity, matching the roles of the request Credential's
+/// pipeline type, which [`flamingo_request`] places in the pipeline's input order (WIP-202 §4.2,
+/// §4.5.1).
 #[derive(Clone)]
 pub struct EmbeddingSimilarityImages {
-    /// The PCP thumbnail (`credential_thumbnail`) that the Credential's `hashes.json` lists.
+    /// The Credential image: the PoH PCP thumbnail (`credential_thumbnail`) that its `hashes.json`
+    /// lists, or the Selfie Check face image (`credential_image`).
     pub credential_image: Vec<u8>,
     /// The live capture (`live_capture`) the pipeline matches and commits to.
     pub live_capture: LabeledInput,
@@ -89,13 +94,15 @@ impl std::fmt::Debug for LabeledInput {
     }
 }
 
-/// The role of the PCP thumbnail in [`PIPELINE_TYPE`].
+/// The role of the PoH PCP thumbnail in the PoH pipeline type.
 const ROLE_CREDENTIAL_THUMBNAIL: &str = "credential_thumbnail";
-/// The role of the RP's challenge image in [`PIPELINE_TYPE`].
+/// The role of the Selfie Check face image in the Selfie Check pipeline type.
+const ROLE_CREDENTIAL_IMAGE: &str = "credential_image";
+/// The role of the RP's challenge image in both WIP-202 pipeline types.
 const ROLE_CHALLENGE: &str = "challenge";
-/// The role of the matched live capture in [`PIPELINE_TYPE`].
+/// The role of the matched live capture in both WIP-202 pipeline types.
 pub const ROLE_LIVE_CAPTURE: &str = "live_capture";
-/// The role of a live capture the pipeline only checks, in [`PIPELINE_TYPE`].
+/// The role of a live capture the pipeline only checks, in both WIP-202 pipeline types.
 pub const ROLE_LIVE_CAPTURE_EVIDENCE: &str = "live_capture_evidence";
 
 /// Most response release times a chosen pipeline may list, so a response's timing reveals at most
@@ -107,20 +114,22 @@ const MAX_RESPONSE_SLOTS: usize = 8;
 /// runs ahead of it.
 const REQUEST_LIFETIME: u64 = MAX_REQUEST_LIFETIME / 2;
 
-/// The WIP-202 pipelines in `release` that offer `strictness` and stay within
-/// `MAX_RESPONSE_SLOTS` (WIP-201 §4.7 items 2–3).
+/// The WIP-202 pipelines in `release` for the Credential `issuer_schema_id` that offer
+/// `strictness` and stay within `MAX_RESPONSE_SLOTS` (WIP-201 §4.7 items 2–3); none for a
+/// Credential WIP-202 does not prove.
 ///
 /// The Authenticator selects one per its own policy (e.g. device capabilities or media types),
 /// captures its inputs, and passes its `pipeline_id` to [`flamingo_request`].
 pub fn flamingo_pipelines(
     release: &ReleaseManifest,
+    issuer_schema_id: u64,
     strictness: u8,
 ) -> impl Iterator<Item = &Pipeline> {
-    release
-        .payload()
-        .pipelines
-        .iter()
-        .filter(move |pipeline| is_usable_pipeline(pipeline) && pipeline.has_strictness(strictness))
+    let pipeline_type = pipeline_type_for(issuer_schema_id);
+    release.payload().pipelines.iter().filter(move |pipeline| {
+        pipeline_type.is_some_and(|pipeline_type| is_usable_pipeline(pipeline, pipeline_type))
+            && pipeline.has_strictness(strictness)
+    })
 }
 
 /// Builds a Flamingo request (WIP-201 §4.5.1) for a Proof of Embedding Similarity request, with a
@@ -155,7 +164,8 @@ pub fn flamingo_pipelines(
 ///   Similarity request, the challenge does not match its `challenge_hash`, or `images.live_capture`
 ///   / `images.evidence` do not match the chosen pipeline's inputs.
 /// - [`AuthenticatorError::InvalidFlamingoPipeline`] if `pipeline_id` is missing from `release`,
-///   does not have [`PIPELINE_TYPE`], or lists more than `MAX_RESPONSE_SLOTS` response slots.
+///   does not have the pipeline type of the request's Credential, or lists more than
+///   `MAX_RESPONSE_SLOTS` response slots.
 /// - [`AuthenticatorError::StrictnessNotOffered`] if the chosen pipeline does not list the
 ///   request's `strictness`.
 /// - [`AuthenticatorError::FlamingoRequest`] if the request has expired at `now`, or an entry is
@@ -228,7 +238,12 @@ fn flamingo_request_with_salt(
         .into());
     }
     let strictness = params.strictness;
-    let pipeline = pipeline_for(release, pipeline_id, strictness)?;
+    let pipeline = pipeline_for(
+        release,
+        pipeline_id,
+        request_pipeline_type(proof_request)?,
+        strictness,
+    )?;
     let live_matches = pipeline
         .inputs
         .iter()
@@ -269,7 +284,7 @@ fn flamingo_request_with_salt(
         .inputs
         .iter()
         .map(|input| match input.role.as_str() {
-            ROLE_CREDENTIAL_THUMBNAIL => credential.take(),
+            ROLE_CREDENTIAL_THUMBNAIL | ROLE_CREDENTIAL_IMAGE => credential.take(),
             ROLE_LIVE_CAPTURE => live_capture.take(),
             ROLE_CHALLENGE => challenge.take(),
             ROLE_LIVE_CAPTURE_EVIDENCE => evidence.remove(&input.label),
@@ -291,13 +306,14 @@ fn flamingo_request_with_salt(
     )?)
 }
 
-/// Validates that `pipeline_id` names a usable WIP-202 pipeline in `release` that lists
+/// Validates that `pipeline_id` names a usable pipeline of `pipeline_type` in `release` that lists
 /// `strictness` (WIP-201 §4.7 items 2–3).
-fn pipeline_for(
-    release: &ReleaseManifest,
+fn pipeline_for<'a>(
+    release: &'a ReleaseManifest,
     pipeline_id: u16,
+    pipeline_type: &str,
     strictness: u8,
-) -> Result<&Pipeline, AuthenticatorError> {
+) -> Result<&'a Pipeline, AuthenticatorError> {
     let pipeline =
         release
             .pipeline(pipeline_id)
@@ -305,10 +321,10 @@ fn pipeline_for(
                 pipeline_id,
                 reason: "not found in release",
             })?;
-    if pipeline.type_string != PIPELINE_TYPE {
+    if pipeline.type_string != pipeline_type {
         return Err(AuthenticatorError::InvalidFlamingoPipeline {
             pipeline_id,
-            reason: "not a WIP-202 pipeline",
+            reason: "not a WIP-202 pipeline for the request's Credential",
         });
     }
     if pipeline.response_slots.0.len() > MAX_RESPONSE_SLOTS {
@@ -323,10 +339,23 @@ fn pipeline_for(
     Ok(pipeline)
 }
 
-/// Whether `pipeline` is a WIP-202 pipeline whose response timing stays within
-/// `MAX_RESPONSE_SLOTS` (WIP-201 §4.7 items 2–3).
-fn is_usable_pipeline(pipeline: &Pipeline) -> bool {
-    pipeline.type_string == PIPELINE_TYPE && pipeline.response_slots.0.len() <= MAX_RESPONSE_SLOTS
+/// Whether `pipeline` has `pipeline_type` and response timing within `MAX_RESPONSE_SLOTS`
+/// (WIP-201 §4.7 items 2–3).
+fn is_usable_pipeline(pipeline: &Pipeline, pipeline_type: &str) -> bool {
+    pipeline.type_string == pipeline_type && pipeline.response_slots.0.len() <= MAX_RESPONSE_SLOTS
+}
+
+/// The pipeline type of the request's Credential.
+fn request_pipeline_type(proof_request: &ProofRequest) -> Result<&'static str, AuthenticatorError> {
+    // `validate_proof_type` guarantees exactly one request item.
+    let issuer_schema_id = proof_request.requests[0].issuer_schema_id;
+    pipeline_type_for(issuer_schema_id).ok_or_else(|| {
+        PrimitiveError::InvalidInput {
+            attribute: "issuer_schema_id".to_string(),
+            reason: format!("{issuer_schema_id} is not a Credential WIP-202 proves"),
+        }
+        .into()
+    })
 }
 
 /// Whether `evidence` fills `pipeline`'s `live_capture_evidence` inputs, one per label in any
@@ -367,6 +396,7 @@ fn embedding_similarity_params(
 /// token signature or, for a delivered live capture, at the RP (WIP-202 §4.5 step 5).
 fn check_token_answers_request(
     claims: &FlamingoClaims,
+    pipeline_type: &str,
     rp_id: FieldElement,
     rp_nonce: FieldElement,
     nonce_salt: FieldElement,
@@ -386,7 +416,7 @@ fn check_token_answers_request(
     if claims.entry_hashes[1] != sent.entry_hashes[1] {
         return mismatch("entry_hash_1");
     }
-    if claims.pipeline_type != world_id_flamingo::pipeline_type_hash(PIPELINE_TYPE) {
+    if claims.pipeline_type != world_id_flamingo::pipeline_type_hash(pipeline_type) {
         return mismatch("pipeline_type");
     }
     if claims.strictness != params.strictness {
@@ -455,7 +485,7 @@ impl Authenticator {
     /// //    `generate_billing_registration` without one (WIP-107 §4.6)
     /// // <- Flamingo: the thumbnail, live capture and challenge to an attested Verifier
     /// let result = authenticator
-    ///     .generate_embedding_similarity_proof(&request, &flamingo, &credential, &hashes_json,
+    ///     .generate_embedding_similarity_proof(&request, &flamingo, &credential, &binding,
     ///         Some(&billing_witness), None, cached_seed)
     ///     .await?;
     /// // <- cache `session_id_r_seed` for a session request
@@ -465,9 +495,9 @@ impl Authenticator {
     /// - `proof_request`: the RP's [`ProofType::EmbeddingSimilarity`] request.
     /// - `flamingo`: the Flamingo Verifier's result for this request. Its token must answer the
     ///   request under the WIP-202 entry layout (§4.5.1).
-    /// - `credential`: the PoH Credential for the request's single item, whose claim 0 commits to
-    ///   `hashes_json`.
-    /// - `hashes_json`: the PCP's Orb-signed `hashes.json` (WIP-202 §4.1).
+    /// - `credential`: the Credential for the request's single item, which commits to `binding`.
+    /// - `binding`: the PoH PCP's Orb-signed `hashes.json` (WIP-202 §4.1), or the Selfie Check
+    ///   Credential's face associated data.
     /// - `billing`: the cached billing witness of the context the token's `billing_nullifier` is
     ///   registered under. Required when the token carries one, ignored otherwise.
     /// - `account_inclusion_proof`: a cached inclusion proof if available (a fresh one will be
@@ -491,7 +521,7 @@ impl Authenticator {
         proof_request: &ProofRequest,
         flamingo: &FlamingoResult,
         credential: &CredentialInput,
-        hashes_json: &[u8],
+        binding: &CredentialBinding,
         billing: Option<&BillingWitness>,
         account_inclusion_proof: Option<AccountInclusionProof<TREE_DEPTH>>,
         session_id_r_seed: Option<FieldElement>,
@@ -507,6 +537,7 @@ impl Authenticator {
         let claims = *flamingo.token.verify(&flamingo.verifier_key)?;
         check_token_answers_request(
             &claims,
+            request_pipeline_type(proof_request)?,
             proof_request.rp_id.into(),
             proof_request.nonce,
             flamingo.nonce_salt,
@@ -572,7 +603,7 @@ impl Authenticator {
                 .signature
                 .clone()
                 .ok_or(AuthenticatorError::InvalidCredentialForProofRequest)?,
-            hashes_json: hashes_json.to_vec(),
+            binding: binding.clone(),
             session_id_r: session_id_r_seed.unwrap_or(FieldElement::ZERO),
             billing_action,
             billing_oprf_output,
@@ -620,9 +651,11 @@ mod tests {
         release_manifest::{Input, ManifestPayload, ResponseSlots},
     };
     use world_id_primitives::{
-        OprfKeyId, RequestItem, RequestVersion, authenticator_assertion::AatRequirements,
-        oprf::OprfPrefix, rp::RpId,
+        OprfKeyId, POH_ISSUER_SCHEMA_ID, RequestItem, RequestVersion,
+        SELFIE_CHECK_ISSUER_SCHEMA_ID, authenticator_assertion::AatRequirements, oprf::OprfPrefix,
+        rp::RpId,
     };
+    use world_id_proof::embedding_similarity_proof::{FACE_PIPELINE_TYPE, PIPELINE_TYPE};
 
     fn claims() -> FlamingoClaims {
         FlamingoClaims {
@@ -737,6 +770,7 @@ mod tests {
     ) -> Result<(), &'static str> {
         check_token_answers_request(
             claims,
+            PIPELINE_TYPE,
             FieldElement::from(9u64),
             FieldElement::from(5u64),
             FieldElement::from(NONCE_SALT),
@@ -752,6 +786,61 @@ mod tests {
     #[test]
     fn a_token_for_the_request_is_accepted() {
         assert_eq!(check(&claims(), &params(None)), Ok(()));
+    }
+
+    #[test]
+    fn a_token_of_another_credential_s_pipeline_type_is_rejected() {
+        let mut face = claims();
+        face.pipeline_type = world_id_flamingo::pipeline_type_hash(FACE_PIPELINE_TYPE);
+        assert_eq!(check(&face, &params(None)), Err("pipeline_type"));
+    }
+
+    /// [`pipeline`] as a Selfie Check pipeline, whose credential input has its own role.
+    fn face_pipeline(pipeline_id: u16) -> Pipeline {
+        let mut pipeline = front_frame(pipeline_id);
+        pipeline.type_string = FACE_PIPELINE_TYPE.into();
+        pipeline.inputs[0] = input(ROLE_CREDENTIAL_IMAGE, "face_image");
+        pipeline
+    }
+
+    fn selfie_request() -> ProofRequest {
+        let mut request = proof_request();
+        request.requests[0].issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+        request
+    }
+
+    #[test]
+    fn flamingo_pipelines_lists_only_the_credential_s_pipelines() {
+        let release = release(vec![front_frame(1), face_pipeline(2)]);
+        let ids = |issuer_schema_id| -> Vec<u16> {
+            flamingo_pipelines(&release, issuer_schema_id, 2)
+                .map(|pipeline| pipeline.pipeline_id)
+                .collect()
+        };
+        assert_eq!(ids(POH_ISSUER_SCHEMA_ID), vec![1]);
+        assert_eq!(ids(SELFIE_CHECK_ISSUER_SCHEMA_ID), vec![2]);
+        assert_eq!(ids(2), Vec::<u16>::new());
+    }
+
+    #[test]
+    fn a_selfie_check_request_fills_the_face_image() {
+        let release = release(vec![front_frame(1), face_pipeline(2)]);
+        let request = build_with(&selfie_request(), &release, 2, 2, images()).unwrap();
+        assert_eq!(
+            request.payload().unwrap().entries[0],
+            Some(b"credential image".to_vec())
+        );
+    }
+
+    #[test]
+    fn a_request_rejects_a_pipeline_of_another_credential() {
+        let release = release(vec![front_frame(1), face_pipeline(2)]);
+        for (request, pipeline_id) in [(proof_request(), 2), (selfie_request(), 1)] {
+            assert!(matches!(
+                build_with(&request, &release, pipeline_id, 2, images()),
+                Err(AuthenticatorError::InvalidFlamingoPipeline { .. })
+            ));
+        }
     }
 
     #[test]
@@ -1007,7 +1096,7 @@ mod tests {
         ]);
 
         let ids = |strictness| -> Vec<u16> {
-            flamingo_pipelines(&release, strictness)
+            flamingo_pipelines(&release, POH_ISSUER_SCHEMA_ID, strictness)
                 .map(|pipeline| pipeline.pipeline_id)
                 .collect()
         };
@@ -1125,7 +1214,7 @@ mod tests {
         for (pipeline_id, expected_reason) in [
             (99, "not found in release"),
             (1, "exceeds maximum response slots"),
-            (2, "not a WIP-202 pipeline"),
+            (2, "not a WIP-202 pipeline for the request's Credential"),
         ] {
             assert!(matches!(
                 build(&release, pipeline_id, 1),
