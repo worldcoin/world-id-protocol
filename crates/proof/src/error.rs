@@ -85,6 +85,25 @@ pub enum ProofInputError {
     /// The Credential claim does not commit to the provided `hashes.json`.
     #[error("The credential claim does not match the provided hashes.json.")]
     InvalidHashesJsonClaim,
+    /// The Credential binding is not the one of the request's `issuer_schema_id`: `hashes.json`
+    /// for the PoH Credential, the face associated data for the Selfie Check Credential.
+    #[error("The credential binding does not match issuer_schema_id {issuer_schema_id}.")]
+    CredentialBindingMismatch {
+        /// The request's `issuer_schema_id`.
+        issuer_schema_id: u64,
+    },
+    /// A value of the Selfie Check Credential's face associated data cannot be hashed.
+    #[error("The face associated data's {field} {reason}.")]
+    InvalidFaceAssociatedData {
+        /// The value.
+        field: &'static str,
+        /// What is wrong with it.
+        reason: &'static str,
+    },
+    /// The Selfie Check Credential's `associated_data_hash` does not commit to the provided face
+    /// associated data.
+    #[error("The credential associated_data_hash does not match the provided face data.")]
+    InvalidFaceAssociatedDataHash,
     /// The AAT's `user_presence` (bits 0-2 of `authenticator_meta`) is one of the values 5 to 7
     /// WIP-106 reserves.
     #[error("The AAT's user_presence {user_presence} is reserved.")]
