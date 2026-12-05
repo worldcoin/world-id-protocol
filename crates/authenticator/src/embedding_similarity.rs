@@ -148,6 +148,8 @@ pub fn flamingo_pipelines(
 ///
 /// # Arguments
 /// - `proof_request`: the RP's [`ProofType::EmbeddingSimilarity`] request.
+/// - `credential` and `binding`: the requested Credential and what it commits to, checked before
+///   the request is built (WIP-202 §4.5 step 3).
 /// - `release`: the release manifest the Verifier's attestation binds (WIP-201 §4.7). Per WIP-201
 ///   §4.4.3 item 4, Authenticators do not need to verify the manifest signature to send a request
 ///   (the Verifier PCRs isolate the Engine), unless forwarding a `debug_report` (§4.4.6 item 4).
@@ -160,6 +162,8 @@ pub fn flamingo_pipelines(
 ///   the Verifier's does not get the request rejected.
 ///
 /// # Errors
+/// - [`AuthenticatorError::UnfullfilableRequest`] if `credential` is not of the requested schema.
+/// - [`AuthenticatorError::ProofError`] if `credential` does not commit to `binding`.
 /// - [`AuthenticatorError::PrimitiveError`] if the request is not a valid Proof of Embedding
 ///   Similarity request, the challenge does not match its `challenge_hash`, or `images.live_capture`
 ///   / `images.evidence` do not match the chosen pipeline's inputs.
@@ -170,14 +174,25 @@ pub fn flamingo_pipelines(
 ///   request's `strictness`.
 /// - [`AuthenticatorError::FlamingoRequest`] if the request has expired at `now`, or an entry is
 ///   out of bounds.
+#[expect(clippy::too_many_arguments)]
 pub fn flamingo_request(
     proof_request: &ProofRequest,
+    credential: &Credential,
+    binding: &CredentialBinding,
     release: &ReleaseManifest,
     pipeline_id: u16,
     images: EmbeddingSimilarityImages,
     billing_nullifier: FieldElement,
     now: u64,
 ) -> Result<FlamingoAttempt, AuthenticatorError> {
+    embedding_similarity_params(proof_request)?;
+    // `embedding_similarity_params` guarantees exactly one request item.
+    if credential.issuer_schema_id != proof_request.requests[0].issuer_schema_id {
+        return Err(AuthenticatorError::UnfullfilableRequest);
+    }
+    binding
+        .check_credential(credential)
+        .map_err(ProofError::from)?;
     let nonce_salt = FieldElement::random(&mut OsRng);
     let request = flamingo_request_with_salt(
         proof_request,
@@ -656,7 +671,10 @@ mod tests {
         SELFIE_CHECK_ISSUER_SCHEMA_ID, authenticator_assertion::AatRequirements, oprf::OprfPrefix,
         rp::RpId,
     };
-    use world_id_proof::embedding_similarity_proof::{FACE_PIPELINE_TYPE, PIPELINE_TYPE};
+    use world_id_proof::{
+        ProofInputError,
+        embedding_similarity_proof::{FACE_PIPELINE_TYPE, PIPELINE_TYPE},
+    };
 
     fn claims() -> FlamingoClaims {
         FlamingoClaims {
@@ -1160,6 +1178,8 @@ mod tests {
         let attempt = || {
             flamingo_request(
                 &at_strictness(proof_request(), 1),
+                &orb_credential(),
+                &orb_binding(),
                 &release,
                 1,
                 images(),
@@ -1181,6 +1201,122 @@ mod tests {
             );
             assert_eq!(attempt.commitments.strictness, 1);
         }
+    }
+
+    fn orb_binding() -> CredentialBinding {
+        CredentialBinding::Orb {
+            hashes_json: br#"{"thumbnail.png":"00"}"#.to_vec(),
+        }
+    }
+
+    fn orb_credential() -> Credential {
+        let CredentialBinding::Orb { hashes_json } = orb_binding() else {
+            unreachable!("an Orb binding")
+        };
+        Credential::new()
+            .issuer_schema_id(POH_ISSUER_SCHEMA_ID)
+            .claim(0, &hashes_json)
+            .unwrap()
+    }
+
+    fn selfie_binding() -> CredentialBinding {
+        let share = |data: &str| world_id_proof::face_binding::FaceAmpcShare {
+            version: "1.0".into(),
+            share_data: data.into(),
+        };
+        CredentialBinding::SelfieCheck(world_id_proof::face_binding::FaceAssociatedData {
+            embeddings: vec![world_id_proof::face_binding::FaceEmbedding {
+                embedding: "AAECAw==".into(),
+                embedding_type: "facenet".into(),
+                embedding_version: "1.0".into(),
+                embedding_inference_backend: "onnx".into(),
+            }],
+            face_image_png: b"face".to_vec(),
+            capture_id: "capture".into(),
+            captured_at: NOW,
+            shares: [share("MA=="), share("MQ=="), share("Mg==")],
+        })
+    }
+
+    fn selfie_credential(associated_data_hash: FieldElement) -> Credential {
+        Credential {
+            associated_data_commitment: associated_data_hash,
+            ..Credential::new().issuer_schema_id(SELFIE_CHECK_ISSUER_SCHEMA_ID)
+        }
+    }
+
+    /// WIP-202 §4.5 step 3: a Credential that does not commit to its binding fails before any
+    /// Flamingo request is built.
+    #[test]
+    fn a_credential_not_committing_to_its_binding_fails_before_the_request() {
+        let release = release(vec![front_frame(1)]);
+        let mut selfie_request = at_strictness(proof_request(), 1);
+        selfie_request.requests[0].issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+        let attempt =
+            |proof_request: &ProofRequest, credential: &Credential, binding: &CredentialBinding| {
+                flamingo_request(
+                    proof_request,
+                    credential,
+                    binding,
+                    &release,
+                    1,
+                    images(),
+                    FieldElement::ZERO,
+                    NOW,
+                )
+            };
+        let CredentialBinding::SelfieCheck(face) = selfie_binding() else {
+            unreachable!("a Selfie Check binding")
+        };
+        let committed = face.associated_data_hash().unwrap();
+
+        // An earlier Credential over other face data.
+        let stale = selfie_credential(FieldElement::from(*committed + *FieldElement::ONE));
+        assert!(matches!(
+            attempt(&selfie_request, &stale, &selfie_binding()),
+            Err(AuthenticatorError::ProofError(ProofError::ProofInputError(
+                ProofInputError::InvalidFaceAssociatedDataHash
+            )))
+        ));
+        // The Orb binding for a Selfie Check Credential.
+        assert!(matches!(
+            attempt(
+                &selfie_request,
+                &selfie_credential(committed),
+                &orb_binding()
+            ),
+            Err(AuthenticatorError::ProofError(ProofError::ProofInputError(
+                ProofInputError::CredentialBindingMismatch { .. }
+            )))
+        ));
+        // A PoH Credential over other `hashes.json`.
+        let other_json = CredentialBinding::Orb {
+            hashes_json: br#"{"thumbnail.png":"01"}"#.to_vec(),
+        };
+        assert!(matches!(
+            attempt(
+                &at_strictness(proof_request(), 1),
+                &orb_credential(),
+                &other_json
+            ),
+            Err(AuthenticatorError::ProofError(ProofError::ProofInputError(
+                ProofInputError::InvalidHashesJsonClaim
+            )))
+        ));
+        // A Credential of another schema than the request's.
+        assert!(matches!(
+            attempt(&selfie_request, &orb_credential(), &orb_binding()),
+            Err(AuthenticatorError::UnfullfilableRequest)
+        ));
+        // A committing Credential passes the check; the selfie pipeline is not in `release`.
+        assert!(matches!(
+            attempt(
+                &selfie_request,
+                &selfie_credential(committed),
+                &selfie_binding()
+            ),
+            Err(AuthenticatorError::InvalidFlamingoPipeline { .. })
+        ));
     }
 
     #[test]

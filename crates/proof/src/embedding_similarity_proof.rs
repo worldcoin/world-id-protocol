@@ -81,6 +81,20 @@ impl CredentialBinding {
         Ok(())
     }
 
+    /// Checks that `credential` is of this binding's kind and commits to it, so an Authenticator
+    /// fails before spending a capture (WIP-202 §4.5 step 3).
+    ///
+    /// # Errors
+    /// - [`ProofInputError::CredentialBindingMismatch`] if `credential` is another Credential.
+    /// - [`ProofInputError::InvalidHashesJsonClaim`] or
+    ///   [`ProofInputError::InvalidFaceAssociatedDataHash`] if it does not commit to the binding.
+    /// - [`ProofInputError::InvalidFaceAssociatedData`] if the face data cannot be hashed.
+    pub fn check_credential(&self, credential: &Credential) -> Result<(), ProofInputError> {
+        self.check_schema(credential.issuer_schema_id)?;
+        self.resolve()?
+            .check_commitment(&credential.claims, credential.associated_data_commitment)
+    }
+
     /// The binding with the Selfie Check fold computed, once per proof.
     fn resolve(&self) -> Result<ResolvedBinding<'_>, ProofInputError> {
         Ok(match self {
@@ -93,6 +107,8 @@ impl CredentialBinding {
 }
 
 /// A [`CredentialBinding`] with the values the proof derives from it.
+// A short-lived local per proof, so its size does not matter.
+#[expect(clippy::large_enum_variant)]
 enum ResolvedBinding<'a> {
     Orb {
         hashes_json: &'a [u8],
@@ -166,7 +182,7 @@ impl ResolvedBinding<'_> {
             Self::Orb { hashes_json } => {
                 let claim = hash_bytes_to_field_element(ds::CLAIMS_HASH_V1, hashes_json)
                     .map_err(|_| ProofInputError::InvalidHashesJsonClaim)?;
-                if claims[CLAIM_INDEX] != claim {
+                if claims.get(CLAIM_INDEX) != Some(&claim) {
                     return Err(ProofInputError::InvalidHashesJsonClaim);
                 }
             }
