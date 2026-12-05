@@ -13,6 +13,9 @@ pub global PIPELINE_TYPE: Field =
 pub global FACE_PIPELINE_TYPE: Field =
     0x187e74625bc2dfb4b0822837594d8659679581d9eac9c4ea11208909f4bf6a66;
 
+/// `issuer_schema_id` of the PoH Credential.
+pub global POH_SCHEMA_ID: Field = 1;
+
 /// `issuer_schema_id` of the Selfie Check Credential, the temporary second Credential WIP-202 proves.
 pub global FACE_SCHEMA_ID: Field = 11;
 
