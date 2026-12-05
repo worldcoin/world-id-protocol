@@ -39,6 +39,17 @@ billing_oprf_output = [
     "0",
     "0",
 ]
+face_values = [
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+    "0",
+]
+credential_image_hash = "0"
 
 [inputs.token]
 live_capture_hash = "475278551611912144328215227010853094629701295619641312227293292531171676283"

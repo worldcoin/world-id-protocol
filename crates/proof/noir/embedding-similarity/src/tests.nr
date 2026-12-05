@@ -1,5 +1,6 @@
 use crate::{
     constants::{CHUNK_BYTES, CHUNK_SLOTS, MAX_HASHES_JSON_BYTES, MIN_HASHES_JSON_BYTES},
+    face_binding::NUM_FACE_VALUES,
     hashes_json::{claims_hash_v1, thumbnail_digest},
     main,
     test_fixtures::{
@@ -7,8 +8,11 @@ use crate::{
         AUTH_SIG_BILLED_OTHER_RP, AUTH_SIG_NO_AAT, AUTH_SIG_NO_CHALLENGE, AUTH_SIG_NO_SIGNAL,
         AUTH_SIG_RP_NONCE, AUTHENTICATOR_META, BILLING_ACTION, BILLING_NULLIFIER,
         BILLING_NULLIFIER_OTHER_LEAF, BILLING_NULLIFIER_OTHER_RP, BILLING_OPRF_OUTPUT,
-        CHALLENGE_HASH, CLAIM_0, CRED_ID, CRED_PK, CRED_SIG, CRED_SIG_VERSION_0, DIGEST_OFFSET,
-        ENGINE_CONFIG_HASH, EXPIRES_AT, EXPIRES_AT_MIN, FLAMINGO_VERIFIER_KEY, GENESIS_ISSUED_AT,
+        CHALLENGE_HASH, CLAIM_0, CRED_ID, CRED_PK, CRED_SIG, CRED_SIG_VERSION_0,
+        CREDENTIAL_IMAGE_HASH, DIGEST_OFFSET, ENGINE_CONFIG_HASH, EXPIRES_AT, EXPIRES_AT_MIN,
+        FACE_ASSOCIATED_DATA_HASH, FACE_AUTH_SIG, FACE_AUTH_SIG_ORB_TYPE, FACE_AUTH_SIG_OTHER_IMAGE,
+        FACE_CRED_SIG, FACE_SCHEMA_ID, FACE_TOKEN_SIG, FACE_TOKEN_SIG_ORB_TYPE,
+        FACE_TOKEN_SIG_OTHER_IMAGE, FACE_VALUES, FLAMINGO_VERIFIER_KEY, GENESIS_ISSUED_AT,
         GENESIS_ISSUED_AT_MIN, HASHES_JSON_CHUNKS, HASHES_JSON_LEN, ISSUER_SCHEMA_ID,
         ISSUER_VERSION, LEAF_INDEX, LIVE_CAPTURE_HASH, MERKLE_ROOT, NONCE, NONCE_SALT, NOW,
         PLATFORM, RP_ID, SEC_LEVEL, SEC_META, SESSION_ID, SESSION_ID_R, SIBLINGS, SIGNAL_HASH,
@@ -41,6 +45,7 @@ struct Public {
     genesis_issued_at_min: Field,
     expires_at_min: Field,
     session_id: Field,
+    issuer_schema_id: Field,
 }
 
 fn public() -> Public {
@@ -62,6 +67,7 @@ fn public() -> Public {
         genesis_issued_at_min: GENESIS_ISSUED_AT_MIN,
         expires_at_min: EXPIRES_AT_MIN,
         session_id: SESSION_ID,
+        issuer_schema_id: ISSUER_SCHEMA_ID,
     }
 }
 
@@ -102,6 +108,8 @@ fn inputs() -> PrivateInputs {
         session_id_r: SESSION_ID_R,
         billing_action: 0,
         billing_oprf_output: [0, 0],
+        face_values: [0; NUM_FACE_VALUES],
+        credential_image_hash: 0,
     }
 }
 
@@ -124,7 +132,7 @@ fn prove(p: Public, inputs: PrivateInputs) {
         p.sec_meta,
         p.authenticator_meta,
         MERKLE_ROOT,
-        ISSUER_SCHEMA_ID,
+        p.issuer_schema_id,
         CRED_PK,
         p.genesis_issued_at_min,
         p.expires_at_min,
@@ -644,4 +652,117 @@ fn test_rejects_the_billing_nullifier_of_another_rp() {
     i.token.sig = TOKEN_SIG_BILLED_OTHER_RP;
     i.account.sig = AUTH_SIG_BILLED_OTHER_RP;
     prove(public(), i);
+}
+
+/// The Selfie Check Credential fixture's public values.
+fn public_selfie() -> Public {
+    let mut p = public();
+    p.issuer_schema_id = FACE_SCHEMA_ID;
+    p
+}
+
+/// The Selfie Check Credential fixture's private values; its `hashes.json` inputs are zero.
+fn inputs_selfie() -> PrivateInputs {
+    let mut i = inputs();
+    i.token.sig = FACE_TOKEN_SIG;
+    i.account.sig = FACE_AUTH_SIG;
+    i.credential.claims = [0; MAX_CLAIMS];
+    i.credential.associated_data_hash = FACE_ASSOCIATED_DATA_HASH;
+    i.credential.sig = FACE_CRED_SIG;
+    i.hashes_json = HashesJsonInputs { chunks: [0; CHUNK_SLOTS], len: 0, digest_offset: 0 };
+    i.face_values = FACE_VALUES;
+    i.credential_image_hash = CREDENTIAL_IMAGE_HASH;
+    i
+}
+
+#[test]
+fn test_accepts_a_selfie_check_credential_without_hashes_json() {
+    prove(public_selfie(), inputs_selfie());
+}
+
+#[test]
+fn test_ignores_hashes_json_for_a_selfie_check_credential() {
+    let mut i = inputs_selfie();
+    i.hashes_json = inputs().hashes_json;
+    prove(public_selfie(), i);
+}
+
+#[test]
+fn test_ignores_the_face_values_for_a_poh_credential() {
+    let mut i = inputs();
+    i.face_values = FACE_VALUES;
+    i.credential_image_hash = CREDENTIAL_IMAGE_HASH;
+    prove(public(), i);
+}
+
+#[test(should_fail_with = "face values do not match the credential associated data")]
+fn test_rejects_another_first_face_value() {
+    let mut i = inputs_selfie();
+    i.face_values[0] += 1;
+    prove(public_selfie(), i);
+}
+
+#[test(should_fail_with = "face values do not match the credential associated data")]
+fn test_rejects_another_last_face_value() {
+    let mut i = inputs_selfie();
+    i.face_values[NUM_FACE_VALUES - 1] += 1;
+    prove(public_selfie(), i);
+}
+
+#[test(should_fail_with = "invalid flamingo token signature")]
+fn test_rejects_another_credential_image_hash() {
+    let mut i = inputs_selfie();
+    i.credential_image_hash += 1;
+    prove(public_selfie(), i);
+}
+
+/// A token the Verifier signed over another image fails the fold, not the token check.
+#[test(should_fail_with = "face values do not match the credential associated data")]
+fn test_rejects_a_token_over_an_image_the_credential_does_not_commit_to() {
+    let mut i = inputs_selfie();
+    i.credential_image_hash = CREDENTIAL_IMAGE_HASH + 1;
+    i.token.sig = FACE_TOKEN_SIG_OTHER_IMAGE;
+    i.account.sig = FACE_AUTH_SIG_OTHER_IMAGE;
+    prove(public_selfie(), i);
+}
+
+#[test(should_fail_with = "invalid flamingo token signature")]
+fn test_rejects_a_selfie_check_token_of_the_poh_pipeline_type() {
+    let mut i = inputs_selfie();
+    i.token.sig = FACE_TOKEN_SIG_ORB_TYPE;
+    i.account.sig = FACE_AUTH_SIG_ORB_TYPE;
+    prove(public_selfie(), i);
+}
+
+/// A PoH Credential cannot take the Selfie Check branch: the Issuer signed its schema.
+#[test(should_fail_with = "invalid credential signature")]
+fn test_rejects_a_poh_credential_as_a_selfie_check_credential() {
+    let mut i = inputs_selfie();
+    i.credential = inputs().credential;
+    prove(public_selfie(), i);
+}
+
+/// A Selfie Check Credential cannot take the PoH branch: the Issuer signed its schema.
+#[test(should_fail_with = "invalid credential signature")]
+fn test_rejects_a_selfie_check_credential_as_a_poh_credential() {
+    let mut i = inputs();
+    i.credential = inputs_selfie().credential;
+    prove(public(), i);
+}
+
+#[test(should_fail_with = "invalid flamingo token signature")]
+fn test_rejects_a_poh_token_for_a_selfie_check_credential() {
+    let mut i = inputs_selfie();
+    i.token.sig = TOKEN_SIG;
+    i.account.sig = AUTH_SIG;
+    i.hashes_json = inputs().hashes_json;
+    prove(public_selfie(), i);
+}
+
+#[test(should_fail_with = "face values do not match the credential associated data")]
+fn test_rejects_a_selfie_check_credential_with_only_hashes_json() {
+    let mut i = inputs_selfie();
+    i.face_values = [0; NUM_FACE_VALUES];
+    i.hashes_json = inputs().hashes_json;
+    prove(public_selfie(), i);
 }

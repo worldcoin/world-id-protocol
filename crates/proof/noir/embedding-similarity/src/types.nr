@@ -1,4 +1,4 @@
-use super::constants::CHUNK_SLOTS;
+use super::{constants::CHUNK_SLOTS, face_binding::NUM_FACE_VALUES};
 use world_id_components::types::{AccountInputs, CredentialInputs, Signature};
 
 /// The WIP-201 Flamingo Token values that stay private.
@@ -28,9 +28,14 @@ pub struct PrivateInputs {
     pub token: FlamingoTokenInputs,
     pub account: AccountInputs,
     pub credential: CredentialInputs,
-    /// The PoH Credential's `issuer_version`.
+    /// The Credential's `issuer_version`.
     pub issuer_version: Field,
+    /// The PoH Credential's `hashes.json`; all zero for a Selfie Check Credential.
     pub hashes_json: HashesJsonInputs,
+    /// The Selfie Check Credential's fold values `v_0, v_1, v_2, v_4, ..., v_8`; zero for PoH.
+    pub face_values: [Field; NUM_FACE_VALUES],
+    /// The Selfie Check Credential's `v_3`, the token's `entry_hash_0`; zero for PoH.
+    pub credential_image_hash: Field,
     /// Blinding factor of the session commitment.
     pub session_id_r: Field,
     /// The WIP-107 `billingAction` the billing nullifier is registered under.
