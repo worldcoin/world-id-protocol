@@ -29,7 +29,7 @@ use crate::{
         CredentialBinding, EmbeddingSimilarityCircuitInput, EmbeddingSimilarityRequestInputs,
     },
     error::ProofInputError,
-    face_binding::{IMAGE_INDEX, NUM_FOLD_VALUES},
+    face_binding::{IMAGE_INDEX, NUM_FOLD_VALUES, associated_data_hash_of},
     noir_components::{
         account_inputs, check_account_input_validity, credential_inputs, public_key, signature,
     },
@@ -81,11 +81,36 @@ impl CredentialBinding {
         Ok(())
     }
 
+    /// The binding with the Selfie Check fold computed, once per proof.
+    fn resolve(&self) -> Result<ResolvedBinding<'_>, ProofInputError> {
+        Ok(match self {
+            Self::Orb { hashes_json } => ResolvedBinding::Orb { hashes_json },
+            Self::SelfieCheck(face) => ResolvedBinding::SelfieCheck {
+                values: face.fold_values()?,
+            },
+        })
+    }
+}
+
+/// A [`CredentialBinding`] with the values the proof derives from it.
+enum ResolvedBinding<'a> {
+    Orb {
+        hashes_json: &'a [u8],
+    },
+    SelfieCheck {
+        values: [FieldElement; NUM_FOLD_VALUES],
+    },
+}
+
+/// The `hashes_json`, `face_values` and `credential_image_hash` circuit inputs.
+type BindingWitness = [(&'static str, InputValue); 3];
+
+impl ResolvedBinding<'_> {
     /// The pipeline type of the Credential.
     const fn pipeline_type(&self) -> &'static str {
         match self {
             Self::Orb { .. } => PIPELINE_TYPE,
-            Self::SelfieCheck(_) => FACE_PIPELINE_TYPE,
+            Self::SelfieCheck { .. } => FACE_PIPELINE_TYPE,
         }
     }
 
@@ -93,13 +118,12 @@ impl CredentialBinding {
     fn credential_image_hash(&self) -> Result<FieldElement, ProofInputError> {
         match self {
             Self::Orb { hashes_json } => Ok(thumbnail_digest(hashes_json)?.1),
-            Self::SelfieCheck(face) => Ok(face.fold_values()?[IMAGE_INDEX]),
+            Self::SelfieCheck { values } => Ok(values[IMAGE_INDEX]),
         }
     }
 
-    /// The `hashes_json`, `face_values` and `credential_image_hash` circuit inputs. The other
-    /// Credential's inputs are zero.
-    fn witness(&self) -> Result<[(&'static str, InputValue); 3], ProofInputError> {
+    /// The binding's circuit inputs. The other Credential's inputs are zero.
+    fn witness(&self) -> Result<BindingWitness, ProofInputError> {
         let zero = || FieldElement::ZERO.into_noir_value();
         let zeros = |n: usize| InputValue::Vec((0..n).map(|_| zero()).collect());
         Ok(match self {
@@ -108,9 +132,13 @@ impl CredentialBinding {
                 ("face_values", zeros(NUM_FOLD_VALUES - 1)),
                 ("credential_image_hash", zero()),
             ],
-            Self::SelfieCheck(face) => {
-                let mut values = face.fold_values()?.to_vec();
-                let image = values.remove(IMAGE_INDEX);
+            Self::SelfieCheck { values } => {
+                let face_values = values
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != IMAGE_INDEX)
+                    .map(|(_, v)| v.into_noir_value())
+                    .collect();
                 let hashes_json = BTreeMap::from([
                     ("chunks".to_owned(), zeros(CHUNK_SLOTS)),
                     ("len".to_owned(), zero()),
@@ -118,11 +146,11 @@ impl CredentialBinding {
                 ]);
                 [
                     ("hashes_json", InputValue::Struct(hashes_json)),
+                    ("face_values", InputValue::Vec(face_values)),
                     (
-                        "face_values",
-                        InputValue::Vec(values.iter().map(|v| v.into_noir_value()).collect()),
+                        "credential_image_hash",
+                        values[IMAGE_INDEX].into_noir_value(),
                     ),
-                    ("credential_image_hash", image.into_noir_value()),
                 ]
             }
         })
@@ -142,8 +170,8 @@ impl CredentialBinding {
                     return Err(ProofInputError::InvalidHashesJsonClaim);
                 }
             }
-            Self::SelfieCheck(face) => {
-                if face.associated_data_hash()? != associated_data_hash {
+            Self::SelfieCheck { values } => {
+                if associated_data_hash_of(values) != associated_data_hash {
                     return Err(ProofInputError::InvalidFaceAssociatedDataHash);
                 }
             }
@@ -295,9 +323,10 @@ impl EmbeddingSimilarityRequestInputs {
 /// The WIP-201 digest of the Flamingo Token the circuit verifies.
 fn token_digest<const MAX_DEPTH: usize>(
     inputs: &EmbeddingSimilarityCircuitInput<MAX_DEPTH>,
+    binding: &ResolvedBinding<'_>,
 ) -> Result<FieldElement, ProofInputError> {
     let request = &inputs.request;
-    let credential_digest = inputs.binding.credential_image_hash()?;
+    let credential_digest = binding.credential_image_hash()?;
     Ok(FlamingoClaims {
         now: inputs.now,
         entry_hashes: [
@@ -317,7 +346,7 @@ fn token_digest<const MAX_DEPTH: usize>(
                 | (u64::from(aat.authenticator_meta) << 52),
         }),
         engine_config_hash: inputs.engine_config_hash,
-        pipeline_type: pipeline_type_hash(inputs.binding.pipeline_type()),
+        pipeline_type: pipeline_type_hash(binding.pipeline_type()),
         strictness: inputs.strictness,
         billing_nullifier: inputs.billing_nullifier,
     }
@@ -359,13 +388,22 @@ pub fn flamingo_nonce(rp_nonce: FieldElement, nonce_salt: FieldElement) -> Field
 pub fn check_embedding_similarity_input_validity<const MAX_DEPTH: usize>(
     inputs: &EmbeddingSimilarityCircuitInput<MAX_DEPTH>,
 ) -> Result<(), ProofInputError> {
+    checked_binding_witness(inputs).map(|_| ())
+}
+
+/// [`check_embedding_similarity_input_validity`], returning the binding's circuit inputs it
+/// derived on the way.
+fn checked_binding_witness<const MAX_DEPTH: usize>(
+    inputs: &EmbeddingSimilarityCircuitInput<MAX_DEPTH>,
+) -> Result<BindingWitness, ProofInputError> {
     let request = &inputs.request;
     let leaf_index = inputs.inclusion_proof.leaf_index;
 
     // 1. The binding must be the Credential's kind and fit the circuit, before the token's
     // `entry_hash_0` is read from it below.
     inputs.binding.check_schema(request.issuer_schema_id)?;
-    inputs.binding.witness()?;
+    let binding = inputs.binding.resolve()?;
+    let witness = binding.witness()?;
 
     // 2. The AAT values must fit their claim widths, as the token library range-checks them.
     if let Some(aat) = &inputs.aat {
@@ -394,7 +432,7 @@ pub fn check_embedding_similarity_input_validity<const MAX_DEPTH: usize>(
     }
 
     // 3. The Flamingo Verifier must have signed the token.
-    let flamingo_token_digest = token_digest(inputs)?;
+    let flamingo_token_digest = token_digest(inputs, &binding)?;
     if !inputs
         .flamingo_verifier_key
         .verify(*flamingo_token_digest, &inputs.token_signature)
@@ -480,11 +518,9 @@ pub fn check_embedding_similarity_input_validity<const MAX_DEPTH: usize>(
     }
 
     // 8. The Credential must commit to the binding.
-    inputs
-        .binding
-        .check_commitment(&inputs.claims, inputs.associated_data_hash)?;
+    binding.check_commitment(&inputs.claims, inputs.associated_data_hash)?;
 
-    Ok(())
+    Ok(witness)
 }
 
 /// The live capture's hash if the proof discloses it, or `0` (WIP-202 §4.7 constraint 2).
@@ -601,6 +637,14 @@ fn public_witness(
 
 impl NoirCircuitInput for EmbeddingSimilarityCircuitInput<TREE_DEPTH> {
     fn into_witness(self) -> Result<InputMap, ProofError> {
+        let binding = self.binding.resolve()?.witness()?;
+        Ok(self.into_witness_with(binding))
+    }
+}
+
+impl EmbeddingSimilarityCircuitInput<TREE_DEPTH> {
+    /// The circuit witness, with the binding's inputs already derived.
+    fn into_witness_with(self, binding: BindingWitness) -> InputMap {
         let mut map: InputMap = public_witness(&self.request, &ProverChosen::of_input(&self))
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value))
@@ -645,7 +689,7 @@ impl NoirCircuitInput for EmbeddingSimilarityCircuitInput<TREE_DEPTH> {
             "issuer_version".into(),
             InputValue::Field(NoirElement::from(u64::from(self.issuer_version))),
         );
-        for (name, value) in self.binding.witness()? {
+        for (name, value) in binding {
             inputs.insert(name.into(), value);
         }
         inputs.insert("session_id_r".into(), self.session_id_r.into_noir_value());
@@ -663,7 +707,7 @@ impl NoirCircuitInput for EmbeddingSimilarityCircuitInput<TREE_DEPTH> {
         );
 
         map.insert("inputs".into(), InputValue::Struct(inputs));
-        Ok(map)
+        map
     }
 }
 
@@ -687,7 +731,7 @@ pub fn generate_embedding_similarity_proof_with_prover(
     input: EmbeddingSimilarityCircuitInput<TREE_DEPTH>,
     prover: provekit_common::Prover,
 ) -> Result<EmbeddingSimilarityProof, ProofError> {
-    check_embedding_similarity_input_validity(&input)?;
+    let binding = checked_binding_witness(&input)?;
 
     let merkle_root = input.inclusion_proof.root;
     let (
@@ -707,7 +751,7 @@ pub fn generate_embedding_similarity_proof_with_prover(
         input.aat.clone(),
         input.cred_pk.clone(),
     );
-    let proof = provekit::prove(prover, input.into_witness()?)?;
+    let proof = provekit::prove(prover, input.into_witness_with(binding))?;
 
     Ok(EmbeddingSimilarityProof {
         proof,

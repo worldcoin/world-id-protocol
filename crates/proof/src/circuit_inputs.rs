@@ -279,7 +279,7 @@ pub struct EmbeddingSimilarityRequestInputs {
 }
 
 /// How a Credential commits to the image the Flamingo Token compared (WIP-202 constraint 3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum CredentialBinding {
     /// The PoH Credential: its claim 0 commits to the PCP `hashes.json`, which lists the thumbnail.
     Orb {
@@ -289,6 +289,19 @@ pub enum CredentialBinding {
     /// The Selfie Check Credential: its `associated_data_hash` commits to the face PCP, which
     /// holds the face image.
     SelfieCheck(FaceAssociatedData),
+}
+
+/// Manual so `Debug` output does not carry the PCP's `hashes.json`.
+impl std::fmt::Debug for CredentialBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Orb { hashes_json } => f
+                .debug_struct("Orb")
+                .field("hashes_json_len", &hashes_json.len())
+                .finish(),
+            Self::SelfieCheck(face) => f.debug_tuple("SelfieCheck").field(face).finish(),
+        }
+    }
 }
 
 /// Inputs for the "Proof of Embedding Similarity" (WIP-202) circuit.

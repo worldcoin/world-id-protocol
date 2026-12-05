@@ -124,8 +124,13 @@ impl FaceAssociatedData {
     /// # Errors
     /// As for [`Self::fold_values`].
     pub fn associated_data_hash(&self) -> Result<FieldElement, ProofInputError> {
-        Ok(fold(FACE_SHARE, &self.fold_values()?))
+        Ok(associated_data_hash_of(&self.fold_values()?))
     }
+}
+
+/// The `associated_data_hash` of already computed [`FaceAssociatedData::fold_values`].
+pub(crate) fn associated_data_hash_of(values: &[FieldElement; NUM_FOLD_VALUES]) -> FieldElement {
+    fold(FACE_SHARE, values)
 }
 
 impl FaceEmbedding {
@@ -280,6 +285,46 @@ pub(crate) mod tests {
         assert_eq!(
             hex(face.associated_data_hash().unwrap()),
             "0x07e1889618f336ad8c19052a697fb8f94e6c0135bbc19789531be102a0fe43b8"
+        );
+    }
+
+    /// The Issuer hashes any number of embeddings, zero included, as `fold("", [n, e_1, ..., e_n])`.
+    #[test]
+    fn test_folds_zero_or_two_embeddings() {
+        let one = test_face();
+        let mut second = one.embeddings[0].clone();
+        second.embedding = "BAUGBw==".into();
+        for embeddings in [vec![], vec![one.embeddings[0].clone(), second]] {
+            let n = embeddings.len();
+            let mut face = test_face();
+            face.embeddings = embeddings;
+            let values = face.fold_values().unwrap();
+            let mut slice = vec![FieldElement::from(n as u64)];
+            slice.extend(face.embeddings.iter().map(|e| e.hash().unwrap()));
+            assert_eq!(values[0], FieldElement::from(n as u64), "{n}");
+            assert_eq!(values[1], fold(UNLABELED, &slice), "{n}");
+            // Every other value is the one-embedding face's.
+            let reference = one.fold_values().unwrap();
+            assert_eq!(values[2..], reference[2..], "{n}");
+            assert_ne!(
+                face.associated_data_hash().unwrap(),
+                one.associated_data_hash().unwrap(),
+                "{n}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_debug_omits_the_binding_data() {
+        let orb = crate::circuit_inputs::CredentialBinding::Orb {
+            hashes_json: b"{\"thumbnail\":\"ab\"}".to_vec(),
+        };
+        assert_eq!(format!("{orb:?}"), "Orb { hashes_json_len: 18 }");
+        let face = crate::circuit_inputs::CredentialBinding::SelfieCheck(test_face());
+        let printed = format!("{face:?}");
+        assert!(
+            !printed.contains("capture-0001") && !printed.contains("AAECAw"),
+            "{printed}"
         );
     }
 
