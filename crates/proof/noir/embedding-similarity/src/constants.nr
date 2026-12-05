@@ -8,6 +8,14 @@
 pub global PIPELINE_TYPE: Field =
     0x0004b6a9270b5e3d99d8d138d65b2e67058bf65660fe62c42d2dde77a775f2c5;
 
+/// The WIP-201 `pipeline_type` of a Selfie Check Credential proof: the hash of
+/// `WORLD-ID/WIP-202/FLAMINGO-FACE-TYPE/V1<3>(credential_image#hvar,live_capture#sha256,challenge#sha256?,live_capture_evidence*)`.
+pub global FACE_PIPELINE_TYPE: Field =
+    0x187e74625bc2dfb4b0822837594d8659679581d9eac9c4ea11208909f4bf6a66;
+
+/// `issuer_schema_id` of the Selfie Check Credential, the temporary second Credential WIP-202 proves.
+pub global FACE_SCHEMA_ID: Field = 11;
+
 /// Credential claim holding the PCP `hashes.json` commitment.
 pub global CLAIM_INDEX: u32 = 0;
 
