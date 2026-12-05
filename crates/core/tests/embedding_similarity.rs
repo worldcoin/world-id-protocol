@@ -2,7 +2,8 @@
 #![recursion_limit = "256"]
 
 //! WIP-202 end to end: generate a Proof of Embedding Similarity from a Flamingo Verifier result,
-//! unbilled and after a WIP-107 registration for a billed RP, and verify it as an RP (§4.9).
+//! unbilled and after a WIP-107 registration for a billed RP, and for a Selfie Check Credential,
+//! and verify it as an RP (§4.9).
 
 use std::{
     sync::Arc,
@@ -25,8 +26,12 @@ use world_id_core::{
 use world_id_flamingo::{
     FlamingoClaims, FlamingoToken, PayloadCommitments, engine_config_hash, pipeline_type_hash,
 };
-use world_id_primitives::{EmbeddingSimilarityParams, FieldElement};
-use world_id_proof::embedding_similarity_proof::{PIPELINE_TYPE, flamingo_nonce};
+use world_id_primitives::{
+    EmbeddingSimilarityParams, FieldElement, POH_ISSUER_SCHEMA_ID, sponge::hash_bytes_unlabeled,
+};
+use world_id_proof::embedding_similarity_proof::{
+    FACE_PIPELINE_TYPE, PIPELINE_TYPE, flamingo_nonce,
+};
 use world_id_test_utils::embedding_similarity::{EmbeddingSimilarityFixture, image_hash};
 
 fn zk_artifact_source() -> Arc<dyn ZkArtifactSource> {
@@ -47,11 +52,13 @@ fn now_secs() -> u64 {
         .as_secs()
 }
 
-/// The Flamingo Verifier's result for one attempt at `proof_request`, comparing the thumbnail, a
-/// live capture and the challenge under the WIP-202 entry layout (§4.5.1).
+/// The Flamingo Verifier's result for one attempt at `proof_request`, comparing the Credential
+/// image of `credential_image_hash`, a live capture and the challenge under the WIP-202 entry
+/// layout (§4.5.1), in a pipeline of `pipeline_type`.
 fn flamingo_result(
     proof_request: &ProofRequest,
-    thumbnail: &[u8],
+    credential_image_hash: FieldElement,
+    pipeline_type: &str,
     challenge_hash: FieldElement,
     billing_nullifier: FieldElement,
 ) -> Result<FlamingoResult> {
@@ -60,7 +67,7 @@ fn flamingo_result(
     let claims = FlamingoClaims {
         now: u32::try_from(now_secs())?,
         entry_hashes: [
-            image_hash(thumbnail),
+            credential_image_hash,
             image_hash(b"live capture"),
             challenge_hash,
             FieldElement::ZERO,
@@ -69,7 +76,7 @@ fn flamingo_result(
         nonce: flamingo_nonce(proof_request.nonce, nonce_salt),
         aat: None,
         engine_config_hash: engine_config_hash(&[0xE7; 32], 1),
-        pipeline_type: pipeline_type_hash(PIPELINE_TYPE),
+        pipeline_type: pipeline_type_hash(pipeline_type),
         strictness: 2,
         billing_nullifier,
     };
@@ -120,7 +127,8 @@ async fn e2e_embedding_similarity_proof() -> Result<()> {
     // Unbilled Flamingo result: prove.
     let unbilled = flamingo_result(
         proof_request,
-        credential_image,
+        image_hash(credential_image),
+        PIPELINE_TYPE,
         challenge_hash,
         FieldElement::ZERO,
     )?;
@@ -167,8 +175,9 @@ async fn e2e_embedding_similarity_proof() -> Result<()> {
     let merkle_root = fixture.merkle_root;
     let valid_root = move |root| async move { Ok::<_, std::io::Error>(root == merkle_root) };
     let issuer_pk = fixture.issuer_key.pk;
-    let trusted_issuer = move |key: world_id_core::EdDSAPublicKey| async move {
-        Ok::<_, std::io::Error>(key.pk == issuer_pk)
+    let issuer_schema_id = proof_request.requests[0].issuer_schema_id;
+    let trusted_issuer = move |schema, key: world_id_core::EdDSAPublicKey| async move {
+        Ok::<_, std::io::Error>(schema == issuer_schema_id && key.pk == issuer_pk)
     };
     let unknown_root = |_| async { Ok::<_, std::io::Error>(false) };
     assert!(matches!(
@@ -198,7 +207,7 @@ async fn e2e_embedding_similarity_proof() -> Result<()> {
         .await,
         Err(VerifyError::RootCheck(_))
     ));
-    let untrusted_issuer = |_| async { Ok::<_, std::io::Error>(false) };
+    let untrusted_issuer = |_, _| async { Ok::<_, std::io::Error>(false) };
     assert!(matches!(
         verify_embedding_similarity(
             proof_request,
@@ -213,7 +222,7 @@ async fn e2e_embedding_similarity_proof() -> Result<()> {
         Err(VerifyError::UntrustedIssuerKey)
     ));
     let unreachable_issuer_registry =
-        |_| async { Err::<bool, _>(std::io::Error::other("registry down")) };
+        |_, _| async { Err::<bool, _>(std::io::Error::other("registry down")) };
     assert!(matches!(
         verify_embedding_similarity(
             proof_request,
@@ -263,7 +272,8 @@ async fn e2e_embedding_similarity_proof() -> Result<()> {
     let witness = fixture.register_billing().await?;
     let billed = flamingo_result(
         proof_request,
-        credential_image,
+        image_hash(credential_image),
+        PIPELINE_TYPE,
         challenge_hash,
         witness.billing_nullifier,
     )?;
@@ -298,7 +308,8 @@ async fn e2e_embedding_similarity_proof_returns_the_live_capture() -> Result<()>
     // Without a challenge, the token compares only the thumbnail and the live capture.
     let flamingo = flamingo_result(
         &proof_request,
-        &fixture.credential_image,
+        image_hash(&fixture.credential_image),
+        PIPELINE_TYPE,
         FieldElement::ZERO,
         FieldElement::ZERO,
     )?;
@@ -345,6 +356,52 @@ async fn e2e_embedding_similarity_proof_returns_the_live_capture() -> Result<()>
                 &policy
             )
             .await,
+        Err(VerifyError::Proof(_))
+    ));
+    Ok(())
+}
+
+/// A Selfie Check Credential proves against a token of its own pipeline type over the `#hvar` of
+/// its face image, and verifies only for a request that names it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn e2e_selfie_check_embedding_similarity_proof() -> Result<()> {
+    init_test_tracing();
+    let fixture = EmbeddingSimilarityFixture::spawn_selfie_check(zk_artifact_source()).await?;
+    let proof_request = &fixture.proof_request;
+    let challenge_hash = image_hash(&fixture.challenge);
+    let face_image_hash = hash_bytes_unlabeled(&fixture.credential_image)?;
+    let policy = fixture.policy(StubAttestation, [engine_config_hash(&[0xE7; 32], 1)].into());
+
+    // A token of the PoH pipeline type does not answer a Selfie Check request.
+    let poh_type = flamingo_result(
+        proof_request,
+        face_image_hash,
+        PIPELINE_TYPE,
+        challenge_hash,
+        FieldElement::ZERO,
+    )?;
+    assert!(matches!(
+        fixture.prove(&poh_type, None).await,
+        Err(AuthenticatorError::FlamingoTokenMismatch("pipeline_type"))
+    ));
+
+    let flamingo = flamingo_result(
+        proof_request,
+        face_image_hash,
+        FACE_PIPELINE_TYPE,
+        challenge_hash,
+        FieldElement::ZERO,
+    )?;
+    let response = fixture.prove(&flamingo, None).await?;
+    fixture
+        .verify(proof_request, &response, None, &policy)
+        .await?;
+
+    // The same proof does not verify for a request that names the PoH Credential.
+    let mut poh_request = proof_request.clone();
+    poh_request.requests[0].issuer_schema_id = POH_ISSUER_SCHEMA_ID;
+    assert!(matches!(
+        fixture.verify(&poh_request, &response, None, &policy).await,
         Err(VerifyError::Proof(_))
     ));
     Ok(())

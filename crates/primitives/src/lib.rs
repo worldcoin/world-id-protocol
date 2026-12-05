@@ -48,7 +48,9 @@ pub mod sponge;
 
 /// Base definition of a "Credential" in the World ID Protocol.
 pub mod credential;
-pub use credential::{Credential, CredentialVersion, POH_ISSUER_SCHEMA_ID};
+pub use credential::{
+    Credential, CredentialVersion, POH_ISSUER_SCHEMA_ID, SELFIE_CHECK_ISSUER_SCHEMA_ID,
+};
 
 /// Contains base types for operations with Merkle trees.
 pub mod merkle;

@@ -11,8 +11,8 @@ pub use embedding_similarity::{
 
 use crate::{
     FieldElement, Nullifier, OprfPrefix, OprfPrefixedFieldElement as _, POH_ISSUER_SCHEMA_ID,
-    PrimitiveError, SessionId, SessionNullifier, SessionRef, ZeroKnowledgeProof,
-    authenticator_assertion::AatRequirements, rp::RpId,
+    PrimitiveError, SELFIE_CHECK_ISSUER_SCHEMA_ID, SessionId, SessionNullifier, SessionRef,
+    ZeroKnowledgeProof, authenticator_assertion::AatRequirements, rp::RpId,
 };
 use serde::{Deserialize, Serialize, de::Error as _};
 use std::collections::HashSet;
@@ -704,11 +704,14 @@ impl ProofRequest {
                         reason: "must be omitted for embedding similarity proofs".to_string(),
                     });
                 }
-                if self.requests[0].issuer_schema_id != POH_ISSUER_SCHEMA_ID {
+                if ![POH_ISSUER_SCHEMA_ID, SELFIE_CHECK_ISSUER_SCHEMA_ID]
+                    .contains(&self.requests[0].issuer_schema_id)
+                {
                     return Err(PrimitiveError::InvalidInput {
                         attribute: "issuer_schema_id".to_string(),
                         reason: format!(
-                            "must be the PoH Credential's {POH_ISSUER_SCHEMA_ID} for embedding \
+                            "must be the PoH Credential's {POH_ISSUER_SCHEMA_ID} or the Selfie \
+                             Check Credential's {SELFIE_CHECK_ISSUER_SCHEMA_ID} for embedding \
                              similarity proofs"
                         ),
                     });
@@ -928,6 +931,13 @@ impl ProofRequest {
                 item.identifier.clone(),
             ));
         }
+        let expected = self.requests[0].issuer_schema_id;
+        if item.issuer_schema_id != expected {
+            return Err(ValidationError::IssuerSchemaIdMismatch {
+                expected,
+                got: item.issuer_schema_id,
+            });
+        }
         Ok(())
     }
 
@@ -995,11 +1005,10 @@ impl ProofResponse {
         self.responses
             .iter()
             .map(|item| item.issuer_schema_id)
-            // A Proof of Embedding Similarity always proves the PoH Credential.
             .chain(
                 self.embedding_similarity
                     .iter()
-                    .map(|_| POH_ISSUER_SCHEMA_ID),
+                    .map(|item| item.issuer_schema_id),
             )
             .collect()
     }
@@ -1068,6 +1077,14 @@ pub enum ValidationError {
     /// Nullifier missing for credential in uniqueness proof
     #[error("Nullifier missing for credential: {0}")]
     MissingNullifier(String),
+    /// An embedding similarity result names another Credential than the request
+    #[error("Embedding similarity result for issuer_schema_id {got}, expected {expected}")]
+    IssuerSchemaIdMismatch {
+        /// The request item's `issuer_schema_id`.
+        expected: u64,
+        /// The response item's `issuer_schema_id`.
+        got: u64,
+    },
     /// An embedding similarity result answers a request of another proof type
     #[error("Embedding similarity result in a response to another proof type")]
     UnexpectedEmbeddingSimilarity,

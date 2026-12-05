@@ -1,5 +1,5 @@
-//! The WIP-202 end-to-end setup: an account with a Proof of Human Credential and an RP's Proof of
-//! Embedding Similarity request, on local registries, gateway, indexer stub and OPRF nodes, and
+//! The WIP-202 end-to-end setup: an account with a Proof of Human or Selfie Check Credential and an
+//! RP's Proof of Embedding Similarity request, on local registries, gateway, indexer stub and OPRF nodes, and
 //! optionally a WIP-107 Billing Contract that bills the RP.
 
 use std::{
@@ -22,13 +22,14 @@ use taceo_oprf::{
 };
 use testcontainers_modules::{redis::Redis, testcontainers::ContainerAsync};
 use world_id_core::{
-    Authenticator, AuthenticatorError, CredentialInput, EdDSAPrivateKey, EdDSAPublicKey,
-    FlamingoResult,
+    Authenticator, AuthenticatorError, CredentialBinding, CredentialInput, EdDSAPrivateKey,
+    EdDSAPublicKey, FlamingoResult,
     artifacts::ZkArtifactSource,
     embedding_similarity::{
         AatPolicy, EmbeddingSimilarityPolicy, EmbeddingSimilarityVerificationError,
         FlamingoAttestationVerifier, verify_embedding_similarity,
     },
+    face_binding::{FaceAmpcShare, FaceAssociatedData, FaceEmbedding},
     requests::{ProofRequest, ProofType, RequestItem, RequestVersion},
 };
 use world_id_gateway::{
@@ -38,7 +39,8 @@ use world_id_gateway::{
 use world_id_oprf_node::config::BillingContractConfig;
 use world_id_primitives::{
     Config, EmbeddingSimilarityParams, FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
-    ProofResponse, ServiceEndpoint, SessionRef, TREE_DEPTH,
+    POH_ISSUER_SCHEMA_ID, ProofResponse, SELFIE_CHECK_ISSUER_SCHEMA_ID, ServiceEndpoint,
+    SessionRef, TREE_DEPTH,
     api_types::GatewayRequestState,
     billing::{BillingContext, BillingWitness, active_periods, registration_period_start},
     merkle::AccountInclusionProof,
@@ -54,19 +56,35 @@ use crate::{
     stubs::{SpawnedKeyGens, spawn_indexer_stub, spawn_oprf_nodes_with_billing},
 };
 
-const ISSUER_SCHEMA_ID: u64 = 1;
+/// The Credential the fixture account holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixtureCredential {
+    /// The PoH Credential, whose claim 0 commits to a PCP `hashes.json`.
+    ProofOfHuman,
+    /// The Selfie Check Credential, whose associated data hash commits to a face PCP.
+    SelfieCheck,
+}
 
-/// An Authenticator holding a Credential over a PCP whose thumbnail is `credential_image`, and an
-/// RP-signed request for a Proof of Embedding Similarity against `challenge`.
+impl FixtureCredential {
+    const fn issuer_schema_id(self) -> u64 {
+        match self {
+            Self::ProofOfHuman => POH_ISSUER_SCHEMA_ID,
+            Self::SelfieCheck => SELFIE_CHECK_ISSUER_SCHEMA_ID,
+        }
+    }
+}
+
+/// An Authenticator holding a Credential over an image `credential_image`, and an RP-signed
+/// request for a Proof of Embedding Similarity against `challenge`.
 ///
 /// Keeps anvil, the containers and the spawned services alive until dropped.
 pub struct EmbeddingSimilarityFixture {
     pub authenticator: Authenticator,
     pub proof_request: ProofRequest,
     pub credential: CredentialInput,
-    /// The PCP's `hashes.json` that the Credential's claim 0 commits to.
-    pub hashes_json: Vec<u8>,
-    /// The PCP thumbnail that `hashes_json` lists.
+    /// What the Credential commits to: the PCP's `hashes.json` or the face PCP.
+    pub binding: CredentialBinding,
+    /// The PCP thumbnail that `hashes.json` lists, or the face image of the face PCP.
     pub credential_image: Vec<u8>,
     /// The challenge image whose [`image_hash`] the request carries.
     pub challenge: Vec<u8>,
@@ -108,16 +126,26 @@ impl EmbeddingSimilarityFixture {
     /// Needs Docker, and anvil and forge on `PATH`. `artifacts` must serve the embedding
     /// similarity prover, and its verifier for [`Self::verify`].
     pub async fn spawn(artifacts: Arc<dyn ZkArtifactSource>) -> Result<Self> {
-        Self::spawn_with(artifacts, false).await
+        Self::spawn_with(artifacts, FixtureCredential::ProofOfHuman, false).await
+    }
+
+    /// [`Self::spawn`], with a Selfie Check Credential instead of the PoH Credential.
+    pub async fn spawn_selfie_check(artifacts: Arc<dyn ZkArtifactSource>) -> Result<Self> {
+        Self::spawn_with(artifacts, FixtureCredential::SelfieCheck, false).await
     }
 
     /// [`Self::spawn`], with a Billing Contract that bills the RP and has capacity for the
     /// account's registration ([`Self::register_billing`]).
     pub async fn spawn_billed(artifacts: Arc<dyn ZkArtifactSource>) -> Result<Self> {
-        Self::spawn_with(artifacts, true).await
+        Self::spawn_with(artifacts, FixtureCredential::ProofOfHuman, true).await
     }
 
-    async fn spawn_with(artifacts: Arc<dyn ZkArtifactSource>, billed: bool) -> Result<Self> {
+    async fn spawn_with(
+        artifacts: Arc<dyn ZkArtifactSource>,
+        credential_kind: FixtureCredential,
+        billed: bool,
+    ) -> Result<Self> {
+        let issuer_schema_id = credential_kind.issuer_schema_id();
         // Another provider may already be installed, which works as well.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
@@ -228,7 +256,7 @@ impl EmbeddingSimilarityFixture {
             .register_issuer(
                 credential_registry,
                 deployer.clone(),
-                ISSUER_SCHEMA_ID,
+                issuer_schema_id,
                 issuer_sk.public(),
             )
             .await?;
@@ -246,7 +274,7 @@ impl EmbeddingSimilarityFixture {
             .await?;
         for key_id in [
             rp_fixture.oprf_key_id,
-            OprfKeyId::new(U160::from(ISSUER_SCHEMA_ID)),
+            OprfKeyId::new(U160::from(issuer_schema_id)),
         ] {
             health_checks::oprf_public_key_from_services(
                 key_id,
@@ -308,21 +336,39 @@ impl EmbeddingSimilarityFixture {
         )
         .await?;
 
-        // PoH Credential whose claim 0 commits to the PCP's `hashes.json`.
+        // The Credential, committing to the PCP's `hashes.json` or to the face PCP.
         let now = now_secs();
         let blinding_factor = authenticator
-            .generate_credential_blinding_factor(ISSUER_SCHEMA_ID)
+            .generate_credential_blinding_factor(issuer_schema_id)
             .await?;
-        let credential_image = b"orb thumbnail".to_vec();
-        let hashes_json = hashes_json(&credential_image);
-        let mut credential = build_base_credential(
-            ISSUER_SCHEMA_ID,
+        let credential = build_base_credential(
+            issuer_schema_id,
             leaf_index,
             now,
             now + 3_600,
             blinding_factor,
-        )
-        .claim(0, &hashes_json)?;
+        );
+        let (mut credential, binding, credential_image) = match credential_kind {
+            FixtureCredential::ProofOfHuman => {
+                let thumbnail = b"orb thumbnail".to_vec();
+                let hashes_json = hashes_json(&thumbnail);
+                let credential = credential.claim(0, &hashes_json)?;
+                (
+                    credential,
+                    CredentialBinding::Orb { hashes_json },
+                    thumbnail,
+                )
+            }
+            FixtureCredential::SelfieCheck => {
+                let face = face_pcp();
+                let credential = world_id_primitives::Credential {
+                    associated_data_commitment: face.associated_data_hash()?,
+                    ..credential
+                };
+                let image = face.face_image_png.clone();
+                (credential, CredentialBinding::SelfieCheck(face), image)
+            }
+        };
         credential.issuer = issuer_sk.public();
         credential.signature = Some(issuer_sk.sign(*credential.hash()?));
         let credential = CredentialInput {
@@ -365,7 +411,7 @@ impl EmbeddingSimilarityFixture {
             nonce,
             requests: vec![RequestItem {
                 identifier: "test_credential".to_string(),
-                issuer_schema_id: ISSUER_SCHEMA_ID,
+                issuer_schema_id,
                 signal: Some(b"meeting-42".to_vec()),
                 genesis_issued_at_min: None,
                 expires_at_min: None,
@@ -377,7 +423,7 @@ impl EmbeddingSimilarityFixture {
             authenticator,
             proof_request,
             credential,
-            hashes_json,
+            binding,
             credential_image,
             challenge,
             merkle_root,
@@ -446,7 +492,7 @@ impl EmbeddingSimilarityFixture {
                 &self.proof_request,
                 flamingo,
                 &self.credential,
-                &self.hashes_json,
+                &self.binding,
                 billing,
                 None,
                 None,
@@ -470,7 +516,7 @@ impl EmbeddingSimilarityFixture {
     }
 
     /// Verifies `response` to `request`, with the `live_capture` received next to it, as the RP,
-    /// trusting the fixture's root and issuer key.
+    /// trusting the fixture's root and its Credential's issuer key.
     pub async fn verify<A: FlamingoAttestationVerifier + Sync>(
         &self,
         request: &ProofRequest,
@@ -480,13 +526,16 @@ impl EmbeddingSimilarityFixture {
     ) -> Result<(), EmbeddingSimilarityVerificationError> {
         let merkle_root = self.merkle_root;
         let issuer_key = self.issuer_key.pk;
+        let issuer_schema_id = self.proof_request.requests[0].issuer_schema_id;
         verify_embedding_similarity(
             request,
             response,
             live_capture,
             policy,
             |root| async move { Ok::<_, std::io::Error>(root == merkle_root) },
-            |key: EdDSAPublicKey| async move { Ok::<_, std::io::Error>(key.pk == issuer_key) },
+            |schema, key: EdDSAPublicKey| async move {
+                Ok::<_, std::io::Error>(schema == issuer_schema_id && key.pk == issuer_key)
+            },
             self.artifacts.as_ref(),
         )
         .await
@@ -496,6 +545,30 @@ impl EmbeddingSimilarityFixture {
 /// `R(SHA-256(bytes))`, how WIP-201 lowers an image digest into the field.
 pub fn image_hash(bytes: &[u8]) -> FieldElement {
     FieldElement::from_digest(&Sha256::digest(bytes).into())
+}
+
+/// A test face PCP with one embedding, whose face image is a short fake PNG.
+fn face_pcp() -> FaceAssociatedData {
+    let share = |data: &str| FaceAmpcShare {
+        version: "1.0".into(),
+        share_data: data.into(),
+    };
+    FaceAssociatedData {
+        embeddings: vec![FaceEmbedding {
+            embedding: "AAECAw==".into(),
+            embedding_type: "facenet".into(),
+            embedding_version: "1.0".into(),
+            embedding_inference_backend: "onnx".into(),
+        }],
+        face_image_png: b"\x89PNG\r\n\x1a\nselfie check face".to_vec(),
+        capture_id: "capture-e2e".into(),
+        captured_at: 1_783_445_000,
+        shares: [
+            share("c2hhcmUtMA=="),
+            share("c2hhcmUtMQ=="),
+            share("c2hhcmUtMg=="),
+        ],
+    }
 }
 
 /// A compact, key-sorted PCP `hashes.json` (WIP-202 §4.1) whose `thumbnail.png` is `thumbnail`,

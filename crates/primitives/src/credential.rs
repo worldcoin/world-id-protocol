@@ -27,9 +27,13 @@ pub enum CredentialVersion {
     V1 = 1,
 }
 
-/// The `issuer_schema_id` of the Proof of Human (PoH) Credential, the one Credential a Proof of
-/// Embedding Similarity (WIP-202) proves.
+/// The `issuer_schema_id` of the Proof of Human (PoH) Credential, which a Proof of Embedding
+/// Similarity (WIP-202) proves.
 pub const POH_ISSUER_SCHEMA_ID: u64 = 1;
+
+/// The `issuer_schema_id` of the Selfie Check Credential, which a Proof of Embedding Similarity
+/// (WIP-202) temporarily also proves.
+pub const SELFIE_CHECK_ISSUER_SCHEMA_ID: u64 = 11;
 
 /// Base representation of a `Credential` in the World ID Protocol.
 ///
