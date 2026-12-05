@@ -16,7 +16,7 @@ mod tests;
 
 use constants::{
     CLAIM_INDEX, DS_WIP_202_AUTH, DS_WIP_202_NONCE, FACE_PIPELINE_TYPE, FACE_SCHEMA_ID,
-    PIPELINE_TYPE,
+    PIPELINE_TYPE, POH_SCHEMA_ID,
 };
 use flamingo_token::{FlamingoTokenClaims, FlamingoTokenPublic};
 use poseidon2::bn254::permutation;
@@ -63,6 +63,11 @@ fn main(
     // `issuer_schema_id`, so the prover cannot pick the branch. The inputs of the other branch are
     // unconstrained; every check over them stays inside its branch, where Noir drops it.
     let is_face = issuer_schema_id == FACE_SCHEMA_ID;
+    // Any other schema would take the PoH branch with another Issuer's claim.
+    assert(
+        (issuer_schema_id == POH_SCHEMA_ID) | is_face,
+        "issuer_schema_id is not a Credential WIP-202 proves",
+    );
     let mut credential_digest = inputs.credential_image_hash;
     let mut pipeline_type = FACE_PIPELINE_TYPE;
     if !is_face {

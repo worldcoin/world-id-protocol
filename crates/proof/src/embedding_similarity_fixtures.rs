@@ -541,6 +541,20 @@ fn render() -> Rendered {
         &verifier_key,
         signal_hash,
     ));
+    let face_digest_billed = typed_token_digest(
+        FACE_PIPELINE_TYPE,
+        true,
+        NOW,
+        face_compared,
+        nonce,
+        billing_nullifier_own,
+    );
+    let face_token_billed = verifier_sk.sign(*face_digest_billed);
+    let face_auth_billed = authenticator_sk.sign(*authorization_message(
+        face_digest_billed,
+        &verifier_key,
+        signal_hash,
+    ));
     let face_token = verifier_sk.sign(*face_digest);
     let face_token_orb_type = verifier_sk.sign(*face_digest_orb_type);
     let face_auth = authenticator_sk.sign(*authorization_message(
@@ -645,6 +659,8 @@ fn render() -> Rendered {
         ("FACE_AUTH_SIG_ORB_TYPE", "Signature", noir_sig(&face_auth_orb_type)),
         ("FACE_TOKEN_SIG_OTHER_IMAGE", "Signature", noir_sig(&face_token_other_image)),
         ("FACE_AUTH_SIG_OTHER_IMAGE", "Signature", noir_sig(&face_auth_other_image)),
+        ("FACE_TOKEN_SIG_BILLED", "Signature", noir_sig(&face_token_billed)),
+        ("FACE_AUTH_SIG_BILLED", "Signature", noir_sig(&face_auth_billed)),
     ];
 
     let noir = format!(

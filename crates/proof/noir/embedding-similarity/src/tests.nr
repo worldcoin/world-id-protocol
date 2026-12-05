@@ -10,15 +10,16 @@ use crate::{
         BILLING_NULLIFIER_OTHER_LEAF, BILLING_NULLIFIER_OTHER_RP, BILLING_OPRF_OUTPUT,
         CHALLENGE_HASH, CLAIM_0, CRED_ID, CRED_PK, CRED_SIG, CRED_SIG_VERSION_0,
         CREDENTIAL_IMAGE_HASH, DIGEST_OFFSET, ENGINE_CONFIG_HASH, EXPIRES_AT, EXPIRES_AT_MIN,
-        FACE_ASSOCIATED_DATA_HASH, FACE_AUTH_SIG, FACE_AUTH_SIG_ORB_TYPE, FACE_AUTH_SIG_OTHER_IMAGE,
-        FACE_CRED_SIG, FACE_SCHEMA_ID, FACE_TOKEN_SIG, FACE_TOKEN_SIG_ORB_TYPE,
-        FACE_TOKEN_SIG_OTHER_IMAGE, FACE_VALUES, FLAMINGO_VERIFIER_KEY, GENESIS_ISSUED_AT,
-        GENESIS_ISSUED_AT_MIN, HASHES_JSON_CHUNKS, HASHES_JSON_LEN, ISSUER_SCHEMA_ID,
-        ISSUER_VERSION, LEAF_INDEX, LIVE_CAPTURE_HASH, MERKLE_ROOT, NONCE, NONCE_SALT, NOW,
-        PLATFORM, RP_ID, SEC_LEVEL, SEC_META, SESSION_ID, SESSION_ID_R, SIBLINGS, SIGNAL_HASH,
-        STRICTNESS, SUB_BLINDING_FACTOR, TOKEN_SIG, TOKEN_SIG_AT_EXPIRY, TOKEN_SIG_BILLED,
-        TOKEN_SIG_BILLED_OTHER_LEAF, TOKEN_SIG_BILLED_OTHER_RP, TOKEN_SIG_NO_AAT,
-        TOKEN_SIG_NO_CHALLENGE, TOKEN_SIG_RP_NONCE, TRUST_ANCHOR_KEY_HASH, USER_PK,
+        FACE_ASSOCIATED_DATA_HASH, FACE_AUTH_SIG, FACE_AUTH_SIG_BILLED, FACE_AUTH_SIG_ORB_TYPE,
+        FACE_AUTH_SIG_OTHER_IMAGE, FACE_CRED_SIG, FACE_SCHEMA_ID, FACE_TOKEN_SIG,
+        FACE_TOKEN_SIG_BILLED, FACE_TOKEN_SIG_ORB_TYPE, FACE_TOKEN_SIG_OTHER_IMAGE, FACE_VALUES,
+        FLAMINGO_VERIFIER_KEY, GENESIS_ISSUED_AT, GENESIS_ISSUED_AT_MIN, HASHES_JSON_CHUNKS,
+        HASHES_JSON_LEN, ISSUER_SCHEMA_ID, ISSUER_VERSION, LEAF_INDEX, LIVE_CAPTURE_HASH,
+        MERKLE_ROOT, NONCE, NONCE_SALT, NOW, PLATFORM, RP_ID, SEC_LEVEL, SEC_META, SESSION_ID,
+        SESSION_ID_R, SIBLINGS, SIGNAL_HASH, STRICTNESS, SUB_BLINDING_FACTOR, TOKEN_SIG,
+        TOKEN_SIG_AT_EXPIRY, TOKEN_SIG_BILLED, TOKEN_SIG_BILLED_OTHER_LEAF,
+        TOKEN_SIG_BILLED_OTHER_RP, TOKEN_SIG_NO_AAT, TOKEN_SIG_NO_CHALLENGE, TOKEN_SIG_RP_NONCE,
+        TRUST_ANCHOR_KEY_HASH, USER_PK,
     },
     types::{FlamingoTokenInputs, HashesJsonInputs, PrivateInputs},
 };
@@ -765,4 +766,62 @@ fn test_rejects_a_selfie_check_credential_with_only_hashes_json() {
     i.face_values = [0; NUM_FACE_VALUES];
     i.hashes_json = inputs().hashes_json;
     prove(public_selfie(), i);
+}
+
+/// Unconstrained `hashes.json` inputs, out of every bound the PoH branch checks.
+fn garbage_hashes_json() -> HashesJsonInputs {
+    let mut chunks = [0; CHUNK_SLOTS];
+    for k in 0..CHUNK_SLOTS {
+        chunks[k] = -1 - k as Field;
+    }
+    HashesJsonInputs { chunks, len: 0xffffffff, digest_offset: 0xffffffff }
+}
+
+#[test]
+fn test_ignores_garbage_hashes_json_for_a_selfie_check_credential() {
+    let mut i = inputs_selfie();
+    i.hashes_json = garbage_hashes_json();
+    prove(public_selfie(), i);
+}
+
+#[test]
+fn test_ignores_garbage_face_values_for_a_poh_credential() {
+    let mut i = inputs();
+    for k in 0..NUM_FACE_VALUES {
+        i.face_values[k] = -1 - k as Field;
+    }
+    i.credential_image_hash = -1;
+    prove(public(), i);
+}
+
+#[test]
+fn test_accepts_a_billed_selfie_check_token() {
+    let mut i = inputs_selfie();
+    i.token.billing_nullifier = BILLING_NULLIFIER;
+    i.token.sig = FACE_TOKEN_SIG_BILLED;
+    i.account.sig = FACE_AUTH_SIG_BILLED;
+    i.billing_action = BILLING_ACTION;
+    i.billing_oprf_output = BILLING_OPRF_OUTPUT;
+    prove(public_selfie(), i);
+}
+
+#[test(should_fail_with = "face values do not match the credential associated data")]
+fn test_rejects_another_face_value_before_the_image() {
+    let mut i = inputs_selfie();
+    i.face_values[2] += 1;
+    prove(public_selfie(), i);
+}
+
+#[test(should_fail_with = "face values do not match the credential associated data")]
+fn test_rejects_another_face_value_after_the_image() {
+    let mut i = inputs_selfie();
+    i.face_values[3] += 1;
+    prove(public_selfie(), i);
+}
+
+#[test(should_fail_with = "issuer_schema_id is not a Credential WIP-202 proves")]
+fn test_rejects_another_credential_schema() {
+    let mut p = public();
+    p.issuer_schema_id = 2;
+    prove(p, inputs());
 }
