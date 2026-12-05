@@ -92,6 +92,12 @@ pub enum ProofInputError {
         /// The request's `issuer_schema_id`.
         issuer_schema_id: u64,
     },
+    /// The `issuer_schema_id` names a Credential WIP-202 does not prove.
+    #[error("issuer_schema_id {issuer_schema_id} is not a Credential WIP-202 proves.")]
+    UnsupportedCredential {
+        /// The `issuer_schema_id`.
+        issuer_schema_id: u64,
+    },
     /// A value of the Selfie Check Credential's face associated data cannot be hashed.
     #[error("The face associated data's {field} {reason}.")]
     InvalidFaceAssociatedData {

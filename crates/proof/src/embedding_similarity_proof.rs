@@ -753,6 +753,13 @@ pub fn verify_embedding_similarity_proof_with_verifier(
     request: &EmbeddingSimilarityRequestInputs,
     verifier: &mut provekit_common::Verifier,
 ) -> Result<(), ProofError> {
+    // The circuit rejects any other schema too; this fails before the costly verification.
+    if pipeline_type_for(request.issuer_schema_id).is_none() {
+        return Err(ProofInputError::UnsupportedCredential {
+            issuer_schema_id: request.issuer_schema_id,
+        }
+        .into());
+    }
     // A `PublicKey` flattens to `x, y`, its declaration order, which `BTreeMap` order matches.
     let public_inputs: Vec<FieldElement> = public_witness(request, &ProverChosen::of_proof(proof))
         .into_iter()
@@ -1415,6 +1422,38 @@ mod tests {
         poh.issuer_schema_id = POH_ISSUER_SCHEMA_ID;
         let err = verify_embedding_similarity_proof(&proof, &poh, &artifacts).unwrap_err();
         assert!(matches!(err, ProofError::Verification(_)));
+    }
+
+    /// A request for a Credential WIP-202 does not prove fails before verification.
+    #[test]
+    fn test_verification_rejects_an_unsupported_credential() {
+        let key = eddsa_babyjubjub::EdDSAPrivateKey::from_bytes([1; 32]).public();
+        let proof = EmbeddingSimilarityProof {
+            proof: provekit_common::WhirR1CSProof {
+                narg_string: vec![],
+                hints: vec![],
+                #[cfg(debug_assertions)]
+                pattern: vec![],
+            },
+            now: 0,
+            disclosed_live_capture_hash: FieldElement::ZERO,
+            flamingo_verifier_key: key.clone(),
+            engine_config_hash: FieldElement::ZERO,
+            strictness: 1,
+            aat: None,
+            merkle_root: FieldElement::ZERO,
+            cred_pk: key,
+        };
+        let mut request = embedding_similarity_fixture().request;
+        request.issuer_schema_id = 2;
+        let err =
+            verify_embedding_similarity_proof(&proof, &request, &EmbeddedZkArtifacts).unwrap_err();
+        assert!(matches!(
+            err,
+            ProofError::ProofInputError(ProofInputError::UnsupportedCredential {
+                issuer_schema_id: 2
+            })
+        ));
     }
 
     /// [`check_embedding_similarity_input_validity`] rejects a bad input before proving.
