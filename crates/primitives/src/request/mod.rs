@@ -931,6 +931,13 @@ impl ProofRequest {
                 item.identifier.clone(),
             ));
         }
+        let expected = self.requests[0].issuer_schema_id;
+        if item.issuer_schema_id != expected {
+            return Err(ValidationError::IssuerSchemaIdMismatch {
+                expected,
+                got: item.issuer_schema_id,
+            });
+        }
         Ok(())
     }
 
@@ -998,12 +1005,10 @@ impl ProofResponse {
         self.responses
             .iter()
             .map(|item| item.issuer_schema_id)
-            // TODO: a Selfie Check proof also reports the PoH Credential, since the response item
-            // carries no `issuer_schema_id`; add it there before relying on this for schema 11.
             .chain(
                 self.embedding_similarity
                     .iter()
-                    .map(|_| POH_ISSUER_SCHEMA_ID),
+                    .map(|item| item.issuer_schema_id),
             )
             .collect()
     }
@@ -1072,6 +1077,14 @@ pub enum ValidationError {
     /// Nullifier missing for credential in uniqueness proof
     #[error("Nullifier missing for credential: {0}")]
     MissingNullifier(String),
+    /// An embedding similarity result names another Credential than the request
+    #[error("Embedding similarity result for issuer_schema_id {got}, expected {expected}")]
+    IssuerSchemaIdMismatch {
+        /// The request item's `issuer_schema_id`.
+        expected: u64,
+        /// The response item's `issuer_schema_id`.
+        got: u64,
+    },
     /// An embedding similarity result answers a request of another proof type
     #[error("Embedding similarity result in a response to another proof type")]
     UnexpectedEmbeddingSimilarity,

@@ -65,8 +65,7 @@ impl From<EmbeddingSimilarityVerificationError> for ApiError {
 
         let code = match &error {
             Error::NotEmbeddingSimilarity => Code::NotEmbeddingSimilarity,
-            Error::Response(ValidationError::InvalidProofRequest(_))
-            | Error::UnsupportedCredential(_) => Code::InvalidRequest,
+            Error::Response(ValidationError::InvalidProofRequest(_)) => Code::InvalidRequest,
             Error::Response(_) => Code::ResponseMismatch,
             Error::RequestExpired { .. } => Code::RequestExpired,
             Error::Attestation(_) => Code::AttestationNotAccepted,

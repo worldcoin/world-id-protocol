@@ -5,7 +5,7 @@ use std::{cmp::Reverse, future::Future};
 
 use alloy::{contract, primitives::Address, providers::DynProvider, sol};
 use url::{Position, Url};
-use world_id_primitives::{EdDSAPublicKey, FieldElement, POH_ISSUER_SCHEMA_ID};
+use world_id_primitives::{EdDSAPublicKey, FieldElement};
 use world_id_registries::world_id::WorldIdRegistry::{self, WorldIdRegistryInstance};
 use world_id_services_common::{ProviderArgs, ProviderError, RetryConfig};
 
@@ -38,12 +38,13 @@ pub trait Registries: Send + Sync + 'static {
         root: FieldElement,
     ) -> impl Future<Output = Result<bool, RegistryError>> + Send;
 
-    /// Whether `key` is the current key of the Proof of Human Issuer.
+    /// Whether `key` is the current key of the Issuer of `issuer_schema_id`.
     ///
     /// # Errors
     /// The registry could not be read.
     fn is_trusted_issuer(
         &self,
+        issuer_schema_id: u64,
         key: EdDSAPublicKey,
     ) -> impl Future<Output = Result<bool, RegistryError>> + Send;
 }
@@ -116,12 +117,14 @@ impl Registries for OnchainRegistries {
             .map_err(|source| self.error("WorldIDRegistry.isValidRoot", &source))
     }
 
-    // TODO: trusts only the PoH Issuer, so Selfie Check proofs (schema 11) fail closed here; pass
-    // the request's `issuer_schema_id` to support them.
-    async fn is_trusted_issuer(&self, key: EdDSAPublicKey) -> Result<bool, RegistryError> {
+    async fn is_trusted_issuer(
+        &self,
+        issuer_schema_id: u64,
+        key: EdDSAPublicKey,
+    ) -> Result<bool, RegistryError> {
         let registered = self
             .issuer_registry
-            .issuerSchemaIdToPubkey(POH_ISSUER_SCHEMA_ID)
+            .issuerSchemaIdToPubkey(issuer_schema_id)
             .call()
             .await
             .map_err(|source| {
@@ -192,7 +195,9 @@ mod tests {
         routing::post,
     };
     use serde_json::{Value, json};
-    use world_id_primitives::EdDSAPrivateKey;
+    use world_id_primitives::{
+        EdDSAPrivateKey, POH_ISSUER_SCHEMA_ID, SELFIE_CHECK_ISSUER_SCHEMA_ID,
+    };
 
     use super::*;
 
@@ -250,9 +255,9 @@ mod tests {
         (json!(to), json!(format!("0x{}", hex::encode(calldata))))
     }
 
-    fn issuer_key_call() -> (Value, Value) {
+    fn issuer_key_call(issuer_schema_id: u64) -> (Value, Value) {
         let calldata = CredentialSchemaIssuerRegistry::issuerSchemaIdToPubkeyCall {
-            issuerSchemaId: POH_ISSUER_SCHEMA_ID,
+            issuerSchemaId: issuer_schema_id,
         }
         .abi_encode();
         eth_call(ISSUER_REGISTRY, &calldata)
@@ -283,16 +288,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_the_registered_poh_issuer_key_is_trusted() {
+    async fn only_the_registered_key_of_the_requested_schema_is_trusted() {
         let issuer = EdDSAPrivateKey::random(&mut rand::thread_rng()).public();
         let other = EdDSAPrivateKey::random(&mut rand::thread_rng()).public();
         let (registries, calls) = registries_answering(Ok(encoded_key(&issuer))).await;
 
-        assert!(registries.is_trusted_issuer(issuer).await.unwrap());
-        assert!(!registries.is_trusted_issuer(other).await.unwrap());
+        assert!(
+            registries
+                .is_trusted_issuer(POH_ISSUER_SCHEMA_ID, issuer.clone())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !registries
+                .is_trusted_issuer(POH_ISSUER_SCHEMA_ID, other)
+                .await
+                .unwrap()
+        );
+        assert!(
+            registries
+                .is_trusted_issuer(SELFIE_CHECK_ISSUER_SCHEMA_ID, issuer)
+                .await
+                .unwrap()
+        );
         assert_eq!(
             *calls.lock().unwrap(),
-            [issuer_key_call(), issuer_key_call()]
+            [
+                issuer_key_call(POH_ISSUER_SCHEMA_ID),
+                issuer_key_call(POH_ISSUER_SCHEMA_ID),
+                issuer_key_call(SELFIE_CHECK_ISSUER_SCHEMA_ID),
+            ]
         );
     }
 
