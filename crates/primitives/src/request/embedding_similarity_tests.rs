@@ -70,6 +70,7 @@ fn public_key(seed: u8) -> EdDSAPublicKey {
 fn es_item() -> EmbeddingSimilarityResponseItem {
     EmbeddingSimilarityResponseItem {
         identifier: "poh".into(),
+        issuer_schema_id: POH_ISSUER_SCHEMA_ID,
         proof: EmbeddingSimilarityProof {
             proof: provekit_common::WhirR1CSProof {
                 narg_string: vec![1, 2, 3],
@@ -330,6 +331,7 @@ fn response_wire_encoding() {
     assert_eq!(item["proof"]["proof"]["narg_string"], "AQID");
     assert_eq!(item["signing_key_attestation"], "0xdead");
     assert_eq!(item["proof"]["now"], 1_735_689_650);
+    assert_eq!(item["issuer_schema_id"], POH_ISSUER_SCHEMA_ID);
     assert_eq!(item["proof"]["aat"]["platform"], 2);
 
     let decoded: ProofResponse = serde_json::from_value(value).unwrap();
@@ -457,6 +459,32 @@ fn validate_response_requires_exactly_the_embedding_similarity_result() {
             .validate_response(&response(Some(item)))
             .unwrap_err(),
         ValidationError::UnexpectedCredential("other".into())
+    );
+
+    let mut item = es_item();
+    item.issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+    assert_eq!(
+        es_request()
+            .validate_response(&response(Some(item)))
+            .unwrap_err(),
+        ValidationError::IssuerSchemaIdMismatch {
+            expected: POH_ISSUER_SCHEMA_ID,
+            got: SELFIE_CHECK_ISSUER_SCHEMA_ID,
+        }
+    );
+}
+
+#[test]
+fn a_selfie_check_result_reports_the_selfie_check_credential() {
+    let mut selfie = es_request();
+    selfie.requests[0].issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+    let mut item = es_item();
+    item.issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+    let response = response(Some(item));
+    selfie.validate_response(&response).unwrap();
+    assert_eq!(
+        response.successful_credentials(),
+        vec![SELFIE_CHECK_ISSUER_SCHEMA_ID]
     );
 }
 

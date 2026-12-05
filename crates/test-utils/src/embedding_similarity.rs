@@ -516,7 +516,7 @@ impl EmbeddingSimilarityFixture {
     }
 
     /// Verifies `response` to `request`, with the `live_capture` received next to it, as the RP,
-    /// trusting the fixture's root and issuer key.
+    /// trusting the fixture's root and its Credential's issuer key.
     pub async fn verify<A: FlamingoAttestationVerifier + Sync>(
         &self,
         request: &ProofRequest,
@@ -526,13 +526,16 @@ impl EmbeddingSimilarityFixture {
     ) -> Result<(), EmbeddingSimilarityVerificationError> {
         let merkle_root = self.merkle_root;
         let issuer_key = self.issuer_key.pk;
+        let issuer_schema_id = self.proof_request.requests[0].issuer_schema_id;
         verify_embedding_similarity(
             request,
             response,
             live_capture,
             policy,
             |root| async move { Ok::<_, std::io::Error>(root == merkle_root) },
-            |key: EdDSAPublicKey| async move { Ok::<_, std::io::Error>(key.pk == issuer_key) },
+            |schema, key: EdDSAPublicKey| async move {
+                Ok::<_, std::io::Error>(schema == issuer_schema_id && key.pk == issuer_key)
+            },
             self.artifacts.as_ref(),
         )
         .await

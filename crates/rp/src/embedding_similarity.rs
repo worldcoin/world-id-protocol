@@ -168,9 +168,6 @@ pub enum EmbeddingSimilarityVerificationError {
     /// The request is not a Proof of Embedding Similarity request.
     #[error("the request is not an embedding_similarity request")]
     NotEmbeddingSimilarity,
-    /// The request names a Credential WIP-202 does not prove.
-    #[error("issuer_schema_id {0} is not a Credential WIP-202 proves")]
-    UnsupportedCredential(u64),
     /// The response does not answer the request.
     #[error(transparent)]
     Response(#[from] ValidationError),
@@ -264,7 +261,7 @@ where
     F: FnOnce(FieldElement) -> Fut + Send,
     Fut: Future<Output = Result<bool, E>> + Send,
     E: Into<Box<dyn std::error::Error + Send + Sync>>,
-    G: FnOnce(EdDSAPublicKey) -> GFut + Send,
+    G: FnOnce(u64, EdDSAPublicKey) -> GFut + Send,
     GFut: Future<Output = Result<bool, GE>> + Send,
     GE: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
@@ -290,8 +287,8 @@ where
 /// `WorldIDRegistry.isValidRoot` or a cache bounded by the root's expiration. An error rejects the
 /// proof, as an invalid root does.
 ///
-/// `is_trusted_issuer` checks `cred_pk` is the current key of the Issuer of the request's Credential,
-/// e.g. against `CredentialSchemaIssuerRegistry.issuerSchemaIdToPubkey(issuer_schema_id)` as
+/// `is_trusted_issuer(issuer_schema_id, cred_pk)` checks `cred_pk` is the current key of the Issuer
+/// of the request's Credential, e.g. against `CredentialSchemaIssuerRegistry.issuerSchemaIdToPubkey(issuer_schema_id)` as
 /// `WorldIDVerifier` does. An error rejects the proof.
 ///
 /// # Errors
@@ -309,7 +306,7 @@ where
     F: FnOnce(FieldElement) -> Fut + Send,
     Fut: Future<Output = Result<bool, E>> + Send,
     E: Into<Box<dyn std::error::Error + Send + Sync>>,
-    G: FnOnce(EdDSAPublicKey) -> GFut + Send,
+    G: FnOnce(u64, EdDSAPublicKey) -> GFut + Send,
     GFut: Future<Output = Result<bool, GE>> + Send,
     GE: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
@@ -319,11 +316,8 @@ where
         return Err(Error::NotEmbeddingSimilarity);
     };
     request.validate_response(response)?;
-    // `validate_response` guarantees the request's single item.
+    // `validate_response` guarantees the request's single item, of a Credential WIP-202 proves.
     let issuer_schema_id = request.requests[0].issuer_schema_id;
-    if pipeline_type_for(issuer_schema_id).is_none() {
-        return Err(Error::UnsupportedCredential(issuer_schema_id));
-    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     check_unexpired(request.expires_at, now)?;
     // `validate_response` guarantees the item for the request's single item.
@@ -357,7 +351,7 @@ where
     {
         return Err(Error::InvalidRoot(proof.merkle_root));
     }
-    if !is_trusted_issuer(proof.cred_pk.clone())
+    if !is_trusted_issuer(issuer_schema_id, proof.cred_pk.clone())
         .await
         .map_err(|err| Error::IssuerCheck(err.into()))?
     {

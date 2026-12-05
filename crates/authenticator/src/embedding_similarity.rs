@@ -618,6 +618,7 @@ impl Authenticator {
             responses: Vec::new(),
             embedding_similarity: Some(EmbeddingSimilarityResponseItem {
                 identifier: item.identifier.clone(),
+                issuer_schema_id: item.issuer_schema_id,
                 proof,
                 signing_key_attestation: flamingo.signing_key_attestation.clone(),
             }),

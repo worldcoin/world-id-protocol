@@ -175,8 +175,9 @@ async fn e2e_embedding_similarity_proof() -> Result<()> {
     let merkle_root = fixture.merkle_root;
     let valid_root = move |root| async move { Ok::<_, std::io::Error>(root == merkle_root) };
     let issuer_pk = fixture.issuer_key.pk;
-    let trusted_issuer = move |key: world_id_core::EdDSAPublicKey| async move {
-        Ok::<_, std::io::Error>(key.pk == issuer_pk)
+    let issuer_schema_id = proof_request.requests[0].issuer_schema_id;
+    let trusted_issuer = move |schema, key: world_id_core::EdDSAPublicKey| async move {
+        Ok::<_, std::io::Error>(schema == issuer_schema_id && key.pk == issuer_pk)
     };
     let unknown_root = |_| async { Ok::<_, std::io::Error>(false) };
     assert!(matches!(
@@ -206,7 +207,7 @@ async fn e2e_embedding_similarity_proof() -> Result<()> {
         .await,
         Err(VerifyError::RootCheck(_))
     ));
-    let untrusted_issuer = |_| async { Ok::<_, std::io::Error>(false) };
+    let untrusted_issuer = |_, _| async { Ok::<_, std::io::Error>(false) };
     assert!(matches!(
         verify_embedding_similarity(
             proof_request,
@@ -221,7 +222,7 @@ async fn e2e_embedding_similarity_proof() -> Result<()> {
         Err(VerifyError::UntrustedIssuerKey)
     ));
     let unreachable_issuer_registry =
-        |_| async { Err::<bool, _>(std::io::Error::other("registry down")) };
+        |_, _| async { Err::<bool, _>(std::io::Error::other("registry down")) };
     assert!(matches!(
         verify_embedding_similarity(
             proof_request,
