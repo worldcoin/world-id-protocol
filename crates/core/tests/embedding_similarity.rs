@@ -27,7 +27,8 @@ use world_id_flamingo::{
     FlamingoClaims, FlamingoToken, PayloadCommitments, engine_config_hash, pipeline_type_hash,
 };
 use world_id_primitives::{
-    EmbeddingSimilarityParams, FieldElement, POH_ISSUER_SCHEMA_ID, sponge::hash_bytes_unlabeled,
+    EmbeddingSimilarityParams, FieldElement, POH_ISSUER_SCHEMA_ID, SELFIE_CHECK_ISSUER_SCHEMA_ID,
+    request::ValidationError, sponge::hash_bytes_unlabeled,
 };
 use world_id_proof::embedding_similarity_proof::{
     FACE_PIPELINE_TYPE, PIPELINE_TYPE, flamingo_nonce,
@@ -397,12 +398,33 @@ async fn e2e_selfie_check_embedding_similarity_proof() -> Result<()> {
         .verify(proof_request, &response, None, &policy)
         .await?;
 
-    // The same proof does not verify for a request that names the PoH Credential.
+    // The same proof does not answer a request that names the PoH Credential.
     let mut poh_request = proof_request.clone();
     poh_request.requests[0].issuer_schema_id = POH_ISSUER_SCHEMA_ID;
     assert!(matches!(
         fixture.verify(&poh_request, &response, None, &policy).await,
-        Err(VerifyError::Proof(_))
+        Err(VerifyError::Response(
+            ValidationError::IssuerSchemaIdMismatch {
+                expected: POH_ISSUER_SCHEMA_ID,
+                got: SELFIE_CHECK_ISSUER_SCHEMA_ID,
+            }
+        ))
     ));
+
+    // Relabeling the result as PoH does not help: the proof is bound to its schema.
+    let mut relabeled = response.clone();
+    relabeled
+        .embedding_similarity
+        .as_mut()
+        .ok_or_else(|| eyre!("no embedding similarity item"))?
+        .issuer_schema_id = POH_ISSUER_SCHEMA_ID;
+    let err = fixture
+        .verify(&poh_request, &relabeled, None, &policy)
+        .await
+        .expect_err("a relabeled Selfie Check proof must not verify");
+    assert!(
+        matches!(err, VerifyError::Proof(_) | VerifyError::UntrustedIssuerKey),
+        "{err:?}"
+    );
     Ok(())
 }
