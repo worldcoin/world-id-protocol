@@ -80,8 +80,10 @@ mod tests {
     use eddsa_babyjubjub::EdDSAPrivateKey;
     use rand::Rng;
     use secrecy::ExposeSecret as _;
-    use taceo_nodes_common::web3::{self, HttpRpcProviderBuilder};
-    use taceo_oprf::core::oprf::BlindingFactor;
+    use taceo_oprf::{
+        core::oprf::BlindingFactor,
+        nodes_common::web3::{self, HttpRpcProviderBuilder},
+    };
     use world_id_primitives::{
         AuthenticatorPublicKeySet, FieldElement, Signer, TREE_DEPTH, merkle::MerkleInclusionProof,
     };
@@ -134,7 +136,7 @@ mod tests {
     pub(crate) fn build_http_provider(anvil: &AnvilInstance) -> web3::HttpRpcProvider {
         HttpRpcProviderBuilder::with_default_values([anvil.endpoint_url()])
             .expect("Can build http provider")
-            .environment(taceo_nodes_common::Environment::Dev)
+            .environment(taceo_oprf::nodes_common::Environment::Dev)
             .chain_id(31_337)
             .wallet(anvil.wallet().expect("Should have signer wallet"))
             .build()

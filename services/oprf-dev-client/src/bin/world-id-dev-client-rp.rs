@@ -251,27 +251,36 @@ impl WorldIdRpDevClient {
         if self.create_key {
             tracing::info!("trying to create new RP: {}", self.rp_id);
             let rp_registry = RpRegistry::new(self.rp_registry_contract, provider.clone());
-            let receipt = rp_registry
+            let call = rp_registry
                 .register(
                     self.rp_id,
                     signer,
                     signer,
                     "taceo.oprf.dev.client".to_string(),
                 )
-                .gas(10000000)
-                .send()
-                .await?
-                .get_receipt()
-                .await?;
+                .gas(10000000);
+            let receipt = call.clone().send().await?.get_receipt().await?;
             if !receipt.status() {
-                eyre::bail!("failed to register RP");
+                let revert = match call.call().await {
+                    Ok(_) => "replay succeeded, no revert reason available".to_string(),
+                    Err(err) => err.to_string(),
+                };
+                eyre::bail!(
+                    "failed to register RP: revert={revert} tx={} block={:?} gas_used={} signer={} rp_id={} registry={}",
+                    receipt.transaction_hash,
+                    receipt.block_number,
+                    receipt.gas_used,
+                    signer,
+                    self.rp_id,
+                    self.rp_registry_contract,
+                );
             }
             tracing::info!("registered RP with id: {}", self.rp_id);
         }
         tracing::info!("fetching key from nodes..");
         health_checks::oprf_public_key_from_services(
             OprfKeyId::from(self.rp_id),
-            ShareEpoch::default(),
+            Some(ShareEpoch::default()),
             &config.nodes,
             config.max_wait_time,
         )

@@ -16,8 +16,13 @@ use std::{net::SocketAddr, process::ExitCode, sync::Arc};
 use config::{Config, Environment};
 use eyre::Context;
 use serde::Deserialize;
-use taceo_nodes_common::postgres::PostgresConfig;
-use taceo_oprf::service::secret_manager::{SecretManager, postgres::PostgresSecretManager};
+use taceo_oprf::{
+    nodes_common::postgres::PostgresConfig,
+    service::secret_manager::{
+        SecretManager,
+        postgres::{PostgresSecretManager, StorageReadConfig},
+    },
+};
 use world_id_oprf_node::config::WorldOprfNodeConfig;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -31,6 +36,9 @@ struct FullWorldOprfNodeConfig {
     /// The postgres config for the secret-manager
     #[serde(rename = "postgres")]
     pub postgres_config: PostgresConfig,
+    /// The storage formats the secret-manager reads shares in
+    #[serde(default)]
+    pub storage: StorageReadConfig,
 }
 
 // we are not allowed to build an eyre::Report yet because telemetry-batteries expects to install
@@ -41,6 +49,7 @@ fn load_world_id_config() -> Result<FullWorldOprfNodeConfig, config::ConfigError
             .separator("__")
             .list_separator(",")
             .with_list_parse_key("service.rpc.http_urls")
+            .with_list_parse_key("storage.allowed_storage_formats")
             .try_parsing(true),
     );
 
@@ -66,19 +75,20 @@ fn default_bind_addr() -> SocketAddr {
 }
 
 async fn run(config: FullWorldOprfNodeConfig) -> eyre::Result<()> {
-    tracing::info!("{}", taceo_nodes_common::version_info!());
+    tracing::info!("{}", taceo_oprf::nodes_common::version_info!());
     tracing::info!("starting oprf-node with config: {config:#?}");
 
     // Load the postgres secret manager.
     tracing::info!("connect to postgres secret-manager..");
     let secret_manager = Arc::new(
-        PostgresSecretManager::init(&config.postgres_config)
+        PostgresSecretManager::init(&config.postgres_config, &config.storage)
             .await
             .context("while starting postgres secret-manager")?,
     );
 
-    let (cancellation_token, _) =
-        taceo_nodes_common::spawn_shutdown_task(taceo_nodes_common::default_shutdown_signal());
+    let (cancellation_token, _) = taceo_oprf::nodes_common::spawn_shutdown_task(
+        taceo_oprf::nodes_common::default_shutdown_signal(),
+    );
 
     // Clone the values we need afterwards
     let bind_addr = config.bind_addr;

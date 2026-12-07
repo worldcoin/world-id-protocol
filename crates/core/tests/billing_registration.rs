@@ -152,9 +152,10 @@ async fn e2e_billing_registration() -> Result<()> {
     .await?;
 
     // OPRF nodes that accept billing queries for this Billing Contract.
-    let connection_string = world_id_test_utils::shared_postgres_testcontainer().await?;
+    let postgres = world_id_test_utils::shared_postgres_testcontainer().await?;
+    let connection_string = &postgres.connection_string;
     let secret_managers =
-        world_id_test_utils::stubs::init_test_secret_managers(connection_string.to_string().into())
+        world_id_test_utils::stubs::init_test_secret_managers(connection_string.clone().into())
             .await?;
     let key_gens =
         world_id_test_utils::stubs::spawn_key_gens(&anvil, connection_string, oprf_key_registry)
@@ -200,7 +201,7 @@ async fn e2e_billing_registration() -> Result<()> {
     ] {
         health_checks::oprf_public_key_from_services(
             key_id,
-            ShareEpoch::default(),
+            Some(ShareEpoch::default()),
             &nodes,
             Duration::from_secs(120),
         )

@@ -20,16 +20,14 @@ circom-types = { workspace = true, features = ["bn254", "groth16", "verification
 config.workspace = true
 eyre = { workspace = true }
 futures = { workspace = true }
-humantime = { workspace = true }
-humantime-serde = { workspace = true }
+jiff = { workspace = true }
 metrics = { workspace = true }
 moka = { workspace = true }
 rustls = { workspace = true }
 secrecy = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-taceo-nodes-common = { workspace = true, features = ["postgres", "web3"] }
-taceo-oprf = { workspace = true, features = ["postgres", "service"] }
+taceo-oprf = { workspace = true, features = ["nodes-common-web3", "postgres", "service"] }
 telemetry-batteries = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = [
@@ -49,7 +47,7 @@ world-id-registries = { workspace = true }
 ark-serialize.workspace = true
 eddsa-babyjubjub = { workspace = true }
 rand.workspace = true
-taceo-nodes-common = { workspace = true, features = ["web3-asserter"] }
+taceo-oprf = { workspace = true, features = ["nodes-common-web3-asserter"] }
 world-id-proof = { workspace = true, features = ["embed-zkeys"] }
 world-id-test-utils = { workspace = true }
 

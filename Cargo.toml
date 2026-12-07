@@ -83,7 +83,7 @@ k256 = { version = "0.13" }
 sha2 = { version = "0.11", default-features = false }
 pontifex = { version = "3.1.0", default-features = false }
 taceo-groth16-sol = { version = "0.4.3" }
-taceo-oprf = { version = "0.18.2", default-features = false }
+taceo-oprf = { version = "0.22.0", default-features = false }
 telemetry-batteries = "0.3"
 tikv-jemallocator = "0.6"
 ruint = { version = "1.20", features = ["ark-ff-06"] }
@@ -142,9 +142,8 @@ getrandom = "0.4"
 getrandom-02 = { package = "getrandom", version = "0.2" }
 governor = "0.10.4"
 http = "1"
-humantime = "2"
-humantime-serde = "1"
 indoc = "2"
+jiff = { version = "1", default-features = false, features = ["serde", "std"] }
 once_cell = "1"
 # Keep ProveKit aligned with the exact Noir dependencies used by the WASM witness solver.
 provekit-common = { version = "=1.0.3" }
@@ -169,7 +168,6 @@ testcontainers-modules = { version = "0.15", features = ["redis"] }
 sqlx = "0.8"
 take_mut = "0.2.2"
 tar = "0.4"
-taceo-nodes-common = { version = "0.9", default-features = false }
 tempfile = "3"
 tokio-util = "0.7"
 tempo-alloy = "1.6"
