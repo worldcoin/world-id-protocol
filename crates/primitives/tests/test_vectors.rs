@@ -518,3 +518,103 @@ fn encode_to_curve(input: Fq) -> EdwardsAffine {
     let identity_blinding = BlindingFactor::from_scalar(Fr::ONE).expect("non-zero");
     blind_query(input, identity_blinding).blinded_query()
 }
+
+/// WIP-100 A1.10: OPRF Query and OPRF Nullifier.
+#[test]
+fn oprf_query_and_nullifier_vector() {
+    let leaf_index = 1u64;
+    let rp_id = FieldElement::from(Fq::from(42));
+    let action = FieldElement::from(Fq::from(7));
+    let beta = Fr::from(13579);
+    let oprf_sk = Fr::from(24680);
+    let nonce = Fr::from(67890);
+
+    let query = world_id_primitives::authenticator::oprf_query_digest(leaf_index, action, rp_id);
+    let encoded = encode_to_curve(*query);
+    let blinding = BlindingFactor::from_scalar(beta).expect("non-zero");
+    let q = blind_query(*query, blinding).blinded_query();
+    assert_eq!(q, (encoded * beta).into_affine());
+
+    let base_d = EdwardsAffine::generator();
+    let oprf_pk = (base_d * oprf_sk).into_affine();
+    let response_blinded = (q * oprf_sk).into_affine();
+    let response = (encoded * oprf_sk).into_affine();
+    assert_eq!((response * beta).into_affine(), response_blinded);
+
+    let commit_1 = (base_d * nonce).into_affine();
+    let commit_2 = (q * nonce).into_affine();
+    let e = *poseidon::hash(
+        DomainSeparator::<12>::new(DS_DLOG),
+        [
+            oprf_pk.x,
+            oprf_pk.y,
+            q.x,
+            q.y,
+            response_blinded.x,
+            response_blinded.y,
+            base_d.x,
+            base_d.y,
+            commit_1.x,
+            commit_1.y,
+            commit_2.x,
+            commit_2.y,
+        ]
+        .map(FieldElement::from),
+    );
+    let s = nonce + to_scalar(e) * oprf_sk;
+    let proof = DLogEqualityProof::new(e, s);
+    assert!(proof.verify(oprf_pk, q, response_blinded, base_d).is_ok());
+
+    let nullifier = poseidon::hash(
+        poseidon::ds::OPRF_PROOF,
+        [query, response.x.into(), response.y.into()],
+    );
+    assert_eq!(
+        *query,
+        MontFp!("12710972464052240708682571449401217587548969263005160176618056308426763293295")
+    );
+    assert_eq!(
+        q.x,
+        MontFp!("9398819762070482191870554596414498458110191062118718631367162453724450999461")
+    );
+    assert_eq!(
+        q.y,
+        MontFp!("16453718935463093812451056243162285861721337346981802768271322424487338916525")
+    );
+    assert_eq!(
+        oprf_pk.x,
+        MontFp!("13110737332748686957213227532372331804841484462026817228789345888724719252100")
+    );
+    assert_eq!(
+        oprf_pk.y,
+        MontFp!("11316413608138461200472475322997510655221648250692048780718147382621096522287")
+    );
+    assert_eq!(
+        response_blinded.x,
+        MontFp!("13283055214181938479830361680378634993300536193185484420066380753590137411667")
+    );
+    assert_eq!(
+        response_blinded.y,
+        MontFp!("2013811462829014807734467315499294175959442065489490862321598504356040874926")
+    );
+    assert_eq!(
+        response.x,
+        MontFp!("15199309191505325068025359431056482424429458783834133776029717814690846384376")
+    );
+    assert_eq!(
+        response.y,
+        MontFp!("392086786055219379653052507096045466780790125337493060113784070011421509187")
+    );
+    assert_eq!(
+        e,
+        MontFp!("16212122763773334922126566364608123138869788992352237649940814320919590710636")
+    );
+    assert_eq!(
+        *nullifier,
+        MontFp!("382023449302451689820058732184955704061094725219916843543873533324687804555")
+    );
+    assert_eq!(
+        s,
+        MontFp!("846143062934724822141655943647606819193856756507782358959398855503352421571")
+    );
+}
