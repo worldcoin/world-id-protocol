@@ -27,6 +27,10 @@ mod fixtures;
 #[cfg(test)]
 mod embedding_similarity_fixtures;
 
+/// Fixtures for the Noir OPRF circuits, cross-checked against circom.
+#[cfg(test)]
+mod oprf_fixtures;
+
 pub mod compress;
 pub use compress::ProofCompression;
 pub mod oprf_query_proof;
