@@ -28,6 +28,8 @@ jobs:
             execute: false
           - package: embedding-similarity
             execute: true
+          - package: oprf-query-proof
+            execute: true
     defaults:
       run:
         working-directory: ./crates/proof/noir/${{ matrix.package }}
