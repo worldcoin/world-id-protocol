@@ -1,0 +1,18 @@
+name: Queue release signing
+description: Start the protected release signing workflow for the published tag
+inputs:
+  tag:
+    description: Published release tag
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Start signing on main
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_TAG: ${{ inputs.tag }}
+      run: |
+        set -euo pipefail
+        timeout 45s gh workflow run sign-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+          --raw-field "tag=$RELEASE_TAG" --raw-field "source_run=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"

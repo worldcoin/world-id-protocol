@@ -82,12 +82,13 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
     steps:
-      - name: Start signing on main
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          set -euo pipefail
-          timeout 45s gh workflow run sign-release.yml --repo "$GITHUB_REPOSITORY" --ref main \
-            --raw-field "tag=$RELEASE_TAG" --raw-field "source_run=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+      - name: Checkout the signing dispatcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/queue-release-signing
+        with:
+          tag: ${{ github.ref_name }}
