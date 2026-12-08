@@ -7,6 +7,10 @@ on:
         description: Published release tag
         required: true
         type: string
+      source_run:
+        description: Release workflow run and attempt for automatic signing
+        required: false
+        type: string
 
 permissions: {}
 
@@ -17,7 +21,9 @@ concurrency:
 jobs:
   prepare:
     name: Resolve release subjects for approval
-    if: github.repository == 'worldcoin/world-id-protocol' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'worldcoin/world-id-protocol' && github.ref == 'refs/heads/main' &&
+      (inputs.source_run == '' || vars.RELEASE_PQC_AUTO_START == 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -80,6 +86,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
+      actions: read
       contents: read
       id-token: write
       attestations: write
@@ -111,6 +118,12 @@ jobs:
         with:
           artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
           path: signed
+
+      - name: Verify the signing approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SOURCE_RUN: ${{ inputs.source_run }}
+        run: python3 .github/scripts/sign-release.py verify-approval
 
       - name: Assume the release signing role
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4

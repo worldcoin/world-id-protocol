@@ -17,12 +17,11 @@ records the GHCR digest after verifying the existing build attestation.
 ## Verification
 
 Obtain the trusted release key fingerprint from the release owner before
-verifying. It is the SHA-256 digest of the DER-encoded SubjectPublicKeyInfo.
+verifying. Set `TAG` to the signed release's tag. The fingerprint is the SHA-256 digest of the DER-encoded SubjectPublicKeyInfo.
 A copy of the public key in the bundle lets you verify historical signatures
 after key rotation. Verify its fingerprint against the pin for that release.
 
 ```sh
-TAG=world-id-core-v0.28.0
 oras pull "ghcr.io/worldcoin/world-id-protocol/release-signatures:$TAG"
 sha256sum release-mldsa65.der
 ```
@@ -53,15 +52,18 @@ container by the manifest's exact OCI digest.
    `RELEASE_PQC_PUBLIC_KEY_SHA256` in the protected `release-signing` environment.
    Use the dedicated key's immutable ARN and independently distribute the
    corresponding public-key fingerprint.
-2. Starting with the next release, dispatch **Sign release** from `main` with the tag after publication.
-   The preparation job verifies the release subjects and shows the exact commit,
-   artifact digests, and manifest SHA-256 in the workflow run summary. A separate
-   reviewer checks that summary before approving the signing job. The job signs
-   the prepared manifest, attests it, and reads back the uploaded bundle by
-   digest. A failed signing run can be retried without rebuilding the release.
-   Reruns can move the bundle's discovery tag to a new digest.
-3. On the first run, make the new signature package public in GHCR and verify
+2. Set the repository variable `RELEASE_PQC_AUTO_START` to `true` once the
+   signing key and approved environment are ready. Crate, circuit, and tagged service releases queue signing after their existing publication steps.
+3. Review the resolved commit, artifact digests, and manifest SHA-256 in the
+   **Sign release** run summary. An independent reviewer approves the prepared
+   manifest. The signer verifies the approval and manifest, signs and attests
+   it, and reads back the uploaded bundle by digest.
+4. On the first run, make the new signature package public in GHCR and verify
    anonymous retrieval. Record the bundle digest in the release handoff.
+
+To recover signing after a failed release handoff, dispatch **Sign release**
+from `main` with the published tag. A separate reviewer still approves
+the prepared manifest. Reruns can move the bundle's discovery tag to a new digest.
 
 To stop signing, disable the signing role's KMS access. Retain the old public
 keys and fingerprints so consumers can verify earlier releases.

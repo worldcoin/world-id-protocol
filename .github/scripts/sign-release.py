@@ -16,6 +16,12 @@ ALGORITHM = "ML_DSA_SHAKE_256"
 MANIFEST = "release-manifest.json"
 CHECKSUMS = "release-checksums.sha512"
 SIGNATURE = CHECKSUMS + ".mldsa65.sig"
+AUTOMATIC_SOURCES = {
+    ".github/workflows/release-crates.yml": {"push", "workflow_dispatch"},
+    ".github/workflows/release-circuit-artifacts.yml": {"workflow_dispatch"},
+    ".github/workflows/build-docker.yml": {"push", "workflow_dispatch"},
+    ".github/workflows/release-oprf-node.yml": {"push"},
+}
 
 CRATES = (
     "authenticator", "core", "flamingo", "issuer", "primitives", "proof", "registries", "rp",
@@ -33,11 +39,16 @@ RELEASE_TAG = re.compile(rf"({'|'.join(PRODUCTS)})-v({VERSION})")
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("prepare", "sign"))
-    parser.add_argument("directory", type=Path)
+    parser.add_argument("operation", choices=("prepare", "verify-approval", "sign"))
+    parser.add_argument("directory", type=Path, nargs="?", default=Path("signed"))
     args = parser.parse_args()
     if args.operation == "prepare":
         prepare(os.environ["RELEASE_TAG"], os.environ["GITHUB_SHA"], args.directory)
+    elif args.operation == "verify-approval":
+        verify_approval(
+            args.directory, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_ACTOR_ID"],
+            os.environ["GITHUB_ACTOR"], os.environ["RELEASE_SOURCE_RUN"],
+        )
     else:
         sign(
             args.directory,
@@ -45,6 +56,46 @@ def main():
             os.environ["RELEASE_PQC_KEY_ARN"],
             os.environ["RELEASE_PQC_PUBLIC_KEY_SHA256"],
         )
+
+
+def verify_approval(output, run_id, actor_id, actor, source_run):
+    if not re.fullmatch(r"[1-9][0-9]*", run_id) or not re.fullmatch(r"[1-9][0-9]*", actor_id):
+        raise ValueError("Invalid signing workflow identity")
+    excluded_reviewers = {int(actor_id)}
+    if source_run:
+        match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", source_run)
+        if not match:
+            raise ValueError("Expected a numeric release run ID and attempt")
+        origin, attempt = match.groups()
+        release = json.loads(command("gh", "api", f"repos/{REPOSITORY}/actions/runs/{origin}/attempts/{attempt}"))
+        workflow = release["path"].split("@", 1)[0]
+        manifest = json.loads((output / MANIFEST).read_bytes())
+        source_ref = (
+            "main" if workflow in {".github/workflows/release-crates.yml", ".github/workflows/release-circuit-artifacts.yml"}
+            else manifest["tag"]
+        )
+        if (
+            release["id"] != int(origin) or release["run_attempt"] != int(attempt)
+            or release["repository"]["full_name"] != REPOSITORY
+            or release["head_repository"]["full_name"] != REPOSITORY
+            or release["event"] not in AUTOMATIC_SOURCES.get(workflow, set())
+            or release["head_sha"] != manifest["source_commit"] or release["head_branch"] != source_ref
+        ):
+            raise ValueError("Automatic signing source does not match the prepared release")
+        excluded_reviewers.update((release["actor"]["id"], release["triggering_actor"]["id"]))
+    elif actor.endswith("[bot]"):
+        raise ValueError("Automated signing requires the originating release run")
+
+    # GitHub's self-review check sees the bot that dispatched an automatic run.
+    # Check the originating run's actors as well before obtaining signing credentials.
+    approvals = json.loads(command("gh", "api", f"repos/{REPOSITORY}/actions/runs/{run_id}/approvals"))
+    reviewers = {
+        approval["user"]["id"] for approval in approvals
+        if approval["state"] == "approved"
+        and any(env["name"] == "release-signing" for env in approval["environments"])
+    }
+    if not reviewers or reviewers & excluded_reviewers:
+        raise ValueError("Release signing requires approval from an independent release-signing reviewer")
 
 
 def prepare(tag, approved_commit, output):
