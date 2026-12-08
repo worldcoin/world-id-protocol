@@ -54,10 +54,12 @@ container by the manifest's exact OCI digest.
    Use the dedicated key's immutable ARN and independently distribute the
    corresponding public-key fingerprint.
 2. Starting with the next release, dispatch **Sign release** from `main` with the tag after publication.
-   A separate reviewer approves the signing job. The workflow verifies the
-   release subjects, signs and attests the manifest, and reads back the uploaded
-   bundle by digest. A failed signing run can be retried without rebuilding the
-   release. Reruns can move the bundle's discovery tag to a new digest.
+   The preparation job verifies the release subjects and shows the exact commit,
+   artifact digests, and manifest SHA-256 in the workflow run summary. A separate
+   reviewer checks that summary before approving the signing job. The job signs
+   the prepared manifest, attests it, and reads back the uploaded bundle by
+   digest. A failed signing run can be retried without rebuilding the release.
+   Reruns can move the bundle's discovery tag to a new digest.
 3. On the first run, make the new signature package public in GHCR and verify
    anonymous retrieval. Record the bundle digest in the release handoff.
 

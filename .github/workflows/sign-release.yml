@@ -15,35 +15,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  sign:
-    name: Verify and sign release
+  prepare:
+    name: Resolve release subjects for approval
     if: github.repository == 'worldcoin/world-id-protocol' && github.ref == 'refs/heads/main'
-    environment: release-signing
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     permissions:
       contents: read
-      id-token: write
-      attestations: write
-      packages: write
+      attestations: read
+      packages: read
+    outputs:
+      manifest_sha256: ${{ steps.manifest.outputs.sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ inputs.tag }}
-      RELEASE_PQC_KEY_ARN: ${{ vars.RELEASE_PQC_KEY_ARN }}
-      RELEASE_PQC_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PQC_PUBLIC_KEY_SHA256 }}
-      AWS_RETRY_MODE: standard
-      AWS_MAX_ATTEMPTS: '2'
     steps:
-      - name: Check signing environment configuration
-        env:
-          RELEASE_PQC_ROLE_ARN: ${{ vars.RELEASE_PQC_ROLE_ARN }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$RELEASE_PQC_ROLE_ARN" || -z "$RELEASE_PQC_KEY_ARN" || -z "$RELEASE_PQC_PUBLIC_KEY_SHA256" ]]; then
-            echo "::error::Set all three release signing variables in the release-signing environment"
-            exit 1
-          fi
-
       - name: Checkout trusted signing code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,8 +51,66 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: Verify release subjects and prepare the manifest
-        run: python3 .github/scripts/sign-release.py prepare signed
+      - name: Verify release subjects and show the manifest for review
+        id: manifest
+        run: |
+          set -euo pipefail
+          python3 .github/scripts/sign-release.py prepare signed
+          digest=$(sha256sum signed/release-manifest.json | cut -d ' ' -f 1)
+          printf 'sha256=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          {
+            printf 'Manifest SHA-256: %s\n\n' "$digest"
+            sed 's/^/    /' signed/release-manifest.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Store the reviewed manifest
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-manifest-${{ github.run_attempt }}
+          path: |
+            signed/release-manifest.json
+            signed/release-checksums.sha512
+          if-no-files-found: error
+
+  sign:
+    name: Sign reviewed manifest
+    needs: prepare
+    environment: release-signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      packages: write
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      RELEASE_PQC_KEY_ARN: ${{ vars.RELEASE_PQC_KEY_ARN }}
+      RELEASE_PQC_PUBLIC_KEY_SHA256: ${{ vars.RELEASE_PQC_PUBLIC_KEY_SHA256 }}
+      AWS_RETRY_MODE: standard
+      AWS_MAX_ATTEMPTS: '2'
+    steps:
+      - name: Check signing environment configuration
+        env:
+          RELEASE_PQC_ROLE_ARN: ${{ vars.RELEASE_PQC_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$RELEASE_PQC_ROLE_ARN" || -z "$RELEASE_PQC_KEY_ARN" || -z "$RELEASE_PQC_PUBLIC_KEY_SHA256" ]]; then
+            echo "::error::Set all three release signing variables in the release-signing environment"
+            exit 1
+          fi
+
+      - name: Checkout trusted signing code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the reviewed manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id }}
+          path: signed
 
       - name: Assume the release signing role
         uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
@@ -75,6 +120,8 @@ jobs:
           role-duration-seconds: 900
 
       - name: Sign release checksums with ML-DSA-65
+        env:
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
         run: python3 .github/scripts/sign-release.py sign signed
 
       - name: Attest the same release manifest
@@ -82,6 +129,18 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: signed/release-manifest.json
+
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: 1.4.0
+
+      - name: Authenticate to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
 
       - name: Publish and verify the detached signature bundle
         env:
