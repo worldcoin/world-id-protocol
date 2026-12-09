@@ -12367,7 +12367,7 @@ dependencies = [
  "ark-serialize 0.6.0",
  "axum",
  "backon",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bhttp",
  "ciborium",
  "eyre",
@@ -12460,7 +12460,7 @@ dependencies = [
 name = "world-id-flamingo"
 version = "0.28.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "coset",
  "hex",
  "jose-jwk",
@@ -12798,7 +12798,7 @@ dependencies = [
 name = "world-id-rp"
 version = "0.28.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "pontifex",
  "serde_json",
  "sha2 0.11.0",
