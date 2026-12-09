@@ -126,31 +126,39 @@ mod oprf_query_proof {
 # Public inputs
 ";
 
-    /// The circuit's ABI: public inputs in `main` order, then the private ones.
+    /// The circuit's public inputs, in `main` order.
     #[derive(Serialize)]
-    struct ProverToml {
+    struct PublicInputs {
         merkle_root: String,
         depth: String,
         rp_id: String,
         action: String,
         nonce: String,
+    }
+
+    /// The circuit's private inputs; TOML puts the `account` table after `beta`.
+    #[derive(Serialize)]
+    struct PrivateInputs {
         beta: String,
         account: AccountInputs,
     }
 
     fn render(input: &QueryProofCircuitInput<TREE_DEPTH>) -> String {
-        let prover_toml = ProverToml {
+        let public = PublicInputs {
             merkle_root: decimal(input.merkle_root),
             depth: decimal(input.depth),
             rp_id: decimal(input.rp_id),
             action: decimal(input.action),
             nonce: decimal(input.nonce),
+        };
+        let private = PrivateInputs {
             beta: decimal(input.beta),
             account: AccountInputs::of_query(input),
         };
         format!(
-            "{HEADER}{}",
-            toml::to_string_pretty(&prover_toml).expect("fixture serializes to TOML")
+            "{HEADER}{}\n# Private inputs\n{}",
+            toml::to_string_pretty(&public).expect("fixture serializes to TOML"),
+            toml::to_string_pretty(&private).expect("fixture serializes to TOML")
         )
     }
 
@@ -175,10 +183,23 @@ mod oprf_query_proof {
             workspace_path("circom/OPRFQueryGraph.bin"),
         )
         .expect("circom query material loads");
-        // Witness index 0 is the constant one; the circuit's outputs follow.
-        let witness = material
-            .generate_witness(&input)
-            .expect("circom accepts the fixture");
-        assert_eq!([decimal(witness[1]), decimal(witness[2])], Q);
+        // Witness generation does not check the constraints, so the fixture is proved and verified.
+        let (proof, public_inputs) = material
+            .generate_proof(&input, &mut rand::thread_rng())
+            .expect("circom proves the fixture");
+        material
+            .verify_proof(&proof, &public_inputs)
+            .expect("the circom proof verifies");
+        let expected = [
+            Q[0].to_string(),
+            Q[1].to_string(),
+            decimal(input.merkle_root),
+            decimal(input.depth),
+            decimal(input.rp_id),
+            decimal(input.action),
+            decimal(input.nonce),
+        ];
+        let public_inputs: Vec<String> = public_inputs.into_iter().map(decimal).collect();
+        assert_eq!(public_inputs, expected);
     }
 }

@@ -9,6 +9,8 @@ depth = "30"
 rp_id = "42"
 action = "7"
 nonce = "1234567890"
+
+# Private inputs
 beta = "13579"
 
 [account]

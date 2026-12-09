@@ -17,13 +17,13 @@ fn main(
     // `depth` stays a public input for the circom interface; WIP-100 fixes it.
     assert(depth == MERKLE_DEPTH as Field, "depth must be 30");
 
-    let query = oprf::query_digest(account.leaf_index, rp_id, action);
-    let _ = authentication::verify(merkle_root, query, account);
+    let blinded = oprf::query(account.leaf_index, rp_id, action, beta);
+    let _ = authentication::verify(merkle_root, blinded.query(), account);
 
     // `nonce` is otherwise unused, as in circom's `nonce * nonce`.
     utils::pin(nonce);
 
-    oprf::blinded_query(query, beta).q()
+    blinded.q()
 }
 
 mod tests {
@@ -31,6 +31,7 @@ mod tests {
     use poseidon2::bn254::permutation;
     use world_id_components::{
         constants::{MERKLE_DEPTH, NUM_KEYS},
+        merkle::{compute_merkle_root, key_set_commitment},
         types::{AccountInputs, PublicKey, Signature},
     };
 
@@ -161,6 +162,16 @@ mod tests {
             account(),
             BETA,
         );
+    }
+
+    /// The signed query binds `leaf_index`: the fixture's signature does not verify for leaf 2,
+    /// even under the root of leaf 2.
+    #[test(should_fail_with = "invalid authorization signature")]
+    fn test_main_rejects_another_leaf_index() {
+        let mut account = account();
+        account.leaf_index = 2;
+        let root = compute_merkle_root(key_set_commitment(account.user_pk), 2, account.siblings);
+        let _ = main(root, DEPTH, RP_ID, ACTION, NONCE, account, BETA);
     }
 
     #[test(should_fail_with = "leaf_index must not be zero")]
