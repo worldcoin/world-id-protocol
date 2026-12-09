@@ -99,7 +99,7 @@ pub use signer::Signer;
 pub mod request;
 #[cfg(feature = "protocol")]
 pub use request::{
-    ConstraintExpr, ConstraintKind, ConstraintNode, EmbeddingSimilarityParams,
+    Attestation, ConstraintExpr, ConstraintKind, ConstraintNode, EmbeddingSimilarityParams,
     EmbeddingSimilarityResponseItem, MAX_CONSTRAINT_NODES, ProofRequest, ProofResponse, ProofType,
     RequestItem, RequestVersion, ResponseItem, ValidationError,
 };
