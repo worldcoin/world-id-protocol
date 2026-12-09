@@ -37,14 +37,15 @@ fn main(
     // `depth` stays a public input for the circom interface; WIP-100 fixes it.
     assert(depth == MERKLE_DEPTH as Field, "depth must be 30");
 
-    let query = oprf::query_digest(account.leaf_index, rp_id, action);
-    let leaf_index = authentication::verify(merkle_root, query, account);
+    let blinded = oprf::query(account.leaf_index, rp_id, action, beta);
+    let leaf_index = authentication::verify(merkle_root, blinded.query(), account);
 
     let public = CredentialPublic {
         cred_pk,
         issuer_schema_id,
         genesis_issued_at_min: cred_genesis_issued_at_min,
     };
+    // `current_timestamp` is range-checked to 32 bits (WIP-100 §6.2), where circom allows 64.
     let _ = credential::verify(
         public,
         issuer_version,
@@ -59,10 +60,9 @@ fn main(
     utils::pin(signal_hash);
     utils::pin(nonce);
 
-    let blinded = oprf::blinded_query(query, beta);
     oprf::nullifier(
         blinded,
-        oprf_pk,
+        PublicKey { x: oprf_pk[0], y: oprf_pk[1] },
         dlog_e,
         dlog_s,
         oprf_response,
@@ -440,6 +440,81 @@ mod tests {
     fn test_main_rejects_a_non_canonical_dlog_s() {
         let mut i = fixture();
         i.dlog_s += 2736030358979909402780800718157159386076813972158567259200215660948447373041;
+        let _ = run(i);
+    }
+
+    // SECTION: edge cases
+
+    #[test(should_fail_with = "invalid authorization signature")]
+    fn test_main_rejects_another_rp_id() {
+        let mut i = fixture();
+        i.rp_id += 1;
+        let _ = run(i);
+    }
+
+    /// The fixture's `associated_data_hash` is `0`, so a nonzero one shows the signature covers it.
+    #[test(should_fail_with = "invalid credential signature")]
+    fn test_main_rejects_another_associated_data_hash() {
+        let mut i = fixture();
+        i.credential.associated_data_hash = 1;
+        let _ = run(i);
+    }
+
+    #[test(should_fail_with = "invalid credential signature")]
+    fn test_main_rejects_another_credential_id() {
+        let mut i = fixture();
+        i.credential.id += 1;
+        let _ = run(i);
+    }
+
+    #[test(should_fail_with = "invalid credential signature")]
+    fn test_main_rejects_another_sub_blinding_factor() {
+        let mut i = fixture();
+        i.credential.sub_blinding_factor += 1;
+        let _ = run(i);
+    }
+
+    #[test(should_fail_with = "call to assert_max_bit_size")]
+    fn test_main_rejects_a_minimum_of_2_pow_64() {
+        let mut i = fixture();
+        i.cred_genesis_issued_at_min = 0x10000000000000000;
+        let _ = run(i);
+    }
+
+    #[test(should_fail_with = "Public key cannot be identity")]
+    fn test_main_rejects_an_identity_issuer_key() {
+        let mut i = fixture();
+        i.cred_pk = PublicKey { x: 0, y: 1 };
+        let _ = run(i);
+    }
+
+    #[test(should_fail)]
+    fn test_main_rejects_a_small_order_issuer_key() {
+        let mut i = fixture();
+        i.cred_pk = PublicKey { x: 0, y: -1 };
+        let _ = run(i);
+    }
+
+    /// The inputs the Rust prover passes without a session.
+    #[test]
+    fn test_main_accepts_no_session_with_a_zero_blinder() {
+        let mut i = fixture();
+        i.id_commitment = 0;
+        i.id_commitment_r = 0;
+        assert_eq(run(i), NULLIFIER);
+    }
+
+    #[test(should_fail_with = "call to assert_max_bit_size")]
+    fn test_main_rejects_a_non_canonical_beta() {
+        let mut i = fixture();
+        i.beta += 2736030358979909402780800718157159386076813972158567259200215660948447373041;
+        let _ = run(i);
+    }
+
+    #[test(should_fail_with = "Challenge verification failed")]
+    fn test_main_rejects_a_wrong_dlog_s() {
+        let mut i = fixture();
+        i.dlog_s += 1;
         let _ = run(i);
     }
 }

@@ -6,7 +6,7 @@
 - `flamingo-token/` — Library verifying a WIP-201 Flamingo Token inside a circuit that keeps it private (WIP-201 §4.8, checks 2 and 3). **🚧 Unaudited, in active development.**
 - `ownership-proof/` — Proof of Ownership (WIP-103).
 - `oprf-query-proof/` — OPRF Query Proof, the Noir port of `circom/main/OPRFQueryProof.circom` on the WIP-100 components. Same public inputs in the same order, minus `depth`, which WIP-100 fixes at 30; `leaf_index` must be nonzero, and the output `q` follows the inputs, where circom puts it first. **🚧 Unaudited.**
-- `oprf-nullifier-proof/` — OPRF Nullifier Proof, the Noir port of `circom/main/OPRFNullifierProof.circom` on the WIP-100 components. Same public inputs in the same order; `depth` must be 30, and `oprf_pk` must be in the prime-order subgroup. **🚧 Unaudited.**
+- `oprf-nullifier-proof/` — OPRF Nullifier Proof, the Noir port of `circom/main/OPRFNullifierProof.circom` on the WIP-100 components. Same public inputs in the same order; `depth` must be 30, `leaf_index` nonzero, `oprf_pk` in the prime-order subgroup, `current_timestamp` below 2^32 and `cred_genesis_issued_at_min` below 2^64, and the output `nullifier` follows the inputs, where circom puts it first. **🚧 Unaudited.**
 - `embedding-similarity/` — WIP-202 Proof of Embedding Similarity over a WIP-201 Flamingo Token. **🚧 Unaudited, in active development.**
 - `authenticator-assertion/` — WIP-106 Trust Anchor Key Token (`BabyJubJub-EdDSA-Poseidon2`) and Authenticator Assertion Token (`ES256`) verification. **🚧 Warning. This is WIP and in active development, things may change significantly.**
 

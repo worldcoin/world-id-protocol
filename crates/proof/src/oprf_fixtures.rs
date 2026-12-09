@@ -448,11 +448,15 @@ mod oprf_nullifier_proof {
         .expect("circom nullifier material loads");
         for with_session in [true, false] {
             let input = oprf_nullifier_fixture(with_session);
-            // Witness index 0 is the constant one; the circuit's output follows.
-            let witness = material
-                .generate_witness(&input)
-                .expect("circom accepts the fixture");
-            assert_eq!(decimal(witness[1]), NULLIFIER);
+            // Witness generation does not check the constraints, so the fixture is proved and
+            // verified. The nullifier is circom's first public output.
+            let (proof, public_inputs) = material
+                .generate_proof(&input, &mut rand::thread_rng())
+                .expect("circom proves the fixture");
+            material
+                .verify_proof(&proof, &public_inputs)
+                .expect("the circom proof verifies");
+            assert_eq!(decimal(public_inputs[0]), NULLIFIER);
         }
     }
 }
