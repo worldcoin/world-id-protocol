@@ -145,8 +145,9 @@ pub fn generate_oprf_query_proof_with_prover(
 
 /// Verifies a Noir OPRF query proof using artifacts from the provided source.
 ///
-/// The caller must take `merkle_root` from the `WorldIDRegistry` (WIP-100 §6.7); the proof does
-/// not check it.
+/// The proof does not check its public inputs against outside state. The caller must check, as
+/// WIP-100 §6.7 requires, that `merkle_root` is a root the `WorldIDRegistry` accepts and has not
+/// expired, and pass the `rp_id`, `action` and `nonce` of its own request.
 ///
 /// # Errors
 /// Returns an error if Noir artifacts cannot be loaded, the proof bytes are malformed,
@@ -165,6 +166,8 @@ pub fn verify_oprf_query_proof(
 }
 
 /// Verifies a Noir OPRF query proof using the provided verifier.
+///
+/// The caller must check the public inputs as [`verify_oprf_query_proof`] describes.
 ///
 /// # Errors
 /// Returns an error if the proof bytes are malformed or verification fails.
@@ -286,7 +289,10 @@ mod tests {
         // Five public parameters and the two coordinates of `q`.
         assert_eq!(prover.r1cs.num_public_inputs, 7);
         assert_eq!(verifier.r1cs.num_public_inputs, 7);
-        assert_eq!(verifier.r1cs.hash(), prover.r1cs.hash());
+        let r1cs_hash = prover.r1cs.hash();
+        assert_eq!(verifier.r1cs.hash(), r1cs_hash);
+        assert_eq!(prover.whir_for_witness.r1cs_hash, r1cs_hash);
+        assert_eq!(verifier.whir_for_witness.unwrap().r1cs_hash, r1cs_hash);
     }
 
     #[test]
@@ -322,5 +328,56 @@ mod tests {
         let err = verify_oprf_query_proof(&other_q, merkle_root, rp_id, action, nonce, &artifacts)
             .unwrap_err();
         assert!(matches!(err, ProofError::Verification(_)));
+
+        let mut tampered = proof;
+        tampered.proof.narg_string[0] ^= 0x01;
+        let err = verify_oprf_query_proof(&tampered, merkle_root, rp_id, action, nonce, &artifacts)
+            .unwrap_err();
+        assert!(matches!(err, ProofError::Verification(_)));
+    }
+
+    #[test]
+    fn test_wasm_prover_path_outputs_the_pinned_q() {
+        let input = oprf_query_fixture();
+        let expected = public_inputs(
+            input.merkle_root.into(),
+            input.rp_id.into(),
+            input.action.into(),
+            input.nonce.into(),
+            &pinned_q(),
+        );
+
+        let noir_proof = provekit::prove_on_the_wasm_path(
+            include_bytes!(concat!(env!("OUT_DIR"), "/oprf_query_proof.pkp")),
+            input.into_witness().unwrap(),
+        );
+        assert_eq!(noir_proof.public_inputs.0, expected.map(|input| *input));
+
+        let mut verifier = EmbeddedZkArtifacts.oprf_query_verifier().unwrap();
+        provekit::verify(&mut verifier, &expected, &noir_proof.whir_r1cs_proof)
+            .expect("the wasm32 proof verifies");
+    }
+
+    #[test]
+    fn test_generate_rejects_an_invalid_input_before_proving() {
+        let mut input = oprf_query_fixture();
+        input.mt_index = 0u64.into();
+
+        let err = generate_oprf_query_proof(input, &EmbeddedZkArtifacts).unwrap_err();
+        assert!(matches!(
+            err,
+            ProofError::ProofInputError(ProofInputError::ValueMustNotBeZero { name: "leaf_index" })
+        ));
+    }
+
+    /// The pre-checks are bypassed, so the compiled circuit itself must reject `leaf_index` 0.
+    #[test]
+    fn test_compiled_circuit_rejects_leaf_index_zero() {
+        let mut input = oprf_query_fixture();
+        input.mt_index = 0u64.into();
+
+        let prover = EmbeddedZkArtifacts.oprf_query_prover().unwrap();
+        let err = provekit::prove(prover, input.into_witness().unwrap()).unwrap_err();
+        assert!(matches!(err, ProofError::GenerationError(_)));
     }
 }
