@@ -80,6 +80,8 @@ impl EmbeddingSimilarityParams {
 pub struct EmbeddingSimilarityResponseItem {
     /// The `identifier` of the request's single [`RequestItem`](super::RequestItem).
     pub identifier: String,
+    /// The `issuer_schema_id` of the proven Credential, equal to the request item's.
+    pub issuer_schema_id: u64,
     /// The proof and the public inputs the prover chose. Nested rather than flattened: ProveKit
     /// encodes the proof by whether the format is human-readable, which flattening hides.
     pub proof: EmbeddingSimilarityProof,

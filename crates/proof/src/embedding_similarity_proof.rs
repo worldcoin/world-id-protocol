@@ -1,7 +1,9 @@
 //! WIP-202: Proof of Embedding Similarity using ProveKit (Noir circuit backend).
 //!
-//! Proves that a WIP-201 Flamingo Token compared a live capture against the PCP thumbnail
-//! committed to by the World ID's PoH Credential, and that the World ID authorized the token.
+//! Proves that a WIP-201 Flamingo Token compared a live capture against the image committed to by
+//! the World ID's Credential, and that the World ID authorized the token. The Credential is the PoH
+//! Credential, whose `hashes.json` lists the PCP thumbnail, or temporarily the Selfie Check
+//! Credential, whose associated data holds the face image.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -11,8 +13,8 @@ use ark_ff::PrimeField as _;
 use provekit_common::{InputMap, InputValue, NoirElement};
 use world_id_flamingo::{FlamingoAatClaims, FlamingoClaims, pipeline_type_hash};
 use world_id_primitives::{
-    Credential, CredentialVersion, EdDSAPublicKey, FieldElement, ProofRequest, ProofType,
-    SessionRef, TREE_DEPTH,
+    Credential, CredentialVersion, EdDSAPublicKey, FieldElement, POH_ISSUER_SCHEMA_ID,
+    ProofRequest, ProofType, SELFIE_CHECK_ISSUER_SCHEMA_ID, SessionRef, TREE_DEPTH,
     authenticator::oprf_query_digest,
     authenticator_assertion::AatPublicValues,
     poseidon::{self, ds},
@@ -23,8 +25,11 @@ use world_id_primitives::{
 use crate::{
     NoirCircuitInput, NoirRepresentable as _, ProofError,
     artifacts::ZkArtifactSource,
-    circuit_inputs::{EmbeddingSimilarityCircuitInput, EmbeddingSimilarityRequestInputs},
+    circuit_inputs::{
+        CredentialBinding, EmbeddingSimilarityCircuitInput, EmbeddingSimilarityRequestInputs,
+    },
     error::ProofInputError,
+    face_binding::{IMAGE_INDEX, NUM_FOLD_VALUES, associated_data_hash_of},
     noir_components::{
         account_inputs, check_account_input_validity, credential_inputs, public_key, signature,
     },
@@ -43,10 +48,153 @@ pub(crate) const CHUNK_SLOTS: usize = MAX_HASHES_JSON_BYTES.div_ceil(CHUNK_BYTES
 pub(crate) const THUMBNAIL_KEY: &[u8] = b"\"thumbnail.png\":\"";
 /// Hex digits of a SHA-256 digest.
 pub(crate) const DIGEST_HEX_LEN: usize = 64;
-/// The WIP-201 pipeline type WIP-202 requires (`PIPELINE_TYPE` in the circuit holds its hash).
+/// The WIP-201 pipeline type WIP-202 requires for the PoH Credential (`PIPELINE_TYPE` in the
+/// circuit holds its hash).
 pub const PIPELINE_TYPE: &str = "WORLD-ID/WIP-202/FLAMINGO-TYPE/V1<3>(credential_thumbnail#sha256,live_capture#sha256,challenge#sha256?,live_capture_evidence*)";
+/// The WIP-201 pipeline type WIP-202 requires for the Selfie Check Credential
+/// (`FACE_PIPELINE_TYPE` in the circuit holds its hash).
+pub const FACE_PIPELINE_TYPE: &str = "WORLD-ID/WIP-202/FLAMINGO-FACE-TYPE/V1<3>(credential_image#hvar,live_capture#sha256,challenge#sha256?,live_capture_evidence*)";
 /// Credential claim holding the `hashes.json` commitment.
 pub(crate) const CLAIM_INDEX: usize = 0;
+
+/// The pipeline type a proof for the Credential `issuer_schema_id` requires, or `None` for a
+/// Credential WIP-202 does not prove.
+#[must_use]
+pub const fn pipeline_type_for(issuer_schema_id: u64) -> Option<&'static str> {
+    match issuer_schema_id {
+        POH_ISSUER_SCHEMA_ID => Some(PIPELINE_TYPE),
+        SELFIE_CHECK_ISSUER_SCHEMA_ID => Some(FACE_PIPELINE_TYPE),
+        _ => None,
+    }
+}
+
+impl CredentialBinding {
+    /// Rejects a binding of another Credential than `issuer_schema_id`.
+    fn check_schema(&self, issuer_schema_id: u64) -> Result<(), ProofInputError> {
+        let expected = match self {
+            Self::Orb { .. } => POH_ISSUER_SCHEMA_ID,
+            Self::SelfieCheck(_) => SELFIE_CHECK_ISSUER_SCHEMA_ID,
+        };
+        if issuer_schema_id != expected {
+            return Err(ProofInputError::CredentialBindingMismatch { issuer_schema_id });
+        }
+        Ok(())
+    }
+
+    /// Checks that `credential` is of this binding's kind and commits to it, so an Authenticator
+    /// fails before spending a capture (WIP-202 §4.5 step 3).
+    ///
+    /// # Errors
+    /// - [`ProofInputError::CredentialBindingMismatch`] if `credential` is another Credential.
+    /// - [`ProofInputError::InvalidHashesJsonClaim`] or
+    ///   [`ProofInputError::InvalidFaceAssociatedDataHash`] if it does not commit to the binding.
+    /// - [`ProofInputError::InvalidFaceAssociatedData`] if the face data cannot be hashed.
+    pub fn check_credential(&self, credential: &Credential) -> Result<(), ProofInputError> {
+        self.check_schema(credential.issuer_schema_id)?;
+        self.resolve()?
+            .check_commitment(&credential.claims, credential.associated_data_commitment)
+    }
+
+    /// The binding with the Selfie Check fold computed, once per proof.
+    fn resolve(&self) -> Result<ResolvedBinding<'_>, ProofInputError> {
+        Ok(match self {
+            Self::Orb { hashes_json } => ResolvedBinding::Orb { hashes_json },
+            Self::SelfieCheck(face) => ResolvedBinding::SelfieCheck {
+                values: face.fold_values()?,
+            },
+        })
+    }
+}
+
+/// A [`CredentialBinding`] with the values the proof derives from it.
+// A short-lived local per proof, so its size does not matter.
+#[expect(clippy::large_enum_variant)]
+enum ResolvedBinding<'a> {
+    Orb {
+        hashes_json: &'a [u8],
+    },
+    SelfieCheck {
+        values: [FieldElement; NUM_FOLD_VALUES],
+    },
+}
+
+/// The `hashes_json`, `face_values` and `credential_image_hash` circuit inputs.
+type BindingWitness = [(&'static str, InputValue); 3];
+
+impl ResolvedBinding<'_> {
+    /// The pipeline type of the Credential.
+    const fn pipeline_type(&self) -> &'static str {
+        match self {
+            Self::Orb { .. } => PIPELINE_TYPE,
+            Self::SelfieCheck { .. } => FACE_PIPELINE_TYPE,
+        }
+    }
+
+    /// The token's `entry_hash_0`: the thumbnail digest in `hashes.json`, or `Hb` of the face image.
+    fn credential_image_hash(&self) -> Result<FieldElement, ProofInputError> {
+        match self {
+            Self::Orb { hashes_json } => Ok(thumbnail_digest(hashes_json)?.1),
+            Self::SelfieCheck { values } => Ok(values[IMAGE_INDEX]),
+        }
+    }
+
+    /// The binding's circuit inputs. The other Credential's inputs are zero.
+    fn witness(&self) -> Result<BindingWitness, ProofInputError> {
+        let zero = || FieldElement::ZERO.into_noir_value();
+        let zeros = |n: usize| InputValue::Vec((0..n).map(|_| zero()).collect());
+        Ok(match self {
+            Self::Orb { hashes_json } => [
+                ("hashes_json", hashes_json_inputs(hashes_json)?),
+                ("face_values", zeros(NUM_FOLD_VALUES - 1)),
+                ("credential_image_hash", zero()),
+            ],
+            Self::SelfieCheck { values } => {
+                let face_values = values
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != IMAGE_INDEX)
+                    .map(|(_, v)| v.into_noir_value())
+                    .collect();
+                let hashes_json = BTreeMap::from([
+                    ("chunks".to_owned(), zeros(CHUNK_SLOTS)),
+                    ("len".to_owned(), zero()),
+                    ("digest_offset".to_owned(), zero()),
+                ]);
+                [
+                    ("hashes_json", InputValue::Struct(hashes_json)),
+                    ("face_values", InputValue::Vec(face_values)),
+                    (
+                        "credential_image_hash",
+                        values[IMAGE_INDEX].into_noir_value(),
+                    ),
+                ]
+            }
+        })
+    }
+
+    /// Rejects a binding the Credential does not commit to (WIP-202 constraint 3).
+    fn check_commitment(
+        &self,
+        claims: &[FieldElement],
+        associated_data_hash: FieldElement,
+    ) -> Result<(), ProofInputError> {
+        match self {
+            Self::Orb { hashes_json } => {
+                let claim = hash_bytes_to_field_element(ds::CLAIMS_HASH_V1, hashes_json)
+                    .map_err(|_| ProofInputError::InvalidHashesJsonClaim)?;
+                if claims.get(CLAIM_INDEX) != Some(&claim) {
+                    return Err(ProofInputError::InvalidHashesJsonClaim);
+                }
+            }
+            Self::SelfieCheck { values } => {
+                if associated_data_hash_of(values) != associated_data_hash {
+                    return Err(ProofInputError::InvalidFaceAssociatedDataHash);
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Loads an embedding similarity prover from a reader containing PKP bytes.
 ///
@@ -191,9 +339,10 @@ impl EmbeddingSimilarityRequestInputs {
 /// The WIP-201 digest of the Flamingo Token the circuit verifies.
 fn token_digest<const MAX_DEPTH: usize>(
     inputs: &EmbeddingSimilarityCircuitInput<MAX_DEPTH>,
+    binding: &ResolvedBinding<'_>,
 ) -> Result<FieldElement, ProofInputError> {
     let request = &inputs.request;
-    let (_, credential_digest) = thumbnail_digest(&inputs.hashes_json)?;
+    let credential_digest = binding.credential_image_hash()?;
     Ok(FlamingoClaims {
         now: inputs.now,
         entry_hashes: [
@@ -213,7 +362,7 @@ fn token_digest<const MAX_DEPTH: usize>(
                 | (u64::from(aat.authenticator_meta) << 52),
         }),
         engine_config_hash: inputs.engine_config_hash,
-        pipeline_type: pipeline_type_hash(PIPELINE_TYPE),
+        pipeline_type: pipeline_type_hash(binding.pipeline_type()),
         strictness: inputs.strictness,
         billing_nullifier: inputs.billing_nullifier,
     }
@@ -255,11 +404,22 @@ pub fn flamingo_nonce(rp_nonce: FieldElement, nonce_salt: FieldElement) -> Field
 pub fn check_embedding_similarity_input_validity<const MAX_DEPTH: usize>(
     inputs: &EmbeddingSimilarityCircuitInput<MAX_DEPTH>,
 ) -> Result<(), ProofInputError> {
+    checked_binding_witness(inputs).map(|_| ())
+}
+
+/// [`check_embedding_similarity_input_validity`], returning the binding's circuit inputs it
+/// derived on the way.
+fn checked_binding_witness<const MAX_DEPTH: usize>(
+    inputs: &EmbeddingSimilarityCircuitInput<MAX_DEPTH>,
+) -> Result<BindingWitness, ProofInputError> {
     let request = &inputs.request;
     let leaf_index = inputs.inclusion_proof.leaf_index;
 
-    // 1. `hashes.json` must fit the circuit, before its thumbnail digest is read below.
-    hashes_json_inputs(&inputs.hashes_json)?;
+    // 1. The binding must be the Credential's kind and fit the circuit, before the token's
+    // `entry_hash_0` is read from it below.
+    inputs.binding.check_schema(request.issuer_schema_id)?;
+    let binding = inputs.binding.resolve()?;
+    let witness = binding.witness()?;
 
     // 2. The AAT values must fit their claim widths, as the token library range-checks them.
     if let Some(aat) = &inputs.aat {
@@ -288,7 +448,7 @@ pub fn check_embedding_similarity_input_validity<const MAX_DEPTH: usize>(
     }
 
     // 3. The Flamingo Verifier must have signed the token.
-    let flamingo_token_digest = token_digest(inputs)?;
+    let flamingo_token_digest = token_digest(inputs, &binding)?;
     if !inputs
         .flamingo_verifier_key
         .verify(*flamingo_token_digest, &inputs.token_signature)
@@ -317,7 +477,7 @@ pub fn check_embedding_similarity_input_validity<const MAX_DEPTH: usize>(
         return Err(ProofInputError::InvalidSessionId);
     }
 
-    // 6. The issuer must have signed the World ID's PoH Credential, which must be valid.
+    // 6. The issuer must have signed the World ID's Credential, which must be valid.
     let credential = Credential {
         id: inputs.credential_id,
         version: CredentialVersion::V1,
@@ -373,14 +533,10 @@ pub fn check_embedding_similarity_input_validity<const MAX_DEPTH: usize>(
         }
     }
 
-    // 8. The Credential claim must commit to `hashes.json`.
-    let claim = hash_bytes_to_field_element(ds::CLAIMS_HASH_V1, &inputs.hashes_json)
-        .map_err(|_| ProofInputError::InvalidHashesJsonClaim)?;
-    if inputs.claims[CLAIM_INDEX] != claim {
-        return Err(ProofInputError::InvalidHashesJsonClaim);
-    }
+    // 8. The Credential must commit to the binding.
+    binding.check_commitment(&inputs.claims, inputs.associated_data_hash)?;
 
-    Ok(())
+    Ok(witness)
 }
 
 /// The live capture's hash if the proof discloses it, or `0` (WIP-202 §4.7 constraint 2).
@@ -497,6 +653,14 @@ fn public_witness(
 
 impl NoirCircuitInput for EmbeddingSimilarityCircuitInput<TREE_DEPTH> {
     fn into_witness(self) -> Result<InputMap, ProofError> {
+        let binding = self.binding.resolve()?.witness()?;
+        Ok(self.into_witness_with(binding))
+    }
+}
+
+impl EmbeddingSimilarityCircuitInput<TREE_DEPTH> {
+    /// The circuit witness, with the binding's inputs already derived.
+    fn into_witness_with(self, binding: BindingWitness) -> InputMap {
         let mut map: InputMap = public_witness(&self.request, &ProverChosen::of_input(&self))
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value))
@@ -541,7 +705,9 @@ impl NoirCircuitInput for EmbeddingSimilarityCircuitInput<TREE_DEPTH> {
             "issuer_version".into(),
             InputValue::Field(NoirElement::from(u64::from(self.issuer_version))),
         );
-        inputs.insert("hashes_json".into(), hashes_json_inputs(&self.hashes_json)?);
+        for (name, value) in binding {
+            inputs.insert(name.into(), value);
+        }
         inputs.insert("session_id_r".into(), self.session_id_r.into_noir_value());
         inputs.insert(
             "billing_action".into(),
@@ -557,7 +723,7 @@ impl NoirCircuitInput for EmbeddingSimilarityCircuitInput<TREE_DEPTH> {
         );
 
         map.insert("inputs".into(), InputValue::Struct(inputs));
-        Ok(map)
+        map
     }
 }
 
@@ -581,7 +747,7 @@ pub fn generate_embedding_similarity_proof_with_prover(
     input: EmbeddingSimilarityCircuitInput<TREE_DEPTH>,
     prover: provekit_common::Prover,
 ) -> Result<EmbeddingSimilarityProof, ProofError> {
-    check_embedding_similarity_input_validity(&input)?;
+    let binding = checked_binding_witness(&input)?;
 
     let merkle_root = input.inclusion_proof.root;
     let (
@@ -601,7 +767,7 @@ pub fn generate_embedding_similarity_proof_with_prover(
         input.aat.clone(),
         input.cred_pk.clone(),
     );
-    let proof = provekit::prove(prover, input.into_witness()?)?;
+    let proof = provekit::prove(prover, input.into_witness_with(binding))?;
 
     Ok(EmbeddingSimilarityProof {
         proof,
@@ -647,6 +813,13 @@ pub fn verify_embedding_similarity_proof_with_verifier(
     request: &EmbeddingSimilarityRequestInputs,
     verifier: &mut provekit_common::Verifier,
 ) -> Result<(), ProofError> {
+    // The circuit rejects any other schema too; this fails before the costly verification.
+    if pipeline_type_for(request.issuer_schema_id).is_none() {
+        return Err(ProofInputError::UnsupportedCredential {
+            issuer_schema_id: request.issuer_schema_id,
+        }
+        .into());
+    }
     // A `PublicKey` flattens to `x, y`, its declaration order, which `BTreeMap` order matches.
     let public_inputs: Vec<FieldElement> = public_witness(request, &ProverChosen::of_proof(proof))
         .into_iter()
@@ -808,12 +981,126 @@ mod request_inputs_tests {
 mod input_validation_tests {
     use super::*;
 
-    use crate::embedding_similarity_fixtures::{
-        embedding_similarity_billed_fixture, embedding_similarity_fixture, resign,
+    use crate::{
+        embedding_similarity_fixtures::{
+            embedding_similarity_billed_fixture, embedding_similarity_fixture,
+            embedding_similarity_selfie_fixture, resign,
+        },
+        face_binding::FaceAssociatedData,
     };
 
     fn check(input: &EmbeddingSimilarityCircuitInput<TREE_DEPTH>) -> ProofInputError {
         check_embedding_similarity_input_validity(input).unwrap_err()
+    }
+
+    fn orb_json(input: &mut EmbeddingSimilarityCircuitInput<TREE_DEPTH>) -> &mut Vec<u8> {
+        match &mut input.binding {
+            CredentialBinding::Orb { hashes_json } => hashes_json,
+            CredentialBinding::SelfieCheck(_) => panic!("not a PoH fixture"),
+        }
+    }
+
+    fn face(input: &mut EmbeddingSimilarityCircuitInput<TREE_DEPTH>) -> &mut FaceAssociatedData {
+        match &mut input.binding {
+            CredentialBinding::SelfieCheck(face) => face,
+            CredentialBinding::Orb { .. } => panic!("not a Selfie Check fixture"),
+        }
+    }
+
+    #[test]
+    fn test_accepts_the_selfie_check_fixture() {
+        check_embedding_similarity_input_validity(&embedding_similarity_selfie_fixture())
+            .expect("selfie fixture is valid");
+    }
+
+    #[test]
+    fn test_rejects_face_data_the_credential_does_not_commit_to() {
+        let mut input = embedding_similarity_selfie_fixture();
+        face(&mut input).captured_at += 1;
+        assert!(matches!(
+            check(&input),
+            ProofInputError::InvalidFaceAssociatedDataHash
+        ));
+    }
+
+    #[test]
+    fn test_rejects_another_face_image_by_the_token() {
+        let mut input = embedding_similarity_selfie_fixture();
+        face(&mut input).face_image_png.push(0);
+        assert!(matches!(
+            check(&input),
+            ProofInputError::InvalidFlamingoTokenSignature
+        ));
+    }
+
+    #[test]
+    fn test_rejects_an_empty_face_image() {
+        let mut input = embedding_similarity_selfie_fixture();
+        face(&mut input).face_image_png.clear();
+        assert!(matches!(
+            check(&input),
+            ProofInputError::InvalidFaceAssociatedData {
+                field: "face_image_png",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn test_rejects_a_binding_of_another_credential() {
+        let mut selfie_as_poh = embedding_similarity_selfie_fixture();
+        selfie_as_poh.request.issuer_schema_id = POH_ISSUER_SCHEMA_ID;
+        let mut poh_as_selfie = embedding_similarity_fixture();
+        poh_as_selfie.request.issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+        let mut other_schema = embedding_similarity_fixture();
+        other_schema.request.issuer_schema_id = 2;
+        for (input, issuer_schema_id) in [
+            (selfie_as_poh, POH_ISSUER_SCHEMA_ID),
+            (poh_as_selfie, SELFIE_CHECK_ISSUER_SCHEMA_ID),
+            (other_schema, 2),
+        ] {
+            assert!(matches!(
+                check(&input),
+                ProofInputError::CredentialBindingMismatch { issuer_schema_id: id } if id == issuer_schema_id
+            ));
+        }
+    }
+
+    #[test]
+    fn test_maps_each_credential_to_its_pipeline_type() {
+        assert_eq!(pipeline_type_for(POH_ISSUER_SCHEMA_ID), Some(PIPELINE_TYPE));
+        assert_eq!(
+            pipeline_type_for(SELFIE_CHECK_ISSUER_SCHEMA_ID),
+            Some(FACE_PIPELINE_TYPE)
+        );
+        assert_eq!(pipeline_type_for(2), None);
+    }
+
+    #[test]
+    fn test_zeroes_the_inputs_of_the_other_credential() {
+        let poh = embedding_similarity_fixture().into_witness().unwrap();
+        let selfie = embedding_similarity_selfie_fixture()
+            .into_witness()
+            .unwrap();
+        let InputValue::Struct(poh) = &poh["inputs"] else {
+            panic!()
+        };
+        let InputValue::Struct(selfie) = &selfie["inputs"] else {
+            panic!()
+        };
+        let is_zero = |value: &InputValue| match value {
+            InputValue::Field(f) => f.into_repr() == Default::default(),
+            InputValue::Vec(values) => values
+                .iter()
+                .all(|v| matches!(v, InputValue::Field(f) if f.into_repr() == Default::default())),
+            _ => false,
+        };
+        assert!(is_zero(&poh["credential_image_hash"]) && is_zero(&poh["face_values"]));
+        let InputValue::Struct(json) = &selfie["hashes_json"] else {
+            panic!()
+        };
+        assert!(json.values().all(is_zero));
+        assert!(!is_zero(&selfie["credential_image_hash"]));
     }
 
     #[test]
@@ -880,7 +1167,7 @@ mod input_validation_tests {
     #[test]
     fn test_reports_the_length_of_a_short_hashes_json_before_its_thumbnail() {
         let mut input = embedding_similarity_fixture();
-        input.hashes_json.truncate(100);
+        orb_json(&mut input).truncate(100);
         assert!(matches!(
             check(&input),
             ProofInputError::InvalidHashesJson {
@@ -1006,7 +1293,7 @@ mod input_validation_tests {
     fn test_rejects_hashes_json_the_claim_does_not_commit_to() {
         let mut input = embedding_similarity_fixture();
         // Byte 2 is in the first key, away from the thumbnail digest the token signs.
-        input.hashes_json[2] ^= 0x01;
+        orb_json(&mut input)[2] ^= 0x01;
         assert!(matches!(
             check(&input),
             ProofInputError::InvalidHashesJsonClaim
@@ -1016,8 +1303,8 @@ mod input_validation_tests {
     #[test]
     fn test_rejects_hashes_json_without_a_thumbnail() {
         let mut input = embedding_similarity_fixture();
-        let json = String::from_utf8(input.hashes_json).unwrap();
-        input.hashes_json = json.replace("thumbnail.png", "thumbnail.jpg").into_bytes();
+        let json = String::from_utf8(orb_json(&mut input).clone()).unwrap();
+        *orb_json(&mut input) = json.replace("thumbnail.png", "thumbnail.jpg").into_bytes();
         assert!(matches!(
             check(&input),
             ProofInputError::InvalidHashesJson {
@@ -1029,11 +1316,11 @@ mod input_validation_tests {
     #[test]
     fn test_rejects_an_uppercase_thumbnail_digest() {
         let mut input = embedding_similarity_fixture();
-        let (offset, _) = thumbnail_digest(&input.hashes_json).unwrap();
+        let (offset, _) = thumbnail_digest(orb_json(&mut input)).unwrap();
         let letter = (offset..offset + DIGEST_HEX_LEN)
-            .find(|&i| input.hashes_json[i].is_ascii_lowercase())
+            .find(|&i| orb_json(&mut input)[i].is_ascii_lowercase())
             .expect("a SHA-256 hex digest has a letter");
-        input.hashes_json[letter].make_ascii_uppercase();
+        orb_json(&mut input)[letter].make_ascii_uppercase();
         assert!(matches!(
             check(&input),
             ProofInputError::InvalidHashesJson {
@@ -1045,8 +1332,8 @@ mod input_validation_tests {
     #[test]
     fn test_rejects_a_thumbnail_digest_without_its_closing_quote() {
         let mut input = embedding_similarity_fixture();
-        let (offset, _) = thumbnail_digest(&input.hashes_json).unwrap();
-        input.hashes_json[offset + DIGEST_HEX_LEN] = b'0';
+        let (offset, _) = thumbnail_digest(orb_json(&mut input)).unwrap();
+        orb_json(&mut input)[offset + DIGEST_HEX_LEN] = b'0';
         assert!(matches!(
             check(&input),
             ProofInputError::InvalidHashesJson {
@@ -1058,7 +1345,7 @@ mod input_validation_tests {
     #[test]
     fn test_rejects_hashes_json_outside_the_accepted_lengths() {
         let mut input = embedding_similarity_fixture();
-        input.hashes_json.resize(MAX_HASHES_JSON_BYTES + 1, b' ');
+        orb_json(&mut input).resize(MAX_HASHES_JSON_BYTES + 1, b' ');
         assert!(matches!(
             check(&input),
             ProofInputError::InvalidHashesJson {
@@ -1080,7 +1367,8 @@ mod tests {
     use crate::{
         artifacts::embedded::EmbeddedZkArtifacts,
         embedding_similarity_fixtures::{
-            embedding_similarity_billed_fixture, embedding_similarity_fixture, resign,
+            embedding_similarity_billed_fixture, embedding_similarity_fixture,
+            embedding_similarity_selfie_fixture, resign,
         },
     };
 
@@ -1176,6 +1464,56 @@ mod tests {
         withheld.disclosed_live_capture_hash = FieldElement::ZERO;
         let err = verify_embedding_similarity_proof(&withheld, &request, &artifacts).unwrap_err();
         assert!(matches!(err, ProofError::Verification(_)));
+    }
+
+    /// A Selfie Check proof verifies for its request, and fails for the PoH Credential's.
+    #[test]
+    #[ignore = "expensive: proves the full circuit; run with --release --include-ignored"]
+    fn test_generate_and_verify_a_selfie_check_proof() {
+        let input = embedding_similarity_selfie_fixture();
+        let request = input.request.clone();
+
+        let artifacts = EmbeddedZkArtifacts;
+        let proof = generate_embedding_similarity_proof(input, &artifacts).unwrap();
+        verify_embedding_similarity_proof(&proof, &request, &artifacts)
+            .expect("a selfie check proof verifies");
+
+        let mut poh = request;
+        poh.issuer_schema_id = POH_ISSUER_SCHEMA_ID;
+        let err = verify_embedding_similarity_proof(&proof, &poh, &artifacts).unwrap_err();
+        assert!(matches!(err, ProofError::Verification(_)));
+    }
+
+    /// A request for a Credential WIP-202 does not prove fails before verification.
+    #[test]
+    fn test_verification_rejects_an_unsupported_credential() {
+        let key = eddsa_babyjubjub::EdDSAPrivateKey::from_bytes([1; 32]).public();
+        let proof = EmbeddingSimilarityProof {
+            proof: provekit_common::WhirR1CSProof {
+                narg_string: vec![],
+                hints: vec![],
+                #[cfg(debug_assertions)]
+                pattern: vec![],
+            },
+            now: 0,
+            disclosed_live_capture_hash: FieldElement::ZERO,
+            flamingo_verifier_key: key.clone(),
+            engine_config_hash: FieldElement::ZERO,
+            strictness: 1,
+            aat: None,
+            merkle_root: FieldElement::ZERO,
+            cred_pk: key,
+        };
+        let mut request = embedding_similarity_fixture().request;
+        request.issuer_schema_id = 2;
+        let err =
+            verify_embedding_similarity_proof(&proof, &request, &EmbeddedZkArtifacts).unwrap_err();
+        assert!(matches!(
+            err,
+            ProofError::ProofInputError(ProofInputError::UnsupportedCredential {
+                issuer_schema_id: 2
+            })
+        ));
     }
 
     /// [`check_embedding_similarity_input_validity`] rejects a bad input before proving.
