@@ -2,7 +2,7 @@
 
 /// Constrains `x * x` to a fresh witness, so that an otherwise unused public input appears in an
 /// opcode: noirc drops unused public inputs, which ProveKit cannot build a witness for.
-pub fn keep(x: Field) {
+pub fn pin(x: Field) {
     // Safety: the hint is only constrained to be `x * x`; nothing else reads it.
     let squared = unsafe { square(x) };
     assert(squared == x * x);
@@ -13,12 +13,12 @@ unconstrained fn square(x: Field) -> Field {
 }
 
 mod tests {
-    use super::keep;
+    use super::pin;
 
     #[test]
-    fn test_keep_accepts_any_value() {
-        keep(0);
-        keep(1234567890);
-        keep(-1);
+    fn test_pin_accepts_any_value() {
+        pin(0);
+        pin(1234567890);
+        pin(-1);
     }
 }
