@@ -35,7 +35,11 @@ fn main() -> eyre::Result<()> {
         feature = "embed-ownership-prover",
         feature = "embed-ownership-verifier",
         feature = "embed-embedding-similarity-prover",
-        feature = "embed-embedding-similarity-verifier"
+        feature = "embed-embedding-similarity-verifier",
+        feature = "embed-oprf-query-prover",
+        feature = "embed-oprf-query-verifier",
+        feature = "embed-oprf-nullifier-prover",
+        feature = "embed-oprf-nullifier-verifier"
     ))]
     if noir_artifacts::should_embed() {
         noir_artifacts::setup(&out_dir)?;
@@ -232,7 +236,11 @@ fn ark_compress_zkeys(out_dir: &Path) -> eyre::Result<()> {
     feature = "embed-ownership-prover",
     feature = "embed-ownership-verifier",
     feature = "embed-embedding-similarity-prover",
-    feature = "embed-embedding-similarity-verifier"
+    feature = "embed-embedding-similarity-verifier",
+    feature = "embed-oprf-query-prover",
+    feature = "embed-oprf-query-verifier",
+    feature = "embed-oprf-nullifier-prover",
+    feature = "embed-oprf-nullifier-verifier"
 ))]
 mod noir_artifacts {
     use std::process::Command;
@@ -256,7 +264,10 @@ mod noir_artifacts {
     }
 
     pub(super) fn should_embed() -> bool {
-        wants("OWNERSHIP") || wants("EMBEDDING_SIMILARITY")
+        wants("OWNERSHIP")
+            || wants("EMBEDDING_SIMILARITY")
+            || wants("OPRF_QUERY")
+            || wants("OPRF_NULLIFIER")
     }
 
     /// Checks that `nargo` is on PATH and is exactly [`REQUIRED_NARGO_VERSION`].
@@ -316,6 +327,24 @@ mod noir_artifacts {
                 "embedding-similarity",
                 "embedding_similarity",
                 &["world-id-components", "flamingo-token"],
+                out_dir,
+            )?;
+        }
+        if wants("OPRF_QUERY") {
+            compile(
+                &manifest_dir,
+                "oprf-query-proof",
+                "oprf_query_proof",
+                &["world-id-components"],
+                out_dir,
+            )?;
+        }
+        if wants("OPRF_NULLIFIER") {
+            compile(
+                &manifest_dir,
+                "oprf-nullifier-proof",
+                "oprf_nullifier_proof",
+                &["world-id-components"],
                 out_dir,
             )?;
         }

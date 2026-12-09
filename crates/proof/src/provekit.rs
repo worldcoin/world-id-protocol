@@ -35,9 +35,9 @@ use bn254_blackbox_solver::Bn254BlackBoxSolver;
     )
 ))]
 use provekit_common::NoirElement;
-use provekit_common::{InputMap, WhirR1CSProof};
 #[cfg(not(target_arch = "wasm32"))]
-use provekit_common::{NoirProof, PublicInputs};
+use provekit_common::PublicInputs;
+use provekit_common::{InputMap, NoirProof, WhirR1CSProof};
 use provekit_prover::Prove;
 #[cfg(not(target_arch = "wasm32"))]
 use provekit_verifier::Verify;
@@ -148,8 +148,7 @@ pub(crate) fn load_verifier_from_path(
     provekit_common::file::read(path.as_ref()).map_err(|e| eyre::eyre!(e.to_string()))
 }
 
-/// Proves `witness`. On wasm32 the witness is solved with [`solve_witness`] first, since
-/// `Prove::prove` solves it through `nargo`, which does not build there.
+/// Proves `witness`.
 ///
 /// # Errors
 /// Returns [`ProofError::GenerationError`] if witness generation or proving fails.
@@ -157,6 +156,19 @@ pub(crate) fn prove(
     prover: provekit_common::Prover,
     witness: InputMap,
 ) -> Result<WhirR1CSProof, ProofError> {
+    prove_with_public_inputs(prover, witness).map(|noir_proof| noir_proof.whir_r1cs_proof)
+}
+
+/// Proves `witness` and returns the proof with its public inputs: the circuit's public parameters,
+/// then its return values. On wasm32 the witness is solved with [`solve_witness`] first, since
+/// `Prove::prove` solves it through `nargo`, which does not build there.
+///
+/// # Errors
+/// Returns [`ProofError::GenerationError`] if witness generation or proving fails.
+pub(crate) fn prove_with_public_inputs(
+    prover: provekit_common::Prover,
+    witness: InputMap,
+) -> Result<NoirProof, ProofError> {
     provekit_common::register_ntt();
 
     #[cfg(target_arch = "wasm32")]
@@ -165,9 +177,7 @@ pub(crate) fn prove(
     let noir_proof = prover.prove_with_witness(witness);
     #[cfg(not(target_arch = "wasm32"))]
     let noir_proof = prover.prove(witness);
-    noir_proof
-        .map(|noir_proof| noir_proof.whir_r1cs_proof)
-        .map_err(|e| ProofError::GenerationError(e.to_string()))
+    noir_proof.map_err(|e| ProofError::GenerationError(e.to_string()))
 }
 
 /// Verifies `proof` against `public_inputs`, given in the order of the circuit's public

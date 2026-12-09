@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use crate::{
-    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OwnershipProver, OwnershipVerifier,
+    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OprfNullifierProver,
+    OprfNullifierVerifier, OprfQueryProver, OprfQueryVerifier, OwnershipProver, OwnershipVerifier,
     nullifier_proof::CircomGroth16Material,
 };
 
@@ -48,6 +49,30 @@ pub trait ZkArtifactSource: Send + Sync {
     fn embedding_similarity_verifier(
         &self,
     ) -> Result<EmbeddingSimilarityVerifier, error::ZkArtifactError>;
+
+    /// Loads Noir OPRF query proof prover material.
+    ///
+    /// # Errors
+    /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
+    fn oprf_query_prover(&self) -> Result<OprfQueryProver, error::ZkArtifactError>;
+
+    /// Loads Noir OPRF query proof verifier material.
+    ///
+    /// # Errors
+    /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
+    fn oprf_query_verifier(&self) -> Result<OprfQueryVerifier, error::ZkArtifactError>;
+
+    /// Loads Noir OPRF nullifier proof prover material.
+    ///
+    /// # Errors
+    /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
+    fn oprf_nullifier_prover(&self) -> Result<OprfNullifierProver, error::ZkArtifactError>;
+
+    /// Loads Noir OPRF nullifier proof verifier material.
+    ///
+    /// # Errors
+    /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
+    fn oprf_nullifier_verifier(&self) -> Result<OprfNullifierVerifier, error::ZkArtifactError>;
 }
 
 pub mod cached;
@@ -57,7 +82,11 @@ pub mod dummy;
     feature = "embed-ownership-prover",
     feature = "embed-ownership-verifier",
     feature = "embed-embedding-similarity-prover",
-    feature = "embed-embedding-similarity-verifier"
+    feature = "embed-embedding-similarity-verifier",
+    feature = "embed-oprf-query-prover",
+    feature = "embed-oprf-query-verifier",
+    feature = "embed-oprf-nullifier-prover",
+    feature = "embed-oprf-nullifier-verifier"
 ))]
 pub mod embedded;
 pub mod error;

@@ -209,4 +209,7 @@ pub enum ProofInputError {
         /// The selected key slot.
         index: u64,
     },
+    /// The Credential claims do not hash to the claims hash the Credential signature covers.
+    #[error("The credential claims do not match the claims hash.")]
+    InvalidClaimsHash,
 }
