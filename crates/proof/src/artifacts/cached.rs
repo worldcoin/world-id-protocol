@@ -3,7 +3,8 @@ use std::sync::Arc;
 use once_cell::sync::OnceCell;
 
 use crate::{
-    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OwnershipProver, OwnershipVerifier,
+    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OprfNullifierProver,
+    OprfNullifierVerifier, OprfQueryProver, OprfQueryVerifier, OwnershipProver, OwnershipVerifier,
     artifacts::{ZkArtifactError, ZkArtifactSource},
     nullifier_proof::CircomGroth16Material,
 };
@@ -17,6 +18,10 @@ pub struct CachedZkArtifactSource {
     ownership_verifier: OnceCell<OwnershipVerifier>,
     embedding_similarity_prover: OnceCell<EmbeddingSimilarityProver>,
     embedding_similarity_verifier: OnceCell<EmbeddingSimilarityVerifier>,
+    oprf_query_prover: OnceCell<OprfQueryProver>,
+    oprf_query_verifier: OnceCell<OprfQueryVerifier>,
+    oprf_nullifier_prover: OnceCell<OprfNullifierProver>,
+    oprf_nullifier_verifier: OnceCell<OprfNullifierVerifier>,
 }
 
 impl CachedZkArtifactSource {
@@ -37,6 +42,10 @@ impl CachedZkArtifactSource {
             ownership_verifier: OnceCell::new(),
             embedding_similarity_prover: OnceCell::new(),
             embedding_similarity_verifier: OnceCell::new(),
+            oprf_query_prover: OnceCell::new(),
+            oprf_query_verifier: OnceCell::new(),
+            oprf_nullifier_prover: OnceCell::new(),
+            oprf_nullifier_verifier: OnceCell::new(),
         }
     }
 }
@@ -77,6 +86,30 @@ impl ZkArtifactSource for CachedZkArtifactSource {
     ) -> Result<EmbeddingSimilarityVerifier, ZkArtifactError> {
         self.embedding_similarity_verifier
             .get_or_try_init(|| self.inner.embedding_similarity_verifier())
+            .cloned()
+    }
+
+    fn oprf_query_prover(&self) -> Result<OprfQueryProver, ZkArtifactError> {
+        self.oprf_query_prover
+            .get_or_try_init(|| self.inner.oprf_query_prover())
+            .cloned()
+    }
+
+    fn oprf_query_verifier(&self) -> Result<OprfQueryVerifier, ZkArtifactError> {
+        self.oprf_query_verifier
+            .get_or_try_init(|| self.inner.oprf_query_verifier())
+            .cloned()
+    }
+
+    fn oprf_nullifier_prover(&self) -> Result<OprfNullifierProver, ZkArtifactError> {
+        self.oprf_nullifier_prover
+            .get_or_try_init(|| self.inner.oprf_nullifier_prover())
+            .cloned()
+    }
+
+    fn oprf_nullifier_verifier(&self) -> Result<OprfNullifierVerifier, ZkArtifactError> {
+        self.oprf_nullifier_verifier
+            .get_or_try_init(|| self.inner.oprf_nullifier_verifier())
             .cloned()
     }
 }
