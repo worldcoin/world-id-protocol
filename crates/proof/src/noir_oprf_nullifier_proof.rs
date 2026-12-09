@@ -173,8 +173,14 @@ pub fn generate_oprf_nullifier_proof_with_prover(
 
 /// Verifies a Noir OPRF nullifier proof using artifacts from the provided source.
 ///
-/// The caller must take `merkle_root` from the `WorldIDRegistry` and `oprf_pk` as the RP's current
-/// OPRF key (WIP-100 §6.7); the proof does not check them.
+/// The proof does not check its public inputs against outside state. The caller must check, as
+/// WIP-100 §6.7 requires, that:
+/// 1. `merkle_root` is a root the `WorldIDRegistry` accepts and has not expired.
+/// 2. `cred_pk` is a trusted Issuer key for `issuer_schema_id`, and `cred_genesis_issued_at_min` and
+///    `current_timestamp` meet its policy.
+/// 3. `id_commitment` is nonzero and equals the other proof's session commitment, if the proof
+///    must concern the same World ID as another proof; `0` passes the circuit for any World ID.
+/// 4. `oprf_pk` is the current OPRF public key for `rp_id`.
 ///
 /// # Errors
 /// Returns an error if Noir artifacts cannot be loaded, the proof bytes are malformed,
@@ -190,6 +196,8 @@ pub fn verify_oprf_nullifier_proof(
 }
 
 /// Verifies a Noir OPRF nullifier proof using the provided verifier.
+///
+/// The caller must check the public inputs as [`verify_oprf_nullifier_proof`] describes.
 ///
 /// # Errors
 /// Returns an error if the proof bytes are malformed or verification fails.
@@ -353,6 +361,57 @@ mod input_validation_tests {
     }
 
     #[test]
+    fn test_rejects_a_current_timestamp_that_wraps_around() {
+        let mut input = oprf_noir_nullifier_fixture(true);
+        input.circuit_input.current_timestamp = -BaseField::from(1u64);
+
+        let err = check_oprf_nullifier_input_validity(&input).unwrap_err();
+        assert!(matches!(
+            err,
+            ProofInputError::ValueOutOfBounds {
+                name: "current_timestamp",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn test_rejects_a_cred_id_beyond_the_issuer_version() {
+        for cred_id in [BigInt([7, 0, 1, 0]).into(), -BaseField::from(1u64)] {
+            let mut input = oprf_noir_nullifier_fixture(true);
+            input.circuit_input.cred_id = cred_id;
+
+            let err = check_oprf_nullifier_input_validity(&input).unwrap_err();
+            assert!(matches!(
+                err,
+                ProofInputError::ValueOutOfBounds {
+                    name: "cred_id (id + issuer_version * 2^64)",
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn test_witness_rejects_credential_timestamps_beyond_64_bits() {
+        let beyond = BaseField::from(BigInt([0, 1, 0, 0]));
+        for name in ["cred_genesis_issued_at", "cred_expires_at"] {
+            let mut input = oprf_noir_nullifier_fixture(true);
+            match name {
+                "cred_genesis_issued_at" => input.circuit_input.cred_genesis_issued_at = beyond,
+                _ => input.circuit_input.cred_expires_at = beyond,
+            }
+
+            let err = input.into_witness().unwrap_err();
+            assert!(matches!(
+                err,
+                ProofError::ProofInputError(ProofInputError::ValueOutOfBounds { name: n, .. })
+                    if n == name
+            ));
+        }
+    }
+
+    #[test]
     fn test_rejects_zero_leaf_index() {
         let mut input = oprf_noir_nullifier_fixture(true);
         input.circuit_input.query_input.mt_index = 0u64.into();
@@ -391,35 +450,112 @@ mod tests {
         // Twelve public parameters, two of which are points, and the nullifier.
         assert_eq!(prover.r1cs.num_public_inputs, 15);
         assert_eq!(verifier.r1cs.num_public_inputs, 15);
-        assert_eq!(verifier.r1cs.hash(), prover.r1cs.hash());
+        let r1cs_hash = prover.r1cs.hash();
+        assert_eq!(verifier.r1cs.hash(), r1cs_hash);
+        assert_eq!(prover.whir_for_witness.r1cs_hash, r1cs_hash);
+        assert_eq!(verifier.whir_for_witness.unwrap().r1cs_hash, r1cs_hash);
     }
 
     #[test]
     fn test_generate_and_verify_oprf_nullifier_proof() {
-        let input = oprf_noir_nullifier_fixture(true);
-        let public = NoirNullifierProofPublicInputs::from(&input.circuit_input);
+        for with_session in [true, false] {
+            let input = oprf_noir_nullifier_fixture(with_session);
+            let public = NoirNullifierProofPublicInputs::from(&input.circuit_input);
 
-        let artifacts = EmbeddedZkArtifacts;
-        let proof = generate_oprf_nullifier_proof(input, &artifacts).unwrap();
-        assert_eq!(proof.nullifier, pinned_nullifier());
-        verify_oprf_nullifier_proof(&proof, &public, &artifacts)
-            .expect("OPRF nullifier proof verifies");
+            let artifacts = EmbeddedZkArtifacts;
+            let proof = generate_oprf_nullifier_proof(input, &artifacts).unwrap();
+            assert_eq!(proof.nullifier, pinned_nullifier());
+            verify_oprf_nullifier_proof(&proof, &public, &artifacts)
+                .expect("OPRF nullifier proof verifies");
 
-        let other = FieldElement::from(1u64);
-        let mut other_action = public.clone();
-        other_action.action = other;
-        let mut other_nonce = public.clone();
-        other_nonce.nonce = other;
-        let mut no_session = public.clone();
-        no_session.id_commitment = FieldElement::ZERO;
-        for tampered in [other_action, other_nonce, no_session] {
-            let err = verify_oprf_nullifier_proof(&proof, &tampered, &artifacts).unwrap_err();
+            for tampered in tampered_public_inputs(&public) {
+                let err = verify_oprf_nullifier_proof(&proof, &tampered, &artifacts).unwrap_err();
+                assert!(matches!(err, ProofError::Verification(_)));
+            }
+
+            let mut other_nullifier = proof.clone();
+            other_nullifier.nullifier = FieldElement::from(1u64);
+            let err =
+                verify_oprf_nullifier_proof(&other_nullifier, &public, &artifacts).unwrap_err();
+            assert!(matches!(err, ProofError::Verification(_)));
+
+            let mut tampered = proof;
+            tampered.proof.narg_string[0] ^= 0x01;
+            let err = verify_oprf_nullifier_proof(&tampered, &public, &artifacts).unwrap_err();
             assert!(matches!(err, ProofError::Verification(_)));
         }
+    }
 
-        let mut other_nullifier = proof.clone();
-        other_nullifier.nullifier = other;
-        let err = verify_oprf_nullifier_proof(&other_nullifier, &public, &artifacts).unwrap_err();
-        assert!(matches!(err, ProofError::Verification(_)));
+    /// `value + 1`.
+    fn bump(value: FieldElement) -> FieldElement {
+        FieldElement::from(*value + BaseField::from(1u64))
+    }
+
+    /// `public` with each of its fields changed in turn.
+    fn tampered_public_inputs(
+        public: &NoirNullifierProofPublicInputs,
+    ) -> Vec<NoirNullifierProofPublicInputs> {
+        let changes: [fn(&mut NoirNullifierProofPublicInputs); 11] = [
+            |p| p.issuer_schema_id = bump(p.issuer_schema_id),
+            |p| p.cred_pk = ark_babyjubjub::EdwardsAffine::default(),
+            |p| p.current_timestamp = bump(p.current_timestamp),
+            |p| p.cred_genesis_issued_at_min = bump(p.cred_genesis_issued_at_min),
+            |p| p.merkle_root = bump(p.merkle_root),
+            |p| p.rp_id = bump(p.rp_id),
+            |p| p.action = bump(p.action),
+            |p| p.oprf_pk = ark_babyjubjub::EdwardsAffine::default(),
+            |p| p.signal_hash = bump(p.signal_hash),
+            |p| p.nonce = bump(p.nonce),
+            |p| p.id_commitment = bump(p.id_commitment),
+        ];
+        changes
+            .into_iter()
+            .map(|change| {
+                let mut tampered = public.clone();
+                change(&mut tampered);
+                tampered
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_wasm_prover_path_outputs_the_pinned_nullifier() {
+        let input = oprf_noir_nullifier_fixture(true);
+        let public = NoirNullifierProofPublicInputs::from(&input.circuit_input);
+        let expected = public_inputs(&public, pinned_nullifier());
+
+        let noir_proof = provekit::prove_on_the_wasm_path(
+            include_bytes!(concat!(env!("OUT_DIR"), "/oprf_nullifier_proof.pkp")),
+            input.into_witness().unwrap(),
+        );
+        assert_eq!(noir_proof.public_inputs.0, expected.map(|input| *input));
+
+        let mut verifier = EmbeddedZkArtifacts.oprf_nullifier_verifier().unwrap();
+        provekit::verify(&mut verifier, &expected, &noir_proof.whir_r1cs_proof)
+            .expect("the wasm32 proof verifies");
+    }
+
+    #[test]
+    fn test_generate_rejects_an_invalid_input_before_proving() {
+        let mut input = oprf_noir_nullifier_fixture(true);
+        input.claims[2] = FieldElement::from(1u64);
+
+        let err = generate_oprf_nullifier_proof(input, &EmbeddedZkArtifacts).unwrap_err();
+        assert!(matches!(
+            err,
+            ProofError::ProofInputError(ProofInputError::InvalidClaimsHash)
+        ));
+    }
+
+    /// The pre-checks are bypassed, so the compiled circuit itself must reject claims that do not
+    /// hash to the signed claims hash.
+    #[test]
+    fn test_compiled_circuit_rejects_modified_claims() {
+        let mut input = oprf_noir_nullifier_fixture(true);
+        input.claims[2] = FieldElement::from(1u64);
+
+        let prover = EmbeddedZkArtifacts.oprf_nullifier_prover().unwrap();
+        let err = provekit::prove(prover, input.into_witness().unwrap()).unwrap_err();
+        assert!(matches!(err, ProofError::GenerationError(_)));
     }
 }

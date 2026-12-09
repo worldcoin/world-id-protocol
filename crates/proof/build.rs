@@ -23,6 +23,19 @@ fn main() -> eyre::Result<()> {
         println!("cargo:rustc-check-cfg=cfg(docsrs)");
     }
 
+    // Tests run the wasm32 prover path natively when a circuit's prover and verifier are embedded.
+    println!("cargo:rustc-check-cfg=cfg(wasm_prover_tests)");
+    let embeds = |circuit: &str| {
+        let feature = |kind: &str| env::var_os(format!("CARGO_FEATURE_EMBED_{circuit}_{kind}"));
+        feature("PROVER").is_some() && feature("VERIFIER").is_some()
+    };
+    if ["OWNERSHIP", "OPRF_QUERY", "OPRF_NULLIFIER"]
+        .into_iter()
+        .any(embeds)
+    {
+        println!("cargo:rustc-cfg=wasm_prover_tests");
+    }
+
     // Skip for docs.rs as it doesn't have network access or nargo.
     if env::var("DOCS_RS").is_ok() {
         println!("cargo:warning=Building for docs.rs, skipping circuit compilation");
