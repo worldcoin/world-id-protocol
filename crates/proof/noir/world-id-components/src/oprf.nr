@@ -1,6 +1,6 @@
 // OPRF Query and OPRF Nullifier (WIP-100 §6.4, §6.5), on TACEO `oprf-nr` v2.0.0, extracted from code
 // Least Authority audited in Jan 2026 (see the audits folder of that repository).
-use super::constants::{DS_DLOG, DS_NULLIFIER, DS_QUERY};
+use super::{constants::{DS_DLOG, DS_NULLIFIER, DS_QUERY}, types::PublicKey};
 use babyjubjub::{BabyJubJubPoint, BabyJubJubPointInSubgroup, BabyJubJubScalarFieldElement};
 use babyjubjub::hash_to_curve::encode;
 use oprf::{
@@ -9,8 +9,8 @@ use oprf::{
 };
 use poseidon2::bn254::permutation;
 
-/// The output of [`blinded_query`]. Only `blinded_query` builds it, so [`nullifier`] always gets
-/// the query and the bits of a `beta` that were checked there.
+/// The output of [`query`]. Only `query` builds it, so the `query` a circuit authenticates and
+/// [`nullifier`] uses is always the digest of its inputs, and `beta` is always checked.
 pub struct BlindedQuery {
     query: Field,
     q: BabyJubJubPointInSubgroup,
@@ -18,19 +18,22 @@ pub struct BlindedQuery {
 }
 
 impl BlindedQuery {
+    /// The query `H_4(DS_QUERY; leaf_index, rp_id, action)`, the `message` of World ID
+    /// Authentication in the Query and Uniqueness Proofs.
+    pub fn query(self) -> Field {
+        self.query
+    }
+
     /// The blinded query point `q = beta · EncodeToCurve(query)`, as `[x, y]`.
     pub fn q(self) -> [Field; 2] {
         [self.q.x(), self.q.y()]
     }
 }
 
-/// The OPRF query digest `H_4(DS_QUERY; leaf_index, rp_id, action)`.
-pub fn query_digest(leaf_index: Field, rp_id: Field, action: Field) -> Field {
-    permutation::t4([DS_QUERY, leaf_index, rp_id, action])[1]
-}
-
-/// OPRF Query: blinds `query` with `beta`, after checking `0 < beta < r`.
-pub fn blinded_query(query: Field, beta: Field) -> BlindedQuery {
+/// OPRF Query: computes the query of `leaf_index` for `rp_id` and `action`, and blinds it with
+/// `beta`, after checking `0 < beta < r`.
+pub fn query(leaf_index: Field, rp_id: Field, action: Field, beta: Field) -> BlindedQuery {
+    let query = permutation::t4([DS_QUERY, leaf_index, rp_id, action])[1];
     assert(beta != 0, "beta must not be zero");
     let beta_bits = BabyJubJubScalarFieldElement::new(beta).to_le_bits();
     BlindedQuery { query, q: encode(query).scalar_mul_bits(beta_bits), beta_bits }
@@ -40,7 +43,7 @@ pub fn blinded_query(query: Field, beta: Field) -> BlindedQuery {
 /// `(dlog_e, dlog_s)` for `oprf_pk`, and returns the nullifier.
 pub fn nullifier(
     blinded: BlindedQuery,
-    oprf_pk: [Field; 2],
+    oprf_pk: PublicKey,
     dlog_e: Field,
     dlog_s: Field,
     oprf_response: [Field; 2],
@@ -58,7 +61,7 @@ pub fn nullifier(
     verify_dlog_equality(
         dlog_e,
         dlog_s,
-        BabyJubJubPointInSubgroup::new(oprf_pk[0], oprf_pk[1]),
+        BabyJubJubPointInSubgroup::new(oprf_pk.x, oprf_pk.y),
         blinded.q,
         reblinded,
         DS_DLOG,
@@ -68,7 +71,9 @@ pub fn nullifier(
 }
 
 mod tests {
-    use super::{blinded_query, BlindedQuery, nullifier, query_digest};
+    use crate::types::PublicKey;
+    use super::{BlindedQuery, nullifier, query};
+    use babyjubjub::{BabyJubJubPointInSubgroup, BabyJubJubScalarFieldElement};
 
     /// The BabyJubJub scalar field order `r`.
     global FR: Field = 2736030358979909402780800718157159386076813972158567259200215660948447373041;
@@ -85,10 +90,10 @@ mod tests {
         9398819762070482191870554596414498458110191062118718631367162453724450999461,
         16453718935463093812451056243162285861721337346981802768271322424487338916525,
     ];
-    global OPRF_PK: [Field; 2] = [
-        13110737332748686957213227532372331804841484462026817228789345888724719252100,
-        11316413608138461200472475322997510655221648250692048780718147382621096522287,
-    ];
+    global OPRF_PK: PublicKey = PublicKey {
+        x: 13110737332748686957213227532372331804841484462026817228789345888724719252100,
+        y: 11316413608138461200472475322997510655221648250692048780718147382621096522287,
+    };
     global RESPONSE_BLINDED: [Field; 2] = [
         13283055214181938479830361680378634993300536193185484420066380753590137411667,
         2013811462829014807734467315499294175959442065489490862321598504356040874926,
@@ -105,38 +110,27 @@ mod tests {
         382023449302451689820058732184955704061094725219916843543873533324687804555;
 
     fn fixture() -> BlindedQuery {
-        blinded_query(QUERY, BETA)
-    }
-
-    fn nullifier_of(
-        blinded: BlindedQuery,
-        oprf_pk: [Field; 2],
-        dlog_e: Field,
-        dlog_s: Field,
-        response: [Field; 2],
-        response_blinded: [Field; 2],
-    ) -> Field {
-        nullifier(blinded, oprf_pk, dlog_e, dlog_s, response, response_blinded)
+        query(LEAF_INDEX, RP_ID, ACTION, BETA)
     }
 
     #[test]
     fn test_query_digest_vector() {
-        assert_eq(query_digest(LEAF_INDEX, RP_ID, ACTION), QUERY);
+        assert_eq(fixture().query(), QUERY);
     }
 
     #[test]
     fn test_query_digest_binds_the_input_order() {
-        assert(query_digest(LEAF_INDEX, ACTION, RP_ID) != QUERY);
+        assert(query(LEAF_INDEX, ACTION, RP_ID, BETA).query() != QUERY);
     }
 
     #[test]
-    fn test_blinded_query_vector() {
+    fn test_query_vector() {
         assert_eq(fixture().q(), Q);
     }
 
     #[test]
     fn test_nullifier_vector() {
-        let n = nullifier_of(
+        let n = nullifier(
             fixture(),
             OPRF_PK,
             DLOG_E,
@@ -150,10 +144,16 @@ mod tests {
     // SECTION: circom test vectors (`oprf_query.test.js`, `oprf_nullifier.test.js`)
 
     #[test]
-    fn test_blinded_query_matches_circom() {
-        let blinded = blinded_query(
-            387242419257851558984914892096106188402994395767663340643461644969954908901,
+    fn test_query_matches_circom() {
+        let blinded = query(
+            0,
+            148500211659041461394599242357030289810,
+            15574411524701554947159716967598594376617389345302089033983599196736786897550,
             1219447978145766874721695300216900264892278162307712369438981445355514609028,
+        );
+        assert_eq(
+            blinded.query(),
+            387242419257851558984914892096106188402994395767663340643461644969954908901,
         );
         assert_eq(
             blinded.q(),
@@ -166,16 +166,22 @@ mod tests {
 
     #[test]
     fn test_nullifier_matches_circom() {
-        let blinded = blinded_query(
-            16778459034791831994680912315190773394547154204120376000937183272785502542361,
+        let blinded = query(
+            1,
+            950325648507560155068233096743093215539447660945,
+            84721944028150696728472418813119358007006361082259892623669024918011698311,
             2387462819376525223098422965806766751285565755980265072594901385662518965922,
         );
-        let n = nullifier_of(
+        assert_eq(
+            blinded.query(),
+            16778459034791831994680912315190773394547154204120376000937183272785502542361,
+        );
+        let n = nullifier(
             blinded,
-            [
-                16048296497646113681290127133582586009660277510307938775951186660467382774945,
-                13451097916688865791218925679662796109386737920791997438101375513111619197164,
-            ],
+            PublicKey {
+                x: 16048296497646113681290127133582586009660277510307938775951186660467382774945,
+                y: 13451097916688865791218925679662796109386737920791997438101375513111619197164,
+            },
             5609293693019386176508931649877337091590878173635241438306548223920379307458,
             1167493435914595771361530871033173621661932035514996719837354510862251986174,
             [
@@ -193,24 +199,24 @@ mod tests {
     // SECTION: beta
 
     #[test(should_fail_with = "beta must not be zero")]
-    fn test_blinded_query_rejects_zero_beta() {
-        let _ = blinded_query(QUERY, 0);
+    fn test_query_rejects_zero_beta() {
+        let _ = query(LEAF_INDEX, RP_ID, ACTION, 0);
     }
 
     #[test(should_fail_with = "call to assert_max_bit_size")]
-    fn test_blinded_query_rejects_beta_equal_to_r() {
-        let _ = blinded_query(QUERY, FR);
+    fn test_query_rejects_beta_equal_to_r() {
+        let _ = query(LEAF_INDEX, RP_ID, ACTION, FR);
     }
 
     /// `beta + r` blinds to the same point, so accepting it would make `beta` non-canonical.
     #[test(should_fail_with = "call to assert_max_bit_size")]
-    fn test_blinded_query_rejects_non_canonical_beta() {
-        let _ = blinded_query(QUERY, BETA + FR);
+    fn test_query_rejects_non_canonical_beta() {
+        let _ = query(LEAF_INDEX, RP_ID, ACTION, BETA + FR);
     }
 
     #[test]
-    fn test_blinded_query_accepts_beta_r_minus_one() {
-        let _ = blinded_query(QUERY, FR - 1);
+    fn test_query_accepts_beta_r_minus_one() {
+        let _ = query(LEAF_INDEX, RP_ID, ACTION, FR - 1);
     }
 
     // SECTION: unblinding
@@ -219,7 +225,7 @@ mod tests {
     fn test_nullifier_rejects_a_wrong_blinded_response() {
         let mut blinded_response = RESPONSE_BLINDED;
         blinded_response[0] += 1;
-        let _ = nullifier_of(
+        let _ = nullifier(
             fixture(),
             OPRF_PK,
             DLOG_E,
@@ -232,8 +238,8 @@ mod tests {
     /// A response for another `beta` does not unblind to the node's evaluation.
     #[test(should_fail_with = "oprf_response_blinded must equal beta * oprf_response")]
     fn test_nullifier_rejects_a_query_blinded_with_another_beta() {
-        let _ = nullifier_of(
-            blinded_query(QUERY, BETA + 1),
+        let _ = nullifier(
+            query(LEAF_INDEX, RP_ID, ACTION, BETA + 1),
             OPRF_PK,
             DLOG_E,
             DLOG_S,
@@ -244,13 +250,13 @@ mod tests {
 
     #[test(should_fail_with = "Point is not on the BabyJubJub curve")]
     fn test_nullifier_rejects_an_off_curve_response() {
-        let _ = nullifier_of(fixture(), OPRF_PK, DLOG_E, DLOG_S, [1, 1], RESPONSE_BLINDED);
+        let _ = nullifier(fixture(), OPRF_PK, DLOG_E, DLOG_S, [1, 1], RESPONSE_BLINDED);
     }
 
     /// `(0, -1)` has order 2: a response with a small-order part would unblind ambiguously.
     #[test(should_fail_with = "OPRF response must be in prime order subgroup")]
     fn test_nullifier_rejects_a_small_order_response() {
-        let _ = nullifier_of(
+        let _ = nullifier(
             fixture(),
             OPRF_PK,
             DLOG_E,
@@ -262,14 +268,14 @@ mod tests {
 
     #[test(should_fail_with = "Point c must not be identity")]
     fn test_nullifier_rejects_an_identity_response() {
-        let _ = nullifier_of(fixture(), OPRF_PK, DLOG_E, DLOG_S, [0, 1], [0, 1]);
+        let _ = nullifier(fixture(), OPRF_PK, DLOG_E, DLOG_S, [0, 1], [0, 1]);
     }
 
     // SECTION: DLogEq proof
 
     #[test(should_fail_with = "Challenge verification failed")]
     fn test_nullifier_rejects_a_wrong_challenge() {
-        let _ = nullifier_of(
+        let _ = nullifier(
             fixture(),
             OPRF_PK,
             DLOG_E + 1,
@@ -281,7 +287,7 @@ mod tests {
 
     #[test(should_fail_with = "Challenge verification failed")]
     fn test_nullifier_rejects_a_wrong_response_scalar() {
-        let _ = nullifier_of(
+        let _ = nullifier(
             fixture(),
             OPRF_PK,
             DLOG_E,
@@ -293,7 +299,7 @@ mod tests {
 
     #[test(should_fail_with = "call to assert_max_bit_size")]
     fn test_nullifier_rejects_a_non_canonical_response_scalar() {
-        let _ = nullifier_of(
+        let _ = nullifier(
             fixture(),
             OPRF_PK,
             DLOG_E,
@@ -306,15 +312,15 @@ mod tests {
     /// The proof binds the blinded query: it does not verify for another query.
     #[test(should_fail_with = "Challenge verification failed")]
     fn test_nullifier_rejects_another_query() {
-        let other = blinded_query(QUERY + 1, BETA);
-        let _ = nullifier_of(other, OPRF_PK, DLOG_E, DLOG_S, RESPONSE, RESPONSE_BLINDED);
+        let other = query(LEAF_INDEX + 1, RP_ID, ACTION, BETA);
+        let _ = nullifier(other, OPRF_PK, DLOG_E, DLOG_S, RESPONSE, RESPONSE_BLINDED);
     }
 
     #[test(should_fail_with = "Challenge verification failed")]
     fn test_nullifier_rejects_another_oprf_pk() {
-        let _ = nullifier_of(
+        let _ = nullifier(
             fixture(),
-            [0 - OPRF_PK[0], OPRF_PK[1]],
+            PublicKey { x: 0 - OPRF_PK.x, y: OPRF_PK.y },
             DLOG_E,
             DLOG_S,
             RESPONSE,
@@ -324,9 +330,9 @@ mod tests {
 
     #[test(should_fail_with = "Point is not on the BabyJubJub curve")]
     fn test_nullifier_rejects_an_off_curve_oprf_pk() {
-        let _ = nullifier_of(
+        let _ = nullifier(
             fixture(),
-            [1, 1],
+            PublicKey { x: 1, y: 1 },
             DLOG_E,
             DLOG_S,
             RESPONSE,
@@ -336,9 +342,9 @@ mod tests {
 
     #[test(should_fail_with = "Point is not in the correct subgroup")]
     fn test_nullifier_rejects_a_small_order_oprf_pk() {
-        let _ = nullifier_of(
+        let _ = nullifier(
             fixture(),
-            [0, -1],
+            PublicKey { x: 0, y: -1 },
             DLOG_E,
             DLOG_S,
             RESPONSE,
@@ -348,9 +354,72 @@ mod tests {
 
     #[test(should_fail_with = "Point a must not be identity")]
     fn test_nullifier_rejects_an_identity_oprf_pk() {
-        let _ = nullifier_of(
+        let _ = nullifier(
             fixture(),
-            [0, 1],
+            PublicKey { x: 0, y: 1 },
+            DLOG_E,
+            DLOG_S,
+            RESPONSE,
+            RESPONSE_BLINDED,
+        );
+    }
+
+    // SECTION: edge cases
+
+    #[test(should_fail_with = "call to assert_max_bit_size")]
+    fn test_query_rejects_beta_minus_one() {
+        let _ = query(LEAF_INDEX, RP_ID, ACTION, 0 - 1);
+    }
+
+    #[test(should_fail_with = "oprf_response_blinded must equal beta * oprf_response")]
+    fn test_nullifier_rejects_a_wrong_blinded_response_y() {
+        let mut blinded_response = RESPONSE_BLINDED;
+        blinded_response[1] += 1;
+        let _ = nullifier(
+            fixture(),
+            OPRF_PK,
+            DLOG_E,
+            DLOG_S,
+            RESPONSE,
+            blinded_response,
+        );
+    }
+
+    /// `response + T = (-x, -y)` for the order-2 point `T = (0, -1)`, and an even `beta` maps both
+    /// to the same point: only the subgroup check stops this second nullifier for one query.
+    #[test(should_fail_with = "OPRF response must be in prime order subgroup")]
+    fn test_nullifier_rejects_a_response_shifted_by_the_order_2_point() {
+        let beta = 2 * BETA;
+        let bits = BabyJubJubScalarFieldElement::new(beta).to_le_bits();
+        let blinded_response =
+            BabyJubJubPointInSubgroup::new(RESPONSE[0], RESPONSE[1]).scalar_mul_bits(bits);
+        let _ = nullifier(
+            query(LEAF_INDEX, RP_ID, ACTION, beta),
+            OPRF_PK,
+            DLOG_E,
+            DLOG_S,
+            [0 - RESPONSE[0], 0 - RESPONSE[1]],
+            [blinded_response.x(), blinded_response.y()],
+        );
+    }
+
+    /// WIP-100 §3.6.3 check 4: `e = s = 0` makes both commitments the identity.
+    #[test(should_fail_with = "Computed points cannot be identity")]
+    fn test_nullifier_rejects_a_degenerate_proof() {
+        let _ = nullifier(fixture(), OPRF_PK, 0, 0, RESPONSE, RESPONSE_BLINDED);
+    }
+
+    #[test(should_fail_with = "call to assert_max_bit_size")]
+    fn test_nullifier_rejects_a_response_scalar_equal_to_r() {
+        let _ = nullifier(fixture(), OPRF_PK, DLOG_E, FR, RESPONSE, RESPONSE_BLINDED);
+    }
+
+    /// `oprf_pk + T` for the order-2 point `T` is on the curve but not in the subgroup.
+    #[test(should_fail_with = "Point is not in the correct subgroup")]
+    fn test_nullifier_rejects_an_oprf_pk_shifted_by_the_order_2_point() {
+        let _ = nullifier(
+            fixture(),
+            PublicKey { x: 0 - OPRF_PK.x, y: 0 - OPRF_PK.y },
             DLOG_E,
             DLOG_S,
             RESPONSE,
