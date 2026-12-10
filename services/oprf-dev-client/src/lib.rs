@@ -327,7 +327,6 @@ pub async fn init_authenticator(
 
 #[cfg(test)]
 mod tests {
-    use clap::Parser as _;
     use world_id_primitives::oprf::OprfModule;
 
     use super::*;

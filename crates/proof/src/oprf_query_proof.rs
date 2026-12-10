@@ -444,7 +444,7 @@ impl<'a> OprfEntrypoint<'a> {
             self.services,
             self.threshold,
             result.query_hash,
-            result.blinding_factor.clone(),
+            result.blinding_factor,
             auth,
             module,
             self.connector.clone(),
