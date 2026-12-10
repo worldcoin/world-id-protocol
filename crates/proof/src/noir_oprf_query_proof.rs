@@ -327,8 +327,7 @@ mod tests {
         assert!(matches!(err, ProofError::Verification(_)));
     }
 
-    /// A V2 request carries the ProveKit proof through CBOR, the nodes' wire format, and JSON,
-    /// and the node can rebuild the proof from the auth and the request's `blinded_query`.
+    /// The ProveKit proof survives CBOR and JSON and verifies from the decoded auth.
     #[test]
     fn test_v2_requests_carry_the_provekit_proof() {
         use taceo_oprf::types::api::OprfRequest;

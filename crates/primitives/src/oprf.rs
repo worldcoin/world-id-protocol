@@ -69,10 +69,6 @@ impl OprfPrefixedFieldElement for FieldElement {
 }
 
 /// A module identifier for OPRF evaluations.
-///
-/// Its [`Display`](std::fmt::Display) is the route segment of the node's `/api/<module>/oprf`
-/// endpoint. The `V2` modules take the `V2` request auths, which carry a ProveKit query proof
-/// beside the Groth16 one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OprfModule {
     /// Oprf module for generating nullifiers
@@ -83,8 +79,7 @@ pub enum OprfModule {
     Session,
     /// [`Self::Nullifier`], authenticated with a [`NullifierOprfRequestAuthV2`].
     NullifierV2,
-    /// [`Self::CredentialBlindingFactor`], authenticated with a
-    /// [`CredentialBlindingFactorOprfRequestAuthV2`].
+    /// [`Self::CredentialBlindingFactor`], authenticated with a V2 auth.
     CredentialBlindingFactorV2,
     /// [`Self::Session`], authenticated with a [`NullifierOprfRequestAuthV2`].
     SessionV2,
@@ -224,12 +219,7 @@ pub struct CredentialBlindingFactorOprfRequestAuthV1 {
     pub issuer_schema_id: u64,
 }
 
-/// A request for OPRF nullifier authentication that carries two query proofs over the same inputs:
-/// the Groth16 proof of [`NullifierOprfRequestAuthV1`] and a ProveKit (Noir) proof.
-///
-/// Sent to the `V2` modules of [`OprfModule`], which require and verify both proofs. The blinded
-/// query `q` both proofs output travels on the `OprfRequest`, not here, and the proofs' `rp_id`
-/// public input is the `oprf_key_id`.
+/// OPRF nullifier request auth with a Groth16 and a ProveKit query proof over the same inputs.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct NullifierOprfRequestAuthV2 {
     /// The Groth16 query proof.
@@ -266,8 +256,7 @@ pub struct NullifierOprfRequestAuthV2 {
     pub rp_signature_verification: Option<RpSignatureVerification>,
 }
 
-/// A request for OPRF credential blinding factor authentication that carries two query proofs
-/// over the same inputs, as [`NullifierOprfRequestAuthV2`] does.
+/// OPRF credential blinding factor request auth with a Groth16 and a ProveKit query proof.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CredentialBlindingFactorOprfRequestAuthV2 {
     /// The Groth16 query proof.

@@ -47,8 +47,7 @@ pub struct CreateQueryProofArgs<'a> {
     pub mode: OprfQueryMode,
 }
 
-/// The query proofs of an OPRF request: the Groth16 proof, plus the ProveKit proof in
-/// [`OprfQueryMode::V2`].
+/// The Groth16 query proof, plus the ProveKit one in [`OprfQueryMode::V2`].
 pub struct QueryProofs {
     pub groth16_proof: Proof<Bn254>,
     pub provekit_proof: Option<WhirR1CSProof>,
@@ -70,8 +69,7 @@ pub enum CredentialBlindingFactorAuth {
     V2(CredentialBlindingFactorOprfRequestAuthV2),
 }
 
-/// Proves and locally verifies the query proofs of `args.mode`, from one input, and checks that
-/// both output the blinded query `q` the input check computes.
+/// Proves and verifies `args.mode`'s query proofs and checks each outputs the expected `q`.
 pub fn create_query_proofs(args: CreateQueryProofArgs<'_>) -> eyre::Result<QueryProofs> {
     let CreateQueryProofArgs {
         authenticator_signature,
@@ -195,8 +193,7 @@ pub struct WorldDevClientConfig {
     #[clap(long, env = "OPRF_DEV_CLIENT_USE_HARDCODED_RP_SIGNER")]
     pub use_hardcoded_rp_signer: bool,
 
-    /// Which OPRF routes to query: `v1` sends the Groth16 query proof, `v2` the Groth16 and the
-    /// ProveKit query proof. V2 needs nodes that serve the V2 routes, built in release.
+    /// OPRF routes to query: `v1` (Groth16) or `v2` (Groth16 + ProveKit, release-built nodes).
     #[clap(
         long,
         env = "OPRF_DEV_CLIENT_OPRF_QUERY_MODE",

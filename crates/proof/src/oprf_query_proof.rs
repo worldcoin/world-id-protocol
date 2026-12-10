@@ -175,8 +175,7 @@ impl<'a> OprfEntrypoint<'a> {
         }
     }
 
-    /// Sends [`OprfQueryMode::V2`] queries: a ProveKit query proof from `prover` beside the
-    /// Groth16 one, to the V2 routes.
+    /// Sends [`OprfQueryMode::V2`] queries, with a ProveKit query proof from `prover`.
     #[must_use]
     pub fn with_v2_query_proofs(mut self, prover: OprfQueryProver) -> Self {
         self.provekit_prover = Some(prover);
@@ -398,8 +397,7 @@ impl<'a> OprfEntrypoint<'a> {
         .await
     }
 
-    /// Sends a nullifier or session query to the route of `module` in this entrypoint's mode,
-    /// with the V1 or V2 auth that route takes.
+    /// Sends a nullifier or session query to `module`'s route in this entrypoint's mode.
     async fn execute_nullifier_query(
         &self,
         result: QueryProofResult,
@@ -567,12 +565,7 @@ fn validate_proof_request_timestamps(
 }
 
 impl<'a> OprfEntrypoint<'a> {
-    /// Generates the query proofs of this entrypoint's mode: creates a blinding factor, computes
-    /// the query hash, signs it, builds [`QueryProofCircuitInput`], and, in
-    /// [`OprfQueryMode::V2`], proves the ProveKit query proof, then runs Groth16 prove + verify.
-    ///
-    /// Both proofs come from one input, so they output the same blinded query `q`; this is
-    /// checked against the `q` the input check computes before anything is sent.
+    /// Proves this mode's query proofs from one input and checks each outputs the expected `q`.
     fn generate_query_proofs<R: rand::CryptoRng + rand::RngCore>(
         &self,
         action: FieldElement,
