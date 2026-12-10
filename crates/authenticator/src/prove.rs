@@ -70,11 +70,10 @@ impl Authenticator {
     /// - Will return an error if there are no OPRF Nodes configured or if the threshold is invalid.
     /// - Will return an error if proof materials are not loaded.
     /// - Will return an error if there are issues fetching an inclusion proof.
-    async fn get_oprf_entrypoint<'a>(
-        &'a self,
-        query_material: &'a CircomGroth16Material,
+    async fn get_oprf_entrypoint(
+        &self,
         account_inclusion_proof: Option<AccountInclusionProof<TREE_DEPTH>>,
-    ) -> Result<OprfEntrypoint<'a>, AuthenticatorError> {
+    ) -> Result<OprfEntrypoint<'_>, AuthenticatorError> {
         // Check OPRF Config
         let services = self.config.nullifier_oracle_urls();
         if services.is_empty() {
@@ -95,10 +94,12 @@ impl Authenticator {
             .prepare_authenticator_input(account_inclusion_proof)
             .await?;
 
-        Ok(OprfEntrypoint::new(
+        // TODO: switch the app to `OprfQueryMode::V2` once the OPRF nodes serve the V2 routes.
+        Ok(OprfEntrypoint::with_artifacts(
             services,
             threshold,
-            query_material,
+            &*self.zk_artifact_source,
+            self.oprf_query_mode,
             authenticator_input,
             &self.ws_connector,
         ))
@@ -171,13 +172,7 @@ impl Authenticator {
         reject_embedding_similarity(proof_request)?;
         let mut rng = rand::rngs::OsRng;
 
-        let query_material = self
-            .zk_artifact_source
-            .query_material()
-            .map_err(AuthenticatorError::ZkArtifactError)?;
-        let oprf_entrypoint = self
-            .get_oprf_entrypoint(&query_material, account_inclusion_proof)
-            .await?;
+        let oprf_entrypoint = self.get_oprf_entrypoint(account_inclusion_proof).await?;
 
         Ok(oprf_entrypoint
             .gen_nullifier(&mut rng, proof_request, now)
@@ -214,13 +209,7 @@ impl Authenticator {
     ) -> Result<FullOprfOutput, AuthenticatorError> {
         let mut rng = rand::rngs::OsRng;
 
-        let query_material = self
-            .zk_artifact_source
-            .query_material()
-            .map_err(AuthenticatorError::ZkArtifactError)?;
-        let oprf_entrypoint = self
-            .get_oprf_entrypoint(&query_material, account_inclusion_proof)
-            .await?;
+        let oprf_entrypoint = self.get_oprf_entrypoint(account_inclusion_proof).await?;
 
         Ok(oprf_entrypoint
             .gen_billing_nullifier(&mut rng, proof_request, scope, now)
@@ -324,11 +313,7 @@ impl Authenticator {
         let mut rng = rand::rngs::OsRng;
 
         // This is called sporadic enough that fetching fresh is reasonable
-        let query_material = self
-            .zk_artifact_source
-            .query_material()
-            .map_err(AuthenticatorError::ZkArtifactError)?;
-        let oprf_entrypoint = self.get_oprf_entrypoint(&query_material, None).await?;
+        let oprf_entrypoint = self.get_oprf_entrypoint(None).await?;
 
         let (blinding_factor, _share_epoch) = oprf_entrypoint
             .gen_credential_blinding_factor(&mut rng, issuer_schema_id)
@@ -387,13 +372,7 @@ impl Authenticator {
         let resolved_session_id_r_seed = match cached_session_id_r_seed {
             Some(seed) => seed,
             None => {
-                let query_material = self
-                    .zk_artifact_source
-                    .query_material()
-                    .map_err(AuthenticatorError::ZkArtifactError)?;
-                let entrypoint = self
-                    .get_oprf_entrypoint(&query_material, account_inclusion_proof)
-                    .await?;
+                let entrypoint = self.get_oprf_entrypoint(account_inclusion_proof).await?;
                 let oprf_output = entrypoint
                     .derive_session_id_r_seed(&mut rng, proof_request, oprf_seed)
                     .await?;
@@ -744,6 +723,7 @@ mod tests {
                 .expect("valid gateway client"),
             ws_connector: Connector::Plain,
             zk_artifact_source,
+            oprf_query_mode: world_id_proof::OprfQueryMode::default(),
         };
 
         (authenticator, account_inclusion_proof)

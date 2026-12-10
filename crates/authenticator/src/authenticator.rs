@@ -34,7 +34,7 @@ use world_id_primitives::{
     AuthenticatorPublicKeySet, PrimitiveError, SparseAuthenticatorPubkeysError,
 };
 pub use world_id_primitives::{Config, ServiceEndpoint, TREE_DEPTH, authenticator::ProtocolSigner};
-use world_id_proof::artifacts::ZkArtifactSource;
+use world_id_proof::{OprfQueryMode, artifacts::ZkArtifactSource};
 use world_id_registries::world_id::WorldIdRegistry::WorldIdRegistryInstance;
 
 #[expect(unused_imports, reason = "used for docs")]
@@ -87,6 +87,7 @@ pub struct Authenticator {
     pub(crate) gateway_client: ServiceClient,
     pub(crate) ws_connector: Connector,
     pub(crate) zk_artifact_source: Arc<dyn ZkArtifactSource>,
+    pub(crate) oprf_query_mode: OprfQueryMode,
 }
 
 impl std::fmt::Debug for Authenticator {
@@ -157,6 +158,7 @@ impl Authenticator {
             gateway_client,
             ws_connector: ws_connector(),
             zk_artifact_source,
+            oprf_query_mode: OprfQueryMode::default(),
         })
     }
 
@@ -245,6 +247,7 @@ impl Authenticator {
             signer,
             ws_connector: ws_connector(),
             zk_artifact_source,
+            oprf_query_mode: OprfQueryMode::default(),
         })
     }
 
@@ -467,6 +470,17 @@ impl Authenticator {
         }
 
         Ok(raw_index)
+    }
+
+    /// Sets which OPRF routes, and so which query proofs, this Authenticator's OPRF queries use.
+    ///
+    /// The default, [`OprfQueryMode::V1`], sends the Groth16 query proof alone.
+    /// [`OprfQueryMode::V2`] also sends a ProveKit query proof, so the artifact source must
+    /// provide the OPRF query prover.
+    #[must_use]
+    pub const fn with_oprf_query_mode(mut self, mode: OprfQueryMode) -> Self {
+        self.oprf_query_mode = mode;
+        self
     }
 
     /// Returns the k256 public key of the Authenticator signer which is used to verify on-chain operations,
@@ -1873,6 +1887,7 @@ mod tests {
                 .unwrap(),
             ws_connector: Connector::Plain,
             zk_artifact_source: dummy_zk_artifact_source(),
+            oprf_query_mode: OprfQueryMode::default(),
         };
         let nonce = authenticator.signing_nonce().await.unwrap();
         assert_eq!(nonce, expected_nonce);
@@ -1908,6 +1923,7 @@ mod tests {
             registry: None,
             ws_connector: Connector::Plain,
             zk_artifact_source: dummy_zk_artifact_source(),
+            oprf_query_mode: OprfQueryMode::default(),
         };
         let challenge = b"test challenge";
         let signature = authenticator.danger_sign_challenge(challenge).unwrap();
@@ -1945,6 +1961,7 @@ mod tests {
             registry: None,
             ws_connector: Connector::Plain,
             zk_artifact_source: dummy_zk_artifact_source(),
+            oprf_query_mode: OprfQueryMode::default(),
         };
         let sig_a = authenticator.danger_sign_challenge(b"challenge A").unwrap();
         let sig_b = authenticator.danger_sign_challenge(b"challenge B").unwrap();
@@ -1979,6 +1996,7 @@ mod tests {
             registry: None,
             ws_connector: Connector::Plain,
             zk_artifact_source: dummy_zk_artifact_source(),
+            oprf_query_mode: OprfQueryMode::default(),
         };
         let challenge = b"deterministic test";
         let sig1 = authenticator.danger_sign_challenge(challenge).unwrap();
@@ -2025,6 +2043,7 @@ mod tests {
                 .unwrap(),
             ws_connector: Connector::Plain,
             zk_artifact_source: dummy_zk_artifact_source(),
+            oprf_query_mode: OprfQueryMode::default(),
         };
         let result = authenticator.signing_nonce().await;
         assert!(matches!(
