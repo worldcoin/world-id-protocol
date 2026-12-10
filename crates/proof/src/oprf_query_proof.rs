@@ -8,6 +8,7 @@ use ark_groth16::Proof;
 use eddsa_babyjubjub::EdDSAPublicKey;
 use eyre::Context;
 use groth16_material::circom::{CircomGroth16Material, CircomGroth16MaterialBuilder};
+use provekit_common::WhirR1CSProof;
 use serde::Serialize;
 
 use taceo_oprf::{
@@ -22,7 +23,8 @@ use world_id_primitives::{
     billing::{BILLED_ACTION_PREFIX, BillingContext, BillingWitness},
     merkle::MerkleInclusionProof,
     oprf::{
-        CredentialBlindingFactorOprfRequestAuthV1, NullifierOprfRequestAuthV1, OprfModule,
+        CredentialBlindingFactorOprfRequestAuthV1, CredentialBlindingFactorOprfRequestAuthV2,
+        NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2, OprfModule,
         RpSignatureVerification,
     },
 };
@@ -30,7 +32,9 @@ use world_id_primitives::{
 use crate::circuit_inputs::QueryProofCircuitInput;
 
 use crate::{
-    AuthenticatorProofInput, ProofError, ProofInputError, groth16::groth16_material_builder,
+    AuthenticatorProofInput, ProofError, ProofInputError, artifacts::ZkArtifactSource,
+    groth16::groth16_material_builder,
+    noir_oprf_query_proof::generate_oprf_query_proof_with_prover,
 };
 use world_id_primitives::poseidon::ds;
 
@@ -73,6 +77,31 @@ fn build_query_builder() -> CircomGroth16MaterialBuilder {
     groth16_material_builder(QUERY_ZKEY_FINGERPRINT, QUERY_GRAPH_FINGERPRINT)
 }
 
+/// Which OPRF routes a client uses, and so which query proofs it sends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OprfQueryMode {
+    /// The Groth16 query proof, to the V1 routes.
+    #[default]
+    V1,
+    /// The Groth16 and the ProveKit query proof over the same inputs, to the V2 routes.
+    V2,
+}
+
+impl OprfQueryMode {
+    /// The route of `module`, a V1 module, in this mode.
+    #[must_use]
+    pub const fn module(self, module: OprfModule) -> OprfModule {
+        match (self, module) {
+            (Self::V2, OprfModule::Nullifier) => OprfModule::NullifierV2,
+            (Self::V2, OprfModule::CredentialBlindingFactor) => {
+                OprfModule::CredentialBlindingFactorV2
+            }
+            (Self::V2, OprfModule::Session) => OprfModule::SessionV2,
+            (_, module) => module,
+        }
+    }
+}
+
 /// The main entry point to execute OPRF computations using the
 /// OPRF nodes.
 pub struct OprfEntrypoint<'a> {
@@ -81,8 +110,10 @@ pub struct OprfEntrypoint<'a> {
     /// The minimum number of OPRF nodes responses required to compute a valid nullifier. The
     /// source of truth for this value lives in the `OprfKeyRegistry` contract.
     threshold: usize,
-    /// The material for the query proof circuit.
-    query_material: &'a CircomGroth16Material,
+    /// Where the query proofs' provers come from.
+    provers: QueryProvers<'a>,
+    /// Which query proofs are sent, and to which routes.
+    mode: OprfQueryMode,
     /// See [`AuthenticatorProofInput`] for more details. This is owned to zeroize signing key after use.
     authenticator_input: AuthenticatorProofInput,
     /// The network connector to make requests.
@@ -120,7 +151,17 @@ impl FullOprfOutput {
     }
 }
 
+/// The provers an [`OprfEntrypoint`] builds query proofs with.
+enum QueryProvers<'a> {
+    /// The Groth16 query material alone, for [`OprfQueryMode::V1`].
+    Groth16(&'a CircomGroth16Material),
+    /// An artifact source with the Groth16 query material and, for [`OprfQueryMode::V2`], the
+    /// ProveKit query prover.
+    Artifacts(&'a dyn ZkArtifactSource),
+}
+
 impl<'a> OprfEntrypoint<'a> {
+    /// Creates an entrypoint that sends Groth16 query proofs to the V1 routes.
     pub fn new(
         services: &'a [String],
         threshold: usize,
@@ -131,7 +172,28 @@ impl<'a> OprfEntrypoint<'a> {
         Self {
             services,
             threshold,
-            query_material,
+            provers: QueryProvers::Groth16(query_material),
+            mode: OprfQueryMode::V1,
+            authenticator_input,
+            connector,
+        }
+    }
+
+    /// Creates an entrypoint that loads its provers from `artifacts` and sends the query proofs
+    /// of `mode`.
+    pub fn with_artifacts(
+        services: &'a [String],
+        threshold: usize,
+        artifacts: &'a dyn ZkArtifactSource,
+        mode: OprfQueryMode,
+        authenticator_input: AuthenticatorProofInput,
+        connector: &'a Connector,
+    ) -> Self {
+        Self {
+            services,
+            threshold,
+            provers: QueryProvers::Artifacts(artifacts),
+            mode,
             authenticator_input,
             connector,
         }
@@ -160,33 +222,34 @@ impl<'a> OprfEntrypoint<'a> {
         // Currently, the `action` (i.e. query) is always zero, this may change in future
         let action = FieldElement::ZERO;
 
-        let result = Self::generate_query_proof(
-            self.query_material,
-            &self.authenticator_input,
-            action,
-            FieldElement::ZERO,
-            issuer_schema_id.into(),
-            rng,
-        )?;
+        let result =
+            self.generate_query_proofs(action, FieldElement::ZERO, issuer_schema_id.into(), rng)?;
 
-        let auth = CredentialBlindingFactorOprfRequestAuthV1 {
-            proof: result.proof.into(),
-            action: *action,
-            nonce: *FieldElement::ZERO,
-            merkle_root: *self.authenticator_input.inclusion_proof.root,
-            issuer_schema_id,
+        let merkle_root = *self.authenticator_input.inclusion_proof.root;
+        let module = self.mode.module(OprfModule::CredentialBlindingFactor);
+        let verifiable_oprf_output = match result.provekit_proof.clone() {
+            None => {
+                let auth = CredentialBlindingFactorOprfRequestAuthV1 {
+                    proof: result.groth16_proof.clone().into(),
+                    action: *action,
+                    nonce: *FieldElement::ZERO,
+                    merkle_root,
+                    issuer_schema_id,
+                };
+                self.execute(&result, auth, module).await?
+            }
+            Some(provekit_proof) => {
+                let auth = CredentialBlindingFactorOprfRequestAuthV2 {
+                    groth16_proof: result.groth16_proof.clone().into(),
+                    provekit_proof,
+                    action: *action,
+                    nonce: *FieldElement::ZERO,
+                    merkle_root,
+                    issuer_schema_id,
+                };
+                self.execute(&result, auth, module).await?
+            }
         };
-
-        let verifiable_oprf_output = Self::execute_distributed_oprf(
-            self.services,
-            self.threshold,
-            result.query_hash,
-            result.blinding_factor,
-            auth,
-            OprfModule::CredentialBlindingFactor,
-            self.connector.clone(),
-        )
-        .await?;
         Ok((
             verifiable_oprf_output.output.into(),
             verifiable_oprf_output.epoch,
@@ -240,43 +303,14 @@ impl<'a> OprfEntrypoint<'a> {
         // Quick validation before performing the compute-heavy `generate_query_proof` fn.
         validate_proof_request_timestamps(proof_request.created_at, proof_request.expires_at, now)?;
 
-        let result = Self::generate_query_proof(
-            self.query_material,
-            &self.authenticator_input,
+        let result = self.generate_query_proofs(
             action,
             proof_request.nonce,
             proof_request.rp_id.into(),
             rng,
         )?;
-
-        let auth = NullifierOprfRequestAuthV1 {
-            proof: result.proof.into(),
-            action: *action,
-            nonce: *proof_request.nonce,
-            merkle_root: *self.authenticator_input.inclusion_proof.root,
-            created_at: proof_request.created_at,
-            expires_at: proof_request.expires_at,
-            signature: Some(proof_request.signature),
-            rp_id: proof_request.rp_id,
-            wip101_data: None,
-            rp_signature_verification: None,
-        };
-
-        let verifiable_oprf_output = Self::execute_distributed_oprf(
-            self.services,
-            self.threshold,
-            result.query_hash,
-            result.blinding_factor,
-            auth,
-            module,
-            self.connector.clone(),
-        )
-        .await?;
-
-        Ok(FullOprfOutput {
-            query_proof_input: result.query_proof_input,
-            verifiable_oprf_output,
-        })
+        self.execute_nullifier_query(result, action, proof_request, None, module)
+            .await
     }
 
     /// Generates the billing nullifier of `scope` for a Proof of Embedding Similarity request
@@ -302,46 +336,24 @@ impl<'a> OprfEntrypoint<'a> {
         let signed_action = validate_billing_query(proof_request, scope, now)?;
         let billing_action = scope.billing_action();
 
-        let result = Self::generate_query_proof(
-            self.query_material,
-            &self.authenticator_input,
+        let result = self.generate_query_proofs(
             billing_action,
             proof_request.nonce,
             proof_request.rp_id.into(),
             rng,
         )?;
-
-        let auth = NullifierOprfRequestAuthV1 {
-            proof: result.proof.into(),
-            action: *billing_action,
-            nonce: *proof_request.nonce,
-            merkle_root: *self.authenticator_input.inclusion_proof.root,
-            created_at: proof_request.created_at,
-            expires_at: proof_request.expires_at,
-            signature: Some(proof_request.signature),
-            rp_id: proof_request.rp_id,
-            wip101_data: None,
-            rp_signature_verification: Some(RpSignatureVerification::Billing {
-                action: signed_action,
-                scope: *scope,
-            }),
+        let verification = RpSignatureVerification::Billing {
+            action: signed_action,
+            scope: *scope,
         };
-
-        let verifiable_oprf_output = Self::execute_distributed_oprf(
-            self.services,
-            self.threshold,
-            result.query_hash,
-            result.blinding_factor,
-            auth,
+        self.execute_nullifier_query(
+            result,
+            billing_action,
+            proof_request,
+            Some(verification),
             OprfModule::Nullifier,
-            self.connector.clone(),
         )
-        .await?;
-
-        Ok(FullOprfOutput {
-            query_proof_input: result.query_proof_input,
-            verifiable_oprf_output,
-        })
+        .await
     }
 
     pub async fn derive_session_id_r_seed<R: rand::CryptoRng + rand::RngCore>(
@@ -359,9 +371,7 @@ impl<'a> OprfEntrypoint<'a> {
             ));
         }
 
-        let result = Self::generate_query_proof(
-            self.query_material,
-            &self.authenticator_input,
+        let result = self.generate_query_proofs(
             oprf_seed,
             proof_request.nonce,
             proof_request.rp_id.into(),
@@ -380,34 +390,111 @@ impl<'a> OprfEntrypoint<'a> {
             ProofType::Session => None,
         };
 
-        let auth = NullifierOprfRequestAuthV1 {
-            proof: result.proof.into(),
-            action: *oprf_seed,
-            nonce: *proof_request.nonce,
+        self.execute_nullifier_query(
+            result,
+            oprf_seed,
+            proof_request,
+            rp_signature_verification,
+            OprfModule::Session,
+        )
+        .await
+    }
+
+    /// Sends a nullifier or session query to the route of `module` in this entrypoint's mode,
+    /// with the V1 or V2 auth that route takes.
+    async fn execute_nullifier_query(
+        &self,
+        result: QueryProofResult,
+        action: FieldElement,
+        proof_request: &ProofRequest,
+        rp_signature_verification: Option<RpSignatureVerification>,
+        module: OprfModule,
+    ) -> Result<FullOprfOutput, ProofError> {
+        let fields = NullifierAuthFields {
+            action: *action,
             merkle_root: *self.authenticator_input.inclusion_proof.root,
-            created_at: proof_request.created_at,
-            expires_at: proof_request.expires_at,
-            signature: Some(proof_request.signature),
-            rp_id: proof_request.rp_id,
-            wip101_data: None,
+            proof_request,
             rp_signature_verification,
         };
-
-        let verifiable_oprf_output = Self::execute_distributed_oprf(
-            self.services,
-            self.threshold,
-            result.query_hash,
-            result.blinding_factor,
-            auth,
-            OprfModule::Session,
-            self.connector.clone(),
-        )
-        .await?;
+        let module = self.mode.module(module);
+        let verifiable_oprf_output = match result.provekit_proof.clone() {
+            None => {
+                let auth = fields.v1(result.groth16_proof.clone());
+                self.execute(&result, auth, module).await?
+            }
+            Some(provekit_proof) => {
+                let auth = fields.v2(result.groth16_proof.clone(), provekit_proof);
+                self.execute(&result, auth, module).await?
+            }
+        };
 
         Ok(FullOprfOutput {
             query_proof_input: result.query_proof_input,
             verifiable_oprf_output,
         })
+    }
+
+    async fn execute<A: Clone + Serialize + Send + 'static>(
+        &self,
+        result: &QueryProofResult,
+        auth: A,
+        module: OprfModule,
+    ) -> Result<VerifiableOprfOutput, ProofError> {
+        Self::execute_distributed_oprf(
+            self.services,
+            self.threshold,
+            result.query_hash,
+            result.blinding_factor.clone(),
+            auth,
+            module,
+            self.connector.clone(),
+        )
+        .await
+    }
+}
+
+/// The fields a [`NullifierOprfRequestAuthV1`] and a [`NullifierOprfRequestAuthV2`] share.
+struct NullifierAuthFields<'r> {
+    action: BaseField,
+    merkle_root: BaseField,
+    proof_request: &'r ProofRequest,
+    rp_signature_verification: Option<RpSignatureVerification>,
+}
+
+impl NullifierAuthFields<'_> {
+    fn v1(self, groth16_proof: Proof<Bn254>) -> NullifierOprfRequestAuthV1 {
+        NullifierOprfRequestAuthV1 {
+            proof: groth16_proof.into(),
+            action: self.action,
+            nonce: *self.proof_request.nonce,
+            merkle_root: self.merkle_root,
+            created_at: self.proof_request.created_at,
+            expires_at: self.proof_request.expires_at,
+            signature: Some(self.proof_request.signature),
+            rp_id: self.proof_request.rp_id,
+            wip101_data: None,
+            rp_signature_verification: self.rp_signature_verification,
+        }
+    }
+
+    fn v2(
+        self,
+        groth16_proof: Proof<Bn254>,
+        provekit_proof: WhirR1CSProof,
+    ) -> NullifierOprfRequestAuthV2 {
+        NullifierOprfRequestAuthV2 {
+            groth16_proof: groth16_proof.into(),
+            provekit_proof,
+            action: self.action,
+            nonce: *self.proof_request.nonce,
+            merkle_root: self.merkle_root,
+            created_at: self.proof_request.created_at,
+            expires_at: self.proof_request.expires_at,
+            signature: Some(self.proof_request.signature),
+            rp_id: self.proof_request.rp_id,
+            wip101_data: None,
+            rp_signature_verification: self.rp_signature_verification,
+        }
     }
 }
 
@@ -472,17 +559,20 @@ fn validate_proof_request_timestamps(
 }
 
 impl<'a> OprfEntrypoint<'a> {
-    /// Generates a query proof: creates a blinding factor, computes
-    /// the query hash, signs it, builds [`QueryProofCircuitInput`], and
-    /// runs Groth16 prove + verify.
-    fn generate_query_proof<R: rand::CryptoRng + rand::RngCore>(
-        query_material: &CircomGroth16Material,
-        authenticator_input: &AuthenticatorProofInput,
+    /// Generates the query proofs of this entrypoint's mode: creates a blinding factor, computes
+    /// the query hash, signs it, builds [`QueryProofCircuitInput`], and, in
+    /// [`OprfQueryMode::V2`], proves the ProveKit query proof, then runs Groth16 prove + verify.
+    ///
+    /// Both proofs come from one input, so they output the same blinded query `q`; this is
+    /// checked against the `q` the input check computes before anything is sent.
+    fn generate_query_proofs<R: rand::CryptoRng + rand::RngCore>(
+        &self,
         action: FieldElement,
         nonce: FieldElement,
         scope: FieldElement,
         rng: &mut R,
     ) -> Result<QueryProofResult, ProofError> {
+        let authenticator_input = &self.authenticator_input;
         let blinding_factor = BlindingFactor::rand(rng);
 
         let siblings: [ark_babyjubjub::Fq; TREE_DEPTH] =
@@ -509,16 +599,53 @@ impl<'a> OprfEntrypoint<'a> {
             action: *action,
             nonce: *nonce,
         };
-        let _ = check_query_input_validity(&query_proof_input)?;
+        let blinded_query = check_query_input_validity(&query_proof_input)?;
+
+        let provekit_proof = match (self.mode, &self.provers) {
+            (OprfQueryMode::V1, _) => None,
+            (OprfQueryMode::V2, QueryProvers::Artifacts(artifacts)) => {
+                tracing::debug!("generating ProveKit query proof");
+                let proof = generate_oprf_query_proof_with_prover(
+                    query_proof_input.clone(),
+                    artifacts.oprf_query_prover()?,
+                )?;
+                if proof.q != blinded_query {
+                    return Err(ProofError::InternalError(eyre::eyre!(
+                        "the ProveKit query proof's q differs from the blinded query"
+                    )));
+                }
+                Some(proof.proof)
+            }
+            (OprfQueryMode::V2, QueryProvers::Groth16(_)) => {
+                return Err(ProofError::GenerationError(
+                    "V2 queries need an OprfEntrypoint built with_artifacts".to_string(),
+                ));
+            }
+        };
 
         tracing::debug!("generating query proof");
-        let (proof, public_inputs) = query_material.generate_proof(&query_proof_input, rng)?;
-        query_material.verify_proof(&proof, &public_inputs)?;
+        let loaded;
+        let query_material = match self.provers {
+            QueryProvers::Groth16(material) => material,
+            QueryProvers::Artifacts(artifacts) => {
+                loaded = artifacts.query_material()?;
+                &*loaded
+            }
+        };
+        let (groth16_proof, public_inputs) =
+            query_material.generate_proof(&query_proof_input, rng)?;
+        query_material.verify_proof(&groth16_proof, &public_inputs)?;
+        if public_inputs[..2] != [blinded_query.x, blinded_query.y] {
+            return Err(ProofError::InternalError(eyre::eyre!(
+                "the Groth16 query proof's q differs from the blinded query"
+            )));
+        }
         tracing::debug!("generated query proof");
 
         Ok(QueryProofResult {
             query_proof_input,
-            proof,
+            groth16_proof,
+            provekit_proof,
             query_hash: *query_hash,
             blinding_factor,
         })
@@ -558,7 +685,9 @@ impl<'a> OprfEntrypoint<'a> {
 /// Intermediate result from query proof generation.
 struct QueryProofResult {
     query_proof_input: QueryProofCircuitInput<TREE_DEPTH>,
-    proof: Proof<Bn254>,
+    groth16_proof: Proof<Bn254>,
+    /// The ProveKit query proof, in [`OprfQueryMode::V2`].
+    provekit_proof: Option<WhirR1CSProof>,
     query_hash: ark_babyjubjub::Fq,
     blinding_factor: BlindingFactor,
 }
@@ -998,5 +1127,26 @@ mod tests {
                 ))
             ));
         }
+    }
+
+    #[test]
+    fn query_mode_picks_the_route() {
+        let modules = [
+            OprfModule::Nullifier,
+            OprfModule::CredentialBlindingFactor,
+            OprfModule::Session,
+        ];
+        for module in modules {
+            assert_eq!(OprfQueryMode::V1.module(module), module);
+        }
+        assert_eq!(
+            modules.map(|module| OprfQueryMode::V2.module(module)),
+            [
+                OprfModule::NullifierV2,
+                OprfModule::CredentialBlindingFactorV2,
+                OprfModule::SessionV2,
+            ]
+        );
+        assert_eq!(OprfQueryMode::default(), OprfQueryMode::V1);
     }
 }
