@@ -104,8 +104,7 @@ impl Authenticator {
             .prepare_authenticator_input(account_inclusion_proof)
             .await?;
 
-        // TODO: switch the app to `OprfQueryMode::V2` once the OPRF nodes serve the V2 routes and
-        // ProveKit's query proof is zero-knowledge.
+        // TODO: switch the app to `OprfQueryMode::V2` once the OPRF nodes serve the V2 routes.
         let entrypoint = OprfEntrypoint::new(
             services,
             threshold,

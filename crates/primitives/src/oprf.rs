@@ -227,8 +227,6 @@ pub struct CredentialBlindingFactorOprfRequestAuthV1 {
 /// A request for OPRF nullifier authentication that carries two query proofs over the same inputs:
 /// the Groth16 proof of [`NullifierOprfRequestAuthV1`] and a ProveKit (Noir) proof.
 ///
-/// Not for production: the ProveKit 1.0.3 proof is not zero-knowledge towards the nodes.
-///
 /// Sent to the `V2` modules of [`OprfModule`], which require and verify both proofs. The blinded
 /// query `q` both proofs output travels on the `OprfRequest`, not here, and the proofs' `rp_id`
 /// public input is the `oprf_key_id`.
@@ -269,7 +267,7 @@ pub struct NullifierOprfRequestAuthV2 {
 }
 
 /// A request for OPRF credential blinding factor authentication that carries two query proofs
-/// over the same inputs, as [`NullifierOprfRequestAuthV2`] does. Not for production either.
+/// over the same inputs, as [`NullifierOprfRequestAuthV2`] does.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CredentialBlindingFactorOprfRequestAuthV2 {
     /// The Groth16 query proof.

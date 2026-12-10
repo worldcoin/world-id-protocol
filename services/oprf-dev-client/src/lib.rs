@@ -151,8 +151,7 @@ pub enum OprfQueryModeArg {
     /// The Groth16 query proof, to the V1 routes.
     #[default]
     V1,
-    /// The Groth16 and the ProveKit query proof, to the V2 routes. Not zero-knowledge towards the
-    /// nodes: test use only.
+    /// The Groth16 and the ProveKit query proof, to the V2 routes.
     V2,
 }
 
@@ -197,8 +196,7 @@ pub struct WorldDevClientConfig {
     pub use_hardcoded_rp_signer: bool,
 
     /// Which OPRF routes to query: `v1` sends the Groth16 query proof, `v2` the Groth16 and the
-    /// ProveKit query proof. V2 needs nodes that serve the V2 routes, built in release; its
-    /// ProveKit proof is not zero-knowledge, so use it for tests only.
+    /// ProveKit query proof. V2 needs nodes that serve the V2 routes, built in release.
     #[clap(
         long,
         env = "OPRF_DEV_CLIENT_OPRF_QUERY_MODE",

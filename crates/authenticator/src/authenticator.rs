@@ -476,8 +476,7 @@ impl Authenticator {
     ///
     /// The default, [`OprfQueryMode::V1`], sends the Groth16 query proof alone.
     /// [`OprfQueryMode::V2`] also sends a ProveKit query proof, so the artifact source must
-    /// provide the OPRF query prover. V2 is not for production: the ProveKit proof is not
-    /// zero-knowledge towards the OPRF nodes.
+    /// provide the OPRF query prover.
     #[must_use]
     pub const fn with_oprf_query_mode(mut self, mode: OprfQueryMode) -> Self {
         self.oprf_query_mode = mode;

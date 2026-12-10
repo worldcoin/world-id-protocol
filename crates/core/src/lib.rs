@@ -35,7 +35,7 @@ pub use world_id_proof::{
 };
 
 /// Which OPRF routes an [`Authenticator`] queries, set with
-/// `with_oprf_query_mode`. V2 is not for production; see [`OprfQueryMode::V2`].
+/// `with_oprf_query_mode`.
 #[cfg(feature = "authenticator")]
 pub use world_id_proof::OprfQueryMode;
 

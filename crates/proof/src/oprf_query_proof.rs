@@ -84,9 +84,6 @@ pub enum OprfQueryMode {
     #[default]
     V1,
     /// The Groth16 and the ProveKit query proof over the same inputs, to the V2 routes.
-    ///
-    /// Not for production: the ProveKit 1.0.3 proof sends unmasked linear evaluations of its
-    /// witness, so it is not zero-knowledge towards the OPRF nodes.
     V2,
 }
 
@@ -180,8 +177,6 @@ impl<'a> OprfEntrypoint<'a> {
 
     /// Sends [`OprfQueryMode::V2`] queries: a ProveKit query proof from `prover` beside the
     /// Groth16 one, to the V2 routes.
-    ///
-    /// Not for production: see [`OprfQueryMode::V2`].
     #[must_use]
     pub fn with_v2_query_proofs(mut self, prover: OprfQueryProver) -> Self {
         self.provekit_prover = Some(prover);
