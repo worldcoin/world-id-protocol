@@ -130,7 +130,6 @@ mod oprf_query_proof {
     #[derive(Serialize)]
     struct PublicInputs {
         merkle_root: String,
-        depth: String,
         rp_id: String,
         action: String,
         nonce: String,
@@ -146,7 +145,6 @@ mod oprf_query_proof {
     fn render(input: &QueryProofCircuitInput<TREE_DEPTH>) -> String {
         let public = PublicInputs {
             merkle_root: decimal(input.merkle_root),
-            depth: decimal(input.depth),
             rp_id: decimal(input.rp_id),
             action: decimal(input.action),
             nonce: decimal(input.nonce),

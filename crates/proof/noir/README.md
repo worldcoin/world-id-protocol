@@ -5,7 +5,7 @@
 - `world-id-components/` — Library of the WIP-100 Circuit Components (World ID Authentication, Credential Verification, Session Commitment, OPRF Query, OPRF Nullifier), the variable-length hash `H_var`, and `utils::pin`, which pins otherwise unused public inputs in the circuit; shared by the circuits. The `oprf` module builds on TACEO `oprf-nr` v2.0.0, extracted from the [Least Authority audited](https://github.com/TaceoLabs/oprf-nr/tree/v2.0.0/audits) `oprf-service` circuits.
 - `flamingo-token/` — Library verifying a WIP-201 Flamingo Token inside a circuit that keeps it private (WIP-201 §4.8, checks 2 and 3). **🚧 Unaudited, in active development.**
 - `ownership-proof/` — Proof of Ownership (WIP-103).
-- `oprf-query-proof/` — OPRF Query Proof, the Noir port of `circom/main/OPRFQueryProof.circom` on the WIP-100 components. Same public inputs in the same order; `depth` must be 30 and `leaf_index` nonzero, and the output `q` follows the inputs, where circom puts it first. **🚧 Unaudited.**
+- `oprf-query-proof/` — OPRF Query Proof, the Noir port of `circom/main/OPRFQueryProof.circom` on the WIP-100 components. Same public inputs in the same order, minus `depth`, which WIP-100 fixes at 30; `leaf_index` must be nonzero, and the output `q` follows the inputs, where circom puts it first. **🚧 Unaudited.**
 - `embedding-similarity/` — WIP-202 Proof of Embedding Similarity over a WIP-201 Flamingo Token. **🚧 Unaudited, in active development.**
 - `authenticator-assertion/` — WIP-106 Trust Anchor Key Token (`BabyJubJub-EdDSA-Poseidon2`) and Authenticator Assertion Token (`ES256`) verification. **🚧 Warning. This is WIP and in active development, things may change significantly.**
 
