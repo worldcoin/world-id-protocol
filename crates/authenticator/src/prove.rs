@@ -46,7 +46,7 @@ fn registration_request_item(
 ) -> Result<RequestItem, AuthenticatorError> {
     // Registration proves the PoH Credential, so it answers that item where the request has one.
     let Some(item) = proof_request
-        .item_for_credential(POH_ISSUER_SCHEMA_ID)
+        .find_request_by_issuer_schema_id(POH_ISSUER_SCHEMA_ID)
         .or_else(|| proof_request.requests.first())
     else {
         return Err(PrimitiveError::InvalidInput {

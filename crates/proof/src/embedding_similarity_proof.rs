@@ -323,7 +323,7 @@ impl EmbeddingSimilarityRequestInputs {
             });
         };
         let item = request
-            .item_for_credential(issuer_schema_id)
+            .find_request_by_issuer_schema_id(issuer_schema_id)
             .ok_or_else(|| ProofInputError::InvalidEmbeddingSimilarityRequest {
                 reason: format!("it does not ask for issuer_schema_id {issuer_schema_id}"),
             })?;

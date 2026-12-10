@@ -187,7 +187,7 @@ pub fn flamingo_request(
 ) -> Result<FlamingoAttempt, AuthenticatorError> {
     embedding_similarity_params(proof_request)?;
     if proof_request
-        .item_for_credential(credential.issuer_schema_id)
+        .find_request_by_issuer_schema_id(credential.issuer_schema_id)
         .is_none()
     {
         return Err(AuthenticatorError::UnfullfilableRequest);
@@ -547,7 +547,7 @@ impl Authenticator {
         let params = embedding_similarity_params(proof_request)?;
         let cred = &credential.credential;
         let item = proof_request
-            .item_for_credential(cred.issuer_schema_id)
+            .find_request_by_issuer_schema_id(cred.issuer_schema_id)
             .ok_or(AuthenticatorError::UnfullfilableRequest)?;
 
         let claims = *flamingo.token.verify(&flamingo.verifier_key)?;

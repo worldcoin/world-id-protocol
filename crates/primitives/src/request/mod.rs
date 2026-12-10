@@ -737,15 +737,6 @@ impl ProofRequest {
         }
     }
 
-    /// The item of this request for the Credential `issuer_schema_id`. An embedding similarity
-    /// request has at most one.
-    #[must_use]
-    pub fn item_for_credential(&self, issuer_schema_id: u64) -> Option<&RequestItem> {
-        self.requests
-            .iter()
-            .find(|item| item.issuer_schema_id == issuer_schema_id)
-    }
-
     /// Returns true if this request produces a Session proof.
     #[must_use]
     pub const fn is_session_proof(&self) -> bool {
