@@ -332,7 +332,9 @@ mod tests {
     fn test_v2_requests_carry_the_provekit_proof() {
         use taceo_oprf::types::api::OprfRequest;
         use world_id_primitives::{
-            oprf::{CredentialBlindingFactorOprfRequestAuthV2, NullifierOprfRequestAuthV2},
+            oprf::{
+                CredentialBlindingFactorOprfRequestAuthV2, NullifierOprfRequestAuthV2, RpAuthV2,
+            },
             rp::RpId,
         };
 
@@ -379,10 +381,11 @@ mod tests {
                 merkle_root: input.merkle_root,
                 created_at: 1,
                 expires_at: 2,
-                signature: None,
                 rp_id: RpId::new(42),
-                wip101_data: None,
-                rp_signature_verification: None,
+                rp_auth: RpAuthV2::Wip101 {
+                    data: Default::default(),
+                },
+                billing: None,
             },
         };
         let mut cbor = Vec::new();

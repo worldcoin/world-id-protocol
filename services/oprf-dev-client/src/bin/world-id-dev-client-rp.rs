@@ -22,7 +22,10 @@ use world_id_primitives::{
     AuthenticatorPublicKeySet, OprfPrefix, OprfPrefixedFieldElement as _, ProofRequest, ProofType,
     RequestItem, RequestVersion, SessionId, SessionRef, TREE_DEPTH,
     merkle::MerkleInclusionProof,
-    oprf::{NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2, OprfModule},
+    oprf::{
+        NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2, OprfModule, RpAuthV2,
+        SessionOprfRequestAuthV2,
+    },
     rp::RpId,
 };
 use world_id_test_utils::anvil::RpRegistry;
@@ -396,19 +399,38 @@ fn nullifier_auth(
             wip101_data: None,
             rp_signature_verification: None,
         }),
-        Some(provekit_proof) => NullifierAuth::V2(NullifierOprfRequestAuthV2 {
-            groth16_proof: proofs.groth16_proof.into(),
-            provekit_proof,
-            action: *action,
-            nonce: *proof_request.nonce,
-            merkle_root,
-            created_at: proof_request.created_at,
-            expires_at: proof_request.expires_at,
-            signature: Some(proof_request.signature),
-            rp_id: proof_request.rp_id,
-            wip101_data: None,
-            rp_signature_verification: None,
-        }),
+        Some(provekit_proof) => {
+            let rp_auth = RpAuthV2::Eoa {
+                signature: proof_request.signature,
+            };
+            if proof_request.proof_type == ProofType::Session {
+                NullifierAuth::SessionV2(SessionOprfRequestAuthV2 {
+                    groth16_proof: proofs.groth16_proof.into(),
+                    provekit_proof,
+                    action: *action,
+                    nonce: *proof_request.nonce,
+                    merkle_root,
+                    created_at: proof_request.created_at,
+                    expires_at: proof_request.expires_at,
+                    rp_id: proof_request.rp_id,
+                    rp_auth,
+                    signed_action: None,
+                })
+            } else {
+                NullifierAuth::V2(NullifierOprfRequestAuthV2 {
+                    groth16_proof: proofs.groth16_proof.into(),
+                    provekit_proof,
+                    action: *action,
+                    nonce: *proof_request.nonce,
+                    merkle_root,
+                    created_at: proof_request.created_at,
+                    expires_at: proof_request.expires_at,
+                    rp_id: proof_request.rp_id,
+                    rp_auth,
+                    billing: None,
+                })
+            }
+        }
     }
 }
 

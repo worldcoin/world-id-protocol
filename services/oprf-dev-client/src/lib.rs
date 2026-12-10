@@ -22,7 +22,7 @@ use world_id_primitives::{
     merkle::MerkleInclusionProof,
     oprf::{
         CredentialBlindingFactorOprfRequestAuthV1, CredentialBlindingFactorOprfRequestAuthV2,
-        NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2,
+        NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2, SessionOprfRequestAuthV2,
     },
 };
 use world_id_proof::{
@@ -59,6 +59,7 @@ pub struct QueryProofs {
 pub enum NullifierAuth {
     V1(NullifierOprfRequestAuthV1),
     V2(NullifierOprfRequestAuthV2),
+    SessionV2(SessionOprfRequestAuthV2),
 }
 
 /// A credential blinding factor request auth, V1 or V2; serializes as the inner auth.
@@ -324,7 +325,10 @@ pub async fn init_authenticator(
 
 #[cfg(test)]
 mod tests {
-    use world_id_primitives::{oprf::OprfModule, rp::RpId};
+    use world_id_primitives::{
+        oprf::{OprfModule, RpAuthV2},
+        rp::RpId,
+    };
 
     use super::*;
 
@@ -394,10 +398,11 @@ mod tests {
             merkle_root: v2.merkle_root,
             created_at: 4,
             expires_at: 5,
-            signature: None,
             rp_id: RpId::new(6),
-            wip101_data: None,
-            rp_signature_verification: None,
+            rp_auth: RpAuthV2::Wip101 {
+                data: Default::default(),
+            },
+            billing: None,
         };
         let v1 = NullifierOprfRequestAuthV1 {
             proof: groth16_proof().into(),
