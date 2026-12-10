@@ -1,7 +1,6 @@
 // The World ID OPRF Nullifier Proof: `circom/main/OPRFNullifierProof.circom` on WIP-100 components.
 use world_id_components::{
     authentication,
-    constants::MERKLE_DEPTH,
     credential::{self, CredentialPublic},
     oprf,
     session,
@@ -17,7 +16,6 @@ fn main(
     current_timestamp: pub Field,
     cred_genesis_issued_at_min: pub Field,
     merkle_root: pub Field,
-    depth: pub Field,
     rp_id: pub Field,
     action: pub Field,
     oprf_pk: pub [Field; 2],
@@ -30,13 +28,9 @@ fn main(
     beta: Field,
     dlog_e: Field,
     dlog_s: Field,
-    oprf_response_blinded: [Field; 2],
     oprf_response: [Field; 2],
     id_commitment_r: Field,
 ) -> pub Field {
-    // `depth` stays a public input for the circom interface; WIP-100 fixes it.
-    assert(depth == MERKLE_DEPTH as Field, "depth must be 30");
-
     let blinded = oprf::query(account.leaf_index, rp_id, action, beta);
     let leaf_index = authentication::verify(merkle_root, blinded.query(), account);
 
@@ -66,7 +60,6 @@ fn main(
         dlog_e,
         dlog_s,
         oprf_response,
-        oprf_response_blinded,
     )
 }
 
@@ -84,7 +77,6 @@ mod tests {
     global CRED_GENESIS_ISSUED_AT_MIN: Field = 1500000000;
     global MERKLE_ROOT: Field =
         14215929515479009984751917935014344082150835663566579083007945264825305524498;
-    global DEPTH: Field = 30;
     global RP_ID: Field = 42;
     global ACTION: Field = 7;
     global SIGNAL_HASH: Field = 11259375;
@@ -101,10 +93,6 @@ mod tests {
     global OPRF_PK: [Field; 2] = [
         13110737332748686957213227532372331804841484462026817228789345888724719252100,
         11316413608138461200472475322997510655221648250692048780718147382621096522287,
-    ];
-    global OPRF_RESPONSE_BLINDED: [Field; 2] = [
-        13283055214181938479830361680378634993300536193185484420066380753590137411667,
-        2013811462829014807734467315499294175959442065489490862321598504356040874926,
     ];
     global OPRF_RESPONSE: [Field; 2] = [
         15199309191505325068025359431056482424429458783834133776029717814690846384376,
@@ -174,7 +162,6 @@ mod tests {
         current_timestamp: Field,
         cred_genesis_issued_at_min: Field,
         merkle_root: Field,
-        depth: Field,
         rp_id: Field,
         action: Field,
         oprf_pk: [Field; 2],
@@ -187,7 +174,6 @@ mod tests {
         beta: Field,
         dlog_e: Field,
         dlog_s: Field,
-        oprf_response_blinded: [Field; 2],
         oprf_response: [Field; 2],
         id_commitment_r: Field,
     }
@@ -199,7 +185,6 @@ mod tests {
             current_timestamp: CURRENT_TIMESTAMP,
             cred_genesis_issued_at_min: CRED_GENESIS_ISSUED_AT_MIN,
             merkle_root: MERKLE_ROOT,
-            depth: DEPTH,
             rp_id: RP_ID,
             action: ACTION,
             oprf_pk: OPRF_PK,
@@ -212,7 +197,6 @@ mod tests {
             beta: BETA,
             dlog_e: DLOG_E,
             dlog_s: DLOG_S,
-            oprf_response_blinded: OPRF_RESPONSE_BLINDED,
             oprf_response: OPRF_RESPONSE,
             id_commitment_r: ID_COMMITMENT_R,
         }
@@ -225,7 +209,6 @@ mod tests {
             i.current_timestamp,
             i.cred_genesis_issued_at_min,
             i.merkle_root,
-            i.depth,
             i.rp_id,
             i.action,
             i.oprf_pk,
@@ -238,7 +221,6 @@ mod tests {
             i.beta,
             i.dlog_e,
             i.dlog_s,
-            i.oprf_response_blinded,
             i.oprf_response,
             i.id_commitment_r,
         )
@@ -263,13 +245,6 @@ mod tests {
         i.signal_hash = 0;
         i.nonce = 0;
         assert_eq(run(i), NULLIFIER);
-    }
-
-    #[test(should_fail_with = "depth must be 30")]
-    fn test_main_rejects_depth_31() {
-        let mut i = fixture();
-        i.depth = 31;
-        let _ = run(i);
     }
 
     // SECTION: World ID authentication
@@ -393,10 +368,11 @@ mod tests {
         let _ = run(i);
     }
 
-    #[test(should_fail_with = "oprf_response_blinded must equal beta * oprf_response")]
-    fn test_main_rejects_another_blinded_response() {
+    /// `-oprf_response` is in the subgroup but does not reblind to the node's evaluation.
+    #[test(should_fail_with = "Challenge verification failed")]
+    fn test_main_rejects_the_negated_response() {
         let mut i = fixture();
-        i.oprf_response_blinded = [OPRF_RESPONSE_BLINDED[0] + 1, OPRF_RESPONSE_BLINDED[1]];
+        i.oprf_response = [0 - OPRF_RESPONSE[0], OPRF_RESPONSE[1]];
         let _ = run(i);
     }
 
