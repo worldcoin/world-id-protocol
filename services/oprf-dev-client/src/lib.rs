@@ -135,7 +135,7 @@ pub fn create_query_proofs(args: CreateQueryProofArgs<'_>) -> eyre::Result<Query
         .verify_proof(&groth16_proof, &public_inputs)
         .context("while verifying the Groth16 query proof")?;
     eyre::ensure!(
-        public_inputs[..2] == [blinded_query.x, blinded_query.y],
+        public_inputs.get(..2) == Some(&[blinded_query.x, blinded_query.y][..]),
         "the Groth16 query proof's q differs from the blinded query"
     );
 

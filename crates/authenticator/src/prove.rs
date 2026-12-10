@@ -70,10 +70,11 @@ impl Authenticator {
     /// - Will return an error if there are no OPRF Nodes configured or if the threshold is invalid.
     /// - Will return an error if proof materials are not loaded.
     /// - Will return an error if there are issues fetching an inclusion proof.
-    async fn get_oprf_entrypoint(
-        &self,
+    async fn get_oprf_entrypoint<'a>(
+        &'a self,
+        query_material: &'a CircomGroth16Material,
         account_inclusion_proof: Option<AccountInclusionProof<TREE_DEPTH>>,
-    ) -> Result<OprfEntrypoint<'_>, AuthenticatorError> {
+    ) -> Result<OprfEntrypoint<'a>, AuthenticatorError> {
         // Check OPRF Config
         let services = self.config.nullifier_oracle_urls();
         if services.is_empty() {
@@ -94,15 +95,16 @@ impl Authenticator {
             .prepare_authenticator_input(account_inclusion_proof)
             .await?;
 
-        // TODO: switch the app to `OprfQueryMode::V2` once the OPRF nodes serve the V2 routes.
-        Ok(OprfEntrypoint::with_artifacts(
+        // TODO: switch the app to `OprfQueryMode::V2` once the OPRF nodes serve the V2 routes and
+        // ProveKit's query proof is zero-knowledge.
+        Ok(OprfEntrypoint::new(
             services,
             threshold,
-            &*self.zk_artifact_source,
-            self.oprf_query_mode,
+            query_material,
             authenticator_input,
             &self.ws_connector,
-        ))
+        )
+        .with_mode(self.oprf_query_mode, &*self.zk_artifact_source))
     }
 
     pub(crate) async fn prepare_authenticator_input(
@@ -172,7 +174,13 @@ impl Authenticator {
         reject_embedding_similarity(proof_request)?;
         let mut rng = rand::rngs::OsRng;
 
-        let oprf_entrypoint = self.get_oprf_entrypoint(account_inclusion_proof).await?;
+        let query_material = self
+            .zk_artifact_source
+            .query_material()
+            .map_err(AuthenticatorError::ZkArtifactError)?;
+        let oprf_entrypoint = self
+            .get_oprf_entrypoint(&query_material, account_inclusion_proof)
+            .await?;
 
         Ok(oprf_entrypoint
             .gen_nullifier(&mut rng, proof_request, now)
@@ -209,7 +217,13 @@ impl Authenticator {
     ) -> Result<FullOprfOutput, AuthenticatorError> {
         let mut rng = rand::rngs::OsRng;
 
-        let oprf_entrypoint = self.get_oprf_entrypoint(account_inclusion_proof).await?;
+        let query_material = self
+            .zk_artifact_source
+            .query_material()
+            .map_err(AuthenticatorError::ZkArtifactError)?;
+        let oprf_entrypoint = self
+            .get_oprf_entrypoint(&query_material, account_inclusion_proof)
+            .await?;
 
         Ok(oprf_entrypoint
             .gen_billing_nullifier(&mut rng, proof_request, scope, now)
@@ -313,7 +327,11 @@ impl Authenticator {
         let mut rng = rand::rngs::OsRng;
 
         // This is called sporadic enough that fetching fresh is reasonable
-        let oprf_entrypoint = self.get_oprf_entrypoint(None).await?;
+        let query_material = self
+            .zk_artifact_source
+            .query_material()
+            .map_err(AuthenticatorError::ZkArtifactError)?;
+        let oprf_entrypoint = self.get_oprf_entrypoint(&query_material, None).await?;
 
         let (blinding_factor, _share_epoch) = oprf_entrypoint
             .gen_credential_blinding_factor(&mut rng, issuer_schema_id)
@@ -372,7 +390,13 @@ impl Authenticator {
         let resolved_session_id_r_seed = match cached_session_id_r_seed {
             Some(seed) => seed,
             None => {
-                let entrypoint = self.get_oprf_entrypoint(account_inclusion_proof).await?;
+                let query_material = self
+                    .zk_artifact_source
+                    .query_material()
+                    .map_err(AuthenticatorError::ZkArtifactError)?;
+                let entrypoint = self
+                    .get_oprf_entrypoint(&query_material, account_inclusion_proof)
+                    .await?;
                 let oprf_output = entrypoint
                     .derive_session_id_r_seed(&mut rng, proof_request, oprf_seed)
                     .await?;

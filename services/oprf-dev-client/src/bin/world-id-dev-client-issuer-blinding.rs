@@ -25,7 +25,7 @@ use world_id_primitives::{
         OprfModule,
     },
 };
-use world_id_proof::{AuthenticatorProofInput, OprfEntrypoint};
+use world_id_proof::{AuthenticatorProofInput, OprfEntrypoint, artifacts::ZkArtifactSource as _};
 use world_id_test_utils::anvil::{CredentialSchemaIssuerRegistry, ICredentialSchemaIssuerRegistry};
 
 #[derive(Parser, Debug)]
@@ -113,14 +113,15 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
             setup.key_index,
         );
 
-        let oprf_entry_point = OprfEntrypoint::with_artifacts(
+        let query_material = self.components.artifacts.query_material()?;
+        let oprf_entry_point = OprfEntrypoint::new(
             &config.nodes,
             config.threshold,
-            &*self.components.artifacts,
-            self.components.oprf_query_mode,
+            &query_material,
             authenticator_input,
             &connector,
-        );
+        )
+        .with_mode(self.components.oprf_query_mode, &*self.components.artifacts);
 
         let (_blinding_factor, share_epoch) = oprf_entry_point
             .gen_credential_blinding_factor(&mut rng, setup.issuer_schema_id)

@@ -84,6 +84,9 @@ pub enum OprfQueryMode {
     #[default]
     V1,
     /// The Groth16 and the ProveKit query proof over the same inputs, to the V2 routes.
+    ///
+    /// Not for production: the ProveKit 1.0.3 proof sends unmasked linear evaluations of its
+    /// witness, so it is not zero-knowledge towards the OPRF nodes.
     V2,
 }
 
@@ -110,10 +113,10 @@ pub struct OprfEntrypoint<'a> {
     /// The minimum number of OPRF nodes responses required to compute a valid nullifier. The
     /// source of truth for this value lives in the `OprfKeyRegistry` contract.
     threshold: usize,
-    /// Where the query proofs' provers come from.
-    provers: QueryProvers<'a>,
-    /// Which query proofs are sent, and to which routes.
-    mode: OprfQueryMode,
+    /// The material for the Groth16 query proof circuit.
+    query_material: &'a CircomGroth16Material,
+    /// The source of the ProveKit query prover, set in [`OprfQueryMode::V2`] only.
+    provekit_artifacts: Option<&'a dyn ZkArtifactSource>,
     /// See [`AuthenticatorProofInput`] for more details. This is owned to zeroize signing key after use.
     authenticator_input: AuthenticatorProofInput,
     /// The network connector to make requests.
@@ -151,15 +154,6 @@ impl FullOprfOutput {
     }
 }
 
-/// The provers an [`OprfEntrypoint`] builds query proofs with.
-enum QueryProvers<'a> {
-    /// The Groth16 query material alone, for [`OprfQueryMode::V1`].
-    Groth16(&'a CircomGroth16Material),
-    /// An artifact source with the Groth16 query material and, for [`OprfQueryMode::V2`], the
-    /// ProveKit query prover.
-    Artifacts(&'a dyn ZkArtifactSource),
-}
-
 impl<'a> OprfEntrypoint<'a> {
     /// Creates an entrypoint that sends Groth16 query proofs to the V1 routes.
     pub fn new(
@@ -172,30 +166,25 @@ impl<'a> OprfEntrypoint<'a> {
         Self {
             services,
             threshold,
-            provers: QueryProvers::Groth16(query_material),
-            mode: OprfQueryMode::V1,
+            query_material,
+            provekit_artifacts: None,
             authenticator_input,
             connector,
         }
     }
 
-    /// Creates an entrypoint that loads its provers from `artifacts` and sends the query proofs
-    /// of `mode`.
-    pub fn with_artifacts(
-        services: &'a [String],
-        threshold: usize,
-        artifacts: &'a dyn ZkArtifactSource,
-        mode: OprfQueryMode,
-        authenticator_input: AuthenticatorProofInput,
-        connector: &'a Connector,
-    ) -> Self {
-        Self {
-            services,
-            threshold,
-            provers: QueryProvers::Artifacts(artifacts),
-            mode,
-            authenticator_input,
-            connector,
+    /// Sends the query proofs of `mode`; in [`OprfQueryMode::V2`] the ProveKit query prover is
+    /// loaded from `artifacts`.
+    #[must_use]
+    pub fn with_mode(mut self, mode: OprfQueryMode, artifacts: &'a dyn ZkArtifactSource) -> Self {
+        self.provekit_artifacts = (mode == OprfQueryMode::V2).then_some(artifacts);
+        self
+    }
+
+    const fn mode(&self) -> OprfQueryMode {
+        match self.provekit_artifacts {
+            Some(_) => OprfQueryMode::V2,
+            None => OprfQueryMode::V1,
         }
     }
 
@@ -226,7 +215,7 @@ impl<'a> OprfEntrypoint<'a> {
             self.generate_query_proofs(action, FieldElement::ZERO, issuer_schema_id.into(), rng)?;
 
         let merkle_root = *self.authenticator_input.inclusion_proof.root;
-        let module = self.mode.module(OprfModule::CredentialBlindingFactor);
+        let module = self.mode().module(OprfModule::CredentialBlindingFactor);
         let verifiable_oprf_output = match result.provekit_proof.clone() {
             None => {
                 let auth = CredentialBlindingFactorOprfRequestAuthV1 {
@@ -416,7 +405,7 @@ impl<'a> OprfEntrypoint<'a> {
             proof_request,
             rp_signature_verification,
         };
-        let module = self.mode.module(module);
+        let module = self.mode().module(module);
         let verifiable_oprf_output = match result.provekit_proof.clone() {
             None => {
                 let auth = fields.v1(result.groth16_proof.clone());
@@ -601,9 +590,9 @@ impl<'a> OprfEntrypoint<'a> {
         };
         let blinded_query = check_query_input_validity(&query_proof_input)?;
 
-        let provekit_proof = match (self.mode, &self.provers) {
-            (OprfQueryMode::V1, _) => None,
-            (OprfQueryMode::V2, QueryProvers::Artifacts(artifacts)) => {
+        let provekit_proof = match self.provekit_artifacts {
+            None => None,
+            Some(artifacts) => {
                 tracing::debug!("generating ProveKit query proof");
                 let proof = generate_oprf_query_proof_with_prover(
                     query_proof_input.clone(),
@@ -616,26 +605,14 @@ impl<'a> OprfEntrypoint<'a> {
                 }
                 Some(proof.proof)
             }
-            (OprfQueryMode::V2, QueryProvers::Groth16(_)) => {
-                return Err(ProofError::GenerationError(
-                    "V2 queries need an OprfEntrypoint built with_artifacts".to_string(),
-                ));
-            }
         };
 
         tracing::debug!("generating query proof");
-        let loaded;
-        let query_material = match self.provers {
-            QueryProvers::Groth16(material) => material,
-            QueryProvers::Artifacts(artifacts) => {
-                loaded = artifacts.query_material()?;
-                &*loaded
-            }
-        };
+        let query_material = self.query_material;
         let (groth16_proof, public_inputs) =
             query_material.generate_proof(&query_proof_input, rng)?;
         query_material.verify_proof(&groth16_proof, &public_inputs)?;
-        if public_inputs[..2] != [blinded_query.x, blinded_query.y] {
+        if public_inputs.get(..2) != Some(&[blinded_query.x, blinded_query.y][..]) {
             return Err(ProofError::InternalError(eyre::eyre!(
                 "the Groth16 query proof's q differs from the blinded query"
             )));
