@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.28.0...world-id-primitives-v0.29.0) - 2026-12-10
+
+### Added
+
+- send Groth16 and ProveKit query proofs to V2 OPRF routes ([#1349](https://github.com/worldcoin/world-id-protocol/pull/1349))
+- prove and verify the Noir OPRF circuits with ProveKit ([#1346](https://github.com/worldcoin/world-id-protocol/pull/1346))
+- add the OPRF Query and OPRF Nullifier Noir components ([#1342](https://github.com/worldcoin/world-id-protocol/pull/1342))
+- prove embedding similarity over the Selfie Check Credential ([#1336](https://github.com/worldcoin/world-id-protocol/pull/1336))
+- [**breaking**] hash WIP-201 entries by their #sha256 or #hvar rule ([#1331](https://github.com/worldcoin/world-id-protocol/pull/1331))
+- add the Noir OPRF Nullifier Proof circuit ([#1344](https://github.com/worldcoin/world-id-protocol/pull/1344))
+- add the Noir OPRF Query Proof circuit ([#1343](https://github.com/worldcoin/world-id-protocol/pull/1343))
+- add a Noir helper that keeps unused public inputs ([#1347](https://github.com/worldcoin/world-id-protocol/pull/1347))
+- [**breaking**] name the entry hash of each committed WIP-201 role ([#1330](https://github.com/worldcoin/world-id-protocol/pull/1330))
+
 ## [0.28.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.27.0...world-id-primitives-v0.28.0) - 2026-12-04
 
 ### Added
