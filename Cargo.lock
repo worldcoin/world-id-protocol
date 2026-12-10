@@ -2896,7 +2896,7 @@ checksum = "ef987d17b0a113becdd19d3d0022d04d7ef41f9efe4f3fb63ac44ba61df3ade9"
 dependencies = [
  "camino",
  "cargo-platform",
- "semver 1.0.27",
+ "semver 1.0.28",
  "serde",
  "serde_json",
  "thiserror 2.0.18",
@@ -8654,7 +8654,7 @@ version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
- "semver 1.0.27",
+ "semver 1.0.28",
 ]
 
 [[package]]
@@ -9081,9 +9081,9 @@ dependencies = [
 
 [[package]]
 name = "semver"
-version = "1.0.27"
+version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d767eb0aabc880b29956c35734170f26ed551a859dbd361d140cdbeca61ab1e2"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 dependencies = [
  "serde",
  "serde_core",
@@ -10278,7 +10278,7 @@ dependencies = [
  "parking_lot",
  "rand 0.8.6",
  "secrecy",
- "semver 1.0.27",
+ "semver 1.0.28",
  "serde",
  "serde_json",
  "sqlx",
@@ -11743,7 +11743,7 @@ dependencies = [
  "bitflags 2.11.0",
  "hashbrown 0.15.5",
  "indexmap 2.14.1",
- "semver 1.0.27",
+ "semver 1.0.28",
 ]
 
 [[package]]
@@ -12336,7 +12336,7 @@ dependencies = [
  "id-arena",
  "indexmap 2.14.1",
  "log",
- "semver 1.0.27",
+ "semver 1.0.28",
  "serde",
  "serde_derive",
  "serde_json",
@@ -12884,7 +12884,7 @@ dependencies = [
  "reqwest 0.13.2",
  "rustls",
  "secrecy",
- "semver 1.0.27",
+ "semver 1.0.28",
  "serde_json",
  "sha2 0.11.0",
  "taceo-ark-babyjubjub",
