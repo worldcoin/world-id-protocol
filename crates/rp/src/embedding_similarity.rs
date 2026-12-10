@@ -316,14 +316,15 @@ where
         return Err(Error::NotEmbeddingSimilarity);
     };
     request.validate_response(response)?;
-    // `validate_response` guarantees the request's single item, of a Credential WIP-202 proves.
-    let issuer_schema_id = request.requests[0].issuer_schema_id;
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     check_unexpired(request.expires_at, now)?;
-    // `validate_response` guarantees the item for the request's single item.
-    let item = response.embedding_similarity.as_ref().ok_or_else(|| {
-        ValidationError::MissingCredential(request.requests[0].identifier.clone())
-    })?;
+    // `validate_response` guarantees the item answers one of the request's items, each of a
+    // Credential WIP-202 proves, under that item's `issuer_schema_id`.
+    let item = response
+        .embedding_similarity
+        .as_ref()
+        .ok_or_else(|| ValidationError::MissingCredential(String::new()))?;
+    let issuer_schema_id = item.issuer_schema_id;
     let proof = &item.proof;
 
     // 2. The Flamingo Token values: WIP-201 checks 1, 4 (through 3 and 5), 5 (through 7), 6 and 8.
@@ -369,8 +370,8 @@ where
     )?;
 
     // 5 and 6. The request matches: every public input the RP chooses comes from its own request.
-    let public =
-        EmbeddingSimilarityRequestInputs::from_request(request).map_err(ProofError::from)?;
+    let public = EmbeddingSimilarityRequestInputs::from_request(request, issuer_schema_id)
+        .map_err(ProofError::from)?;
 
     Ok(EmbeddingSimilarityProofCheck {
         proof: proof.clone(),

@@ -186,8 +186,10 @@ pub fn flamingo_request(
     now: u64,
 ) -> Result<FlamingoAttempt, AuthenticatorError> {
     embedding_similarity_params(proof_request)?;
-    // `embedding_similarity_params` guarantees exactly one request item.
-    if credential.issuer_schema_id != proof_request.requests[0].issuer_schema_id {
+    if proof_request
+        .item_for_credential(credential.issuer_schema_id)
+        .is_none()
+    {
         return Err(AuthenticatorError::UnfullfilableRequest);
     }
     binding
@@ -196,6 +198,7 @@ pub fn flamingo_request(
     let nonce_salt = FieldElement::random(&mut OsRng);
     let request = flamingo_request_with_salt(
         proof_request,
+        credential.issuer_schema_id,
         release,
         pipeline_id,
         images,
@@ -229,9 +232,11 @@ impl std::fmt::Debug for FlamingoAttempt {
     }
 }
 
-/// [`flamingo_request`] with a given `nonce_salt`.
+/// [`flamingo_request`] with a given `nonce_salt`, for the Credential `issuer_schema_id`.
+#[expect(clippy::too_many_arguments)]
 fn flamingo_request_with_salt(
     proof_request: &ProofRequest,
+    issuer_schema_id: u64,
     release: &ReleaseManifest,
     pipeline_id: u16,
     images: EmbeddingSimilarityImages,
@@ -256,7 +261,7 @@ fn flamingo_request_with_salt(
     let pipeline = pipeline_for(
         release,
         pipeline_id,
-        request_pipeline_type(proof_request)?,
+        credential_pipeline_type(issuer_schema_id)?,
         strictness,
     )?;
     let live_matches = pipeline
@@ -360,10 +365,8 @@ fn is_usable_pipeline(pipeline: &Pipeline, pipeline_type: &str) -> bool {
     pipeline.type_string == pipeline_type && pipeline.response_slots.0.len() <= MAX_RESPONSE_SLOTS
 }
 
-/// The pipeline type of the request's Credential.
-fn request_pipeline_type(proof_request: &ProofRequest) -> Result<&'static str, AuthenticatorError> {
-    // `validate_proof_type` guarantees exactly one request item.
-    let issuer_schema_id = proof_request.requests[0].issuer_schema_id;
+/// The pipeline type of the Credential `issuer_schema_id`.
+fn credential_pipeline_type(issuer_schema_id: u64) -> Result<&'static str, AuthenticatorError> {
     pipeline_type_for(issuer_schema_id).ok_or_else(|| {
         PrimitiveError::InvalidInput {
             attribute: "issuer_schema_id".to_string(),
@@ -510,7 +513,7 @@ impl Authenticator {
     /// - `proof_request`: the RP's [`ProofType::EmbeddingSimilarity`] request.
     /// - `flamingo`: the Flamingo Verifier's result for this request. Its token must answer the
     ///   request under the WIP-202 entry layout (§4.5.1).
-    /// - `credential`: the Credential for the request's single item, which commits to `binding`.
+    /// - `credential`: the Credential for one of the request's items, which commits to `binding`.
     /// - `binding`: the PoH PCP's Orb-signed `hashes.json` (WIP-202 §4.1), or the Selfie Check
     ///   Credential's face associated data.
     /// - `billing`: the cached billing witness of the context the token's `billing_nullifier` is
@@ -523,7 +526,7 @@ impl Authenticator {
     /// # Errors
     /// - [`AuthenticatorError::PrimitiveError`] if the request is not a valid Proof of Embedding
     ///   Similarity request.
-    /// - [`AuthenticatorError::UnfullfilableRequest`] if `credential` is not for the request item.
+    /// - [`AuthenticatorError::UnfullfilableRequest`] if `credential` is not for a request item.
     /// - [`AuthenticatorError::FlamingoToken`] if the token does not verify under `verifier_key`,
     ///   and [`AuthenticatorError::FlamingoTokenMismatch`] if it does not answer the request.
     /// - [`AuthenticatorError::BillingWitnessRequired`] if the token is billed and `billing` is
@@ -542,17 +545,15 @@ impl Authenticator {
         session_id_r_seed: Option<FieldElement>,
     ) -> Result<ProofResult, AuthenticatorError> {
         let params = embedding_similarity_params(proof_request)?;
-        // `validate_proof_type` guarantees exactly one request item.
-        let item = &proof_request.requests[0];
         let cred = &credential.credential;
-        if cred.issuer_schema_id != item.issuer_schema_id {
-            return Err(AuthenticatorError::UnfullfilableRequest);
-        }
+        let item = proof_request
+            .item_for_credential(cred.issuer_schema_id)
+            .ok_or(AuthenticatorError::UnfullfilableRequest)?;
 
         let claims = *flamingo.token.verify(&flamingo.verifier_key)?;
         check_token_answers_request(
             &claims,
-            request_pipeline_type(proof_request)?,
+            credential_pipeline_type(cred.issuer_schema_id)?,
             proof_request.rp_id.into(),
             proof_request.nonce,
             flamingo.nonce_salt,
@@ -590,8 +591,11 @@ impl Authenticator {
             .sign(*message);
 
         let input = EmbeddingSimilarityCircuitInput {
-            request: EmbeddingSimilarityRequestInputs::from_request(proof_request)
-                .map_err(ProofError::from)?,
+            request: EmbeddingSimilarityRequestInputs::from_request(
+                proof_request,
+                cred.issuer_schema_id,
+            )
+            .map_err(ProofError::from)?,
             now: claims.now,
             flamingo_verifier_key: flamingo.verifier_key.clone(),
             engine_config_hash: claims.engine_config_hash,
@@ -1063,6 +1067,7 @@ mod tests {
     ) -> Result<Request, AuthenticatorError> {
         flamingo_request_with_salt(
             &at_strictness(proof_request.clone(), strictness),
+            proof_request.requests[0].issuer_schema_id,
             release,
             pipeline_id,
             images,

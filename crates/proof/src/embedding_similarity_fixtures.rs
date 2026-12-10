@@ -1021,9 +1021,10 @@ pub(crate) fn embedding_similarity_fixture() -> EmbeddingSimilarityCircuitInput<
     let session_id_r = FieldElement::from(555_u64);
 
     let mut input = EmbeddingSimilarityCircuitInput {
-        request: EmbeddingSimilarityRequestInputs::from_request(&embedding_similarity_request(
-            session_id_r,
-        ))
+        request: EmbeddingSimilarityRequestInputs::from_request(
+            &embedding_similarity_request(session_id_r),
+            POH_ISSUER_SCHEMA_ID,
+        )
         .unwrap(),
         now: NOW,
         flamingo_verifier_key: verifier_sk().public(),

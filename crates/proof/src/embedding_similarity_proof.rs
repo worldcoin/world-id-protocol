@@ -302,12 +302,16 @@ fn hashes_json_inputs(hashes_json: &[u8]) -> Result<InputValue, ProofInputError>
 }
 
 impl EmbeddingSimilarityRequestInputs {
-    /// The RP's public inputs of a WIP-202 request (WIP-202 §4.4).
+    /// The RP's public inputs of a WIP-202 request (WIP-202 §4.4), for the item of the Credential
+    /// `issuer_schema_id` the proof answers.
     ///
     /// # Errors
     /// Returns [`ProofInputError::InvalidEmbeddingSimilarityRequest`] if `request` is not a valid
-    /// Proof of Embedding Similarity request.
-    pub fn from_request(request: &ProofRequest) -> Result<Self, ProofInputError> {
+    /// Proof of Embedding Similarity request, or does not ask for that Credential.
+    pub fn from_request(
+        request: &ProofRequest,
+        issuer_schema_id: u64,
+    ) -> Result<Self, ProofInputError> {
         request.validate_proof_type().map_err(|e| {
             ProofInputError::InvalidEmbeddingSimilarityRequest {
                 reason: e.to_string(),
@@ -318,8 +322,11 @@ impl EmbeddingSimilarityRequestInputs {
                 reason: "it requests another proof type".to_string(),
             });
         };
-        // `validate_proof_type` guarantees exactly one request item.
-        let item = &request.requests[0];
+        let item = request
+            .item_for_credential(issuer_schema_id)
+            .ok_or_else(|| ProofInputError::InvalidEmbeddingSimilarityRequest {
+                reason: format!("it does not ask for issuer_schema_id {issuer_schema_id}"),
+            })?;
         Ok(Self {
             rp_id: request.rp_id.into(),
             nonce: request.nonce,
@@ -890,11 +897,10 @@ mod request_inputs_tests {
             Some(1_000),
             Some(CREATED_AT + 60),
         );
-        let inputs = EmbeddingSimilarityRequestInputs::from_request(&request(
-            embedding_similarity(),
-            SessionRef::None,
-            item.clone(),
-        ))
+        let inputs = EmbeddingSimilarityRequestInputs::from_request(
+            &request(embedding_similarity(), SessionRef::None, item.clone()),
+            POH_ISSUER_SCHEMA_ID,
+        )
         .unwrap();
         assert_eq!(
             inputs,
@@ -914,11 +920,10 @@ mod request_inputs_tests {
     #[test]
     fn test_defaults_the_credential_policy() {
         let item = RequestItem::embedding_similarity("poh".into(), None, None, None);
-        let inputs = EmbeddingSimilarityRequestInputs::from_request(&request(
-            embedding_similarity(),
-            SessionRef::None,
-            item,
-        ))
+        let inputs = EmbeddingSimilarityRequestInputs::from_request(
+            &request(embedding_similarity(), SessionRef::None, item),
+            POH_ISSUER_SCHEMA_ID,
+        )
         .unwrap();
         assert_eq!(inputs.signal_hash, FieldElement::ZERO);
         assert_eq!(inputs.genesis_issued_at_min, 0);
@@ -933,13 +938,43 @@ mod request_inputs_tests {
         )
         .unwrap();
         let item = RequestItem::embedding_similarity("poh".into(), None, None, None);
-        let inputs = EmbeddingSimilarityRequestInputs::from_request(&request(
-            embedding_similarity(),
-            SessionRef::Existing(session),
-            item,
-        ))
+        let inputs = EmbeddingSimilarityRequestInputs::from_request(
+            &request(embedding_similarity(), SessionRef::Existing(session), item),
+            POH_ISSUER_SCHEMA_ID,
+        )
         .unwrap();
         assert_eq!(inputs.session_id, FieldElement::from(5_u64));
+    }
+
+    #[test]
+    fn test_maps_the_item_of_the_answered_credential() {
+        let mut either = request(
+            embedding_similarity(),
+            SessionRef::None,
+            RequestItem::embedding_similarity("poh".into(), Some(b"poh".to_vec()), None, None),
+        );
+        let selfie = RequestItem::new(
+            "selfie".into(),
+            SELFIE_CHECK_ISSUER_SCHEMA_ID,
+            Some(b"selfie".to_vec()),
+            Some(2_000),
+            None,
+        );
+        either.requests.push(selfie.clone());
+
+        let inputs =
+            EmbeddingSimilarityRequestInputs::from_request(&either, SELFIE_CHECK_ISSUER_SCHEMA_ID)
+                .unwrap();
+        assert_eq!(inputs.issuer_schema_id, SELFIE_CHECK_ISSUER_SCHEMA_ID);
+        assert_eq!(inputs.signal_hash, selfie.signal_hash());
+        assert_eq!(inputs.genesis_issued_at_min, 2_000);
+
+        // A Credential the request does not ask for has no inputs.
+        either.requests.pop();
+        assert!(matches!(
+            EmbeddingSimilarityRequestInputs::from_request(&either, SELFIE_CHECK_ISSUER_SCHEMA_ID),
+            Err(ProofInputError::InvalidEmbeddingSimilarityRequest { .. })
+        ));
     }
 
     #[test]
@@ -948,11 +983,10 @@ mod request_inputs_tests {
         let uniqueness = ProofType::Uniqueness {
             action: prefixed(OprfPrefix::Uniqueness, 1),
         };
-        let err = EmbeddingSimilarityRequestInputs::from_request(&request(
-            uniqueness,
-            SessionRef::None,
-            item,
-        ))
+        let err = EmbeddingSimilarityRequestInputs::from_request(
+            &request(uniqueness, SessionRef::None, item),
+            POH_ISSUER_SCHEMA_ID,
+        )
         .unwrap_err();
         assert!(matches!(
             err,
@@ -964,11 +998,10 @@ mod request_inputs_tests {
     fn test_rejects_an_invalid_embedding_similarity_request() {
         let other_credential =
             RequestItem::new("poh".into(), POH_ISSUER_SCHEMA_ID + 1, None, None, None);
-        let err = EmbeddingSimilarityRequestInputs::from_request(&request(
-            embedding_similarity(),
-            SessionRef::None,
-            other_credential,
-        ))
+        let err = EmbeddingSimilarityRequestInputs::from_request(
+            &request(embedding_similarity(), SessionRef::None, other_credential),
+            POH_ISSUER_SCHEMA_ID,
+        )
         .unwrap_err();
         assert!(matches!(
             err,
