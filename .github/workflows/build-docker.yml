@@ -153,3 +153,22 @@ jobs:
                 version: process.env.VERSION
               }
             });
+
+  queue-release-signing:
+    name: Queue release signing
+    needs: docker-build
+    if: github.repository == 'worldcoin/world-id-protocol' && vars.RELEASE_PQC_AUTO_START == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'tag' && inputs.service == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout the signing dispatcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/queue-release-signing
+        with:
+          tag: ${{ github.ref_name }}

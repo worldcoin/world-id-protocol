@@ -63,3 +63,7 @@ The Protocol undergoes continuous audits and security reviews to the different c
 
 [website]: https://world.org/world-id
 [protocol-docs]: https://worldcoin.github.io/world-id-protocol/
+
+## Release signatures
+
+See [release verification and signing](.github/release-signing.md).
