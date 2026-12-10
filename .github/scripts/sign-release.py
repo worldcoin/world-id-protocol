@@ -46,8 +46,8 @@ def main():
         prepare(os.environ["RELEASE_TAG"], os.environ["GITHUB_SHA"], args.directory)
     elif args.operation == "verify-approval":
         verify_approval(
-            args.directory, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_ACTOR_ID"],
-            os.environ["GITHUB_ACTOR"], os.environ["RELEASE_SOURCE_RUN"],
+            args.directory, os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"],
+            os.environ["GITHUB_ACTOR_ID"], os.environ["GITHUB_ACTOR"], os.environ["RELEASE_SOURCE_RUN"],
         )
     else:
         sign(
@@ -58,7 +58,10 @@ def main():
         )
 
 
-def verify_approval(output, run_id, actor_id, actor, source_run):
+def verify_approval(output, run_id, run_attempt, actor_id, actor, source_run):
+    # GitHub's review history is scoped to the run ID across all attempts.
+    if run_attempt != "1":
+        raise ValueError("Dispatch a fresh Sign release run for a new independent approval")
     if not re.fullmatch(r"[1-9][0-9]*", run_id) or not re.fullmatch(r"[1-9][0-9]*", actor_id):
         raise ValueError("Invalid signing workflow identity")
     excluded_reviewers = {int(actor_id)}

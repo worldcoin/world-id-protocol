@@ -61,9 +61,10 @@ container by the manifest's exact OCI digest.
 4. On the first run, make the new signature package public in GHCR and verify
    anonymous retrieval. Record the bundle digest in the release handoff.
 
-To recover signing after a failed release handoff, dispatch **Sign release**
-from `main` with the published tag. A separate reviewer still approves
-the prepared manifest. Reruns can move the bundle's discovery tag to a new digest.
+To recover signing, dispatch a new **Sign release** run from `main` with the
+published tag. For an automatically queued run, include its original
+`source_run` input. Signing requires a fresh run so the reviewer approves its
+prepared manifest. A new run can move the bundle's discovery tag to a new digest.
 
 To stop signing, disable the signing role's KMS access. Retain the old public
 keys and fingerprints so consumers can verify earlier releases.
