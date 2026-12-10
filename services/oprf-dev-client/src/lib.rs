@@ -9,14 +9,27 @@ use ark_groth16::Proof;
 use clap::Parser;
 use eyre::Context as _;
 use secrecy::ExposeSecret as _;
+use serde::Serialize;
 use taceo_oprf::{core::oprf::BlindingFactor, dev_client::DevClientConfig};
 use world_id_core::{
     Authenticator, AuthenticatorError, EdDSAPrivateKey, EdDSASignature, FieldElement,
-    artifacts::ZkArtifactSourceExt as _, nullifier_proof::CircomGroth16Material,
+    OprfQueryMode,
+    artifacts::{ZkArtifactSource, ZkArtifactSourceExt as _, cached::CachedZkArtifactSource},
     oprf_query_proof::check_query_input_validity,
 };
-use world_id_primitives::{AuthenticatorPublicKeySet, TREE_DEPTH, merkle::MerkleInclusionProof};
-use world_id_proof::circuit_inputs::QueryProofCircuitInput;
+use world_id_primitives::{
+    AuthenticatorPublicKeySet, TREE_DEPTH,
+    merkle::MerkleInclusionProof,
+    oprf::{
+        CredentialBlindingFactorOprfRequestAuthV1, CredentialBlindingFactorOprfRequestAuthV2,
+        NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2,
+    },
+};
+use world_id_proof::{
+    WhirR1CSProof,
+    circuit_inputs::QueryProofCircuitInput,
+    noir_oprf_query_proof::{generate_oprf_query_proof_with_prover, verify_oprf_query_proof},
+};
 
 const HARDCODED_RP_SIGNER: &str =
     "1111111111111111111111111111111111111111111111111111111111111111";
@@ -30,10 +43,36 @@ pub struct CreateQueryProofArgs<'a> {
     pub inclusion_proof: MerkleInclusionProof<TREE_DEPTH>,
     pub key_set: AuthenticatorPublicKeySet,
     pub key_index: u64,
-    pub query_material: &'a CircomGroth16Material,
+    pub artifacts: &'a dyn ZkArtifactSource,
+    pub mode: OprfQueryMode,
 }
 
-pub fn create_query_proof(args: CreateQueryProofArgs<'_>) -> eyre::Result<Proof<Bn254>> {
+/// The query proofs of an OPRF request: the Groth16 proof, plus the ProveKit proof in
+/// [`OprfQueryMode::V2`].
+pub struct QueryProofs {
+    pub groth16_proof: Proof<Bn254>,
+    pub provekit_proof: Option<WhirR1CSProof>,
+}
+
+/// A nullifier or session request auth, V1 or V2; serializes as the inner auth.
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+pub enum NullifierAuth {
+    V1(NullifierOprfRequestAuthV1),
+    V2(NullifierOprfRequestAuthV2),
+}
+
+/// A credential blinding factor request auth, V1 or V2; serializes as the inner auth.
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+pub enum CredentialBlindingFactorAuth {
+    V1(CredentialBlindingFactorOprfRequestAuthV1),
+    V2(CredentialBlindingFactorOprfRequestAuthV2),
+}
+
+/// Proves and locally verifies the query proofs of `args.mode`, from one input, and checks that
+/// both output the blinded query `q` the input check computes.
+pub fn create_query_proofs(args: CreateQueryProofArgs<'_>) -> eyre::Result<QueryProofs> {
     let CreateQueryProofArgs {
         authenticator_signature,
         action,
@@ -43,7 +82,8 @@ pub fn create_query_proof(args: CreateQueryProofArgs<'_>) -> eyre::Result<Proof<
         inclusion_proof,
         key_set,
         key_index,
-        query_material,
+        artifacts,
+        mode,
     } = args;
     let siblings: [ark_babyjubjub::Fq; TREE_DEPTH] = inclusion_proof.siblings.map(|s| *s);
 
@@ -62,14 +102,66 @@ pub fn create_query_proof(args: CreateQueryProofArgs<'_>) -> eyre::Result<Proof<
         nonce: *nonce,
     };
 
-    let _ = check_query_input_validity(&query_proof_input)?;
+    let blinded_query = check_query_input_validity(&query_proof_input)?;
 
-    let (proof, public_inputs) =
+    let provekit_proof = match mode {
+        OprfQueryMode::V1 => None,
+        OprfQueryMode::V2 => {
+            let proof = generate_oprf_query_proof_with_prover(
+                query_proof_input.clone(),
+                artifacts.oprf_query_prover()?,
+            )?;
+            eyre::ensure!(
+                proof.q == blinded_query,
+                "the ProveKit query proof's q differs from the blinded query"
+            );
+            verify_oprf_query_proof(
+                &proof,
+                inclusion_proof.root,
+                FieldElement::from(id),
+                action,
+                nonce,
+                artifacts,
+            )
+            .context("while verifying the ProveKit query proof")?;
+            Some(proof.proof)
+        }
+    };
+
+    let query_material = artifacts.query_material()?;
+    let (groth16_proof, public_inputs) =
         query_material.generate_proof(&query_proof_input, &mut rand::thread_rng())?;
     query_material
-        .verify_proof(&proof, &public_inputs)
-        .expect("proof verifies");
-    Ok(proof)
+        .verify_proof(&groth16_proof, &public_inputs)
+        .context("while verifying the Groth16 query proof")?;
+    eyre::ensure!(
+        public_inputs[..2] == [blinded_query.x, blinded_query.y],
+        "the Groth16 query proof's q differs from the blinded query"
+    );
+
+    Ok(QueryProofs {
+        groth16_proof,
+        provekit_proof,
+    })
+}
+
+/// The `--oprf-query-mode` values.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default)]
+pub enum OprfQueryModeArg {
+    /// The Groth16 query proof, to the V1 routes.
+    #[default]
+    V1,
+    /// The Groth16 and the ProveKit query proof, to the V2 routes.
+    V2,
+}
+
+impl From<OprfQueryModeArg> for OprfQueryMode {
+    fn from(mode: OprfQueryModeArg) -> Self {
+        match mode {
+            OprfQueryModeArg::V1 => Self::V1,
+            OprfQueryModeArg::V2 => Self::V2,
+        }
+    }
 }
 
 /// Shared configuration structure for both client types
@@ -103,6 +195,16 @@ pub struct WorldDevClientConfig {
     #[clap(long, env = "OPRF_DEV_CLIENT_USE_HARDCODED_RP_SIGNER")]
     pub use_hardcoded_rp_signer: bool,
 
+    /// Which OPRF routes to query: `v1` sends the Groth16 query proof, `v2` the Groth16 and the
+    /// ProveKit query proof. V2 needs nodes that serve the V2 routes, built in release.
+    #[clap(
+        long,
+        env = "OPRF_DEV_CLIENT_OPRF_QUERY_MODE",
+        value_enum,
+        default_value_t = OprfQueryModeArg::V1
+    )]
+    pub oprf_query_mode: OprfQueryModeArg,
+
     #[clap(flatten)]
     pub config: DevClientConfig,
 }
@@ -112,7 +214,9 @@ pub struct SharedDevClientComponents {
     pub authenticator: Authenticator,
     pub signer: LocalSigner<SigningKey>,
     pub authenticator_private_key: EdDSAPrivateKey,
-    pub query_material: Arc<CircomGroth16Material>,
+    /// One cached artifact source for every proof, so provers are decompressed once.
+    pub artifacts: Arc<CachedZkArtifactSource>,
+    pub oprf_query_mode: OprfQueryMode,
 }
 
 impl SharedDevClientComponents {
@@ -163,18 +267,18 @@ impl SharedDevClientComponents {
 pub async fn init_shared_components(
     config: &WorldDevClientConfig,
 ) -> eyre::Result<SharedDevClientComponents> {
-    let query_material = Arc::new(
-        world_id_core::artifacts::embedded::zkeys::load_embedded_query_material()
-            .context("while loading query material")?,
-    );
+    let artifacts = Arc::new(world_id_core::artifacts::embedded::EmbeddedZkArtifacts.cached());
+    let oprf_query_mode = config.oprf_query_mode.into();
     let (authenticator, authenticator_private_key) = init_authenticator(
         config.indexer_url.to_owned(),
         config.gateway_url.to_owned(),
         config.world_id_registry_contract,
         &config.config,
         config.anvil,
+        artifacts.clone(),
     )
     .await?;
+    let authenticator = authenticator.with_oprf_query_mode(oprf_query_mode);
 
     let signer =
         alloy::signers::local::PrivateKeySigner::from_str(if config.use_hardcoded_rp_signer {
@@ -189,7 +293,8 @@ pub async fn init_shared_components(
         authenticator,
         signer,
         authenticator_private_key,
-        query_material,
+        artifacts,
+        oprf_query_mode,
     })
 }
 
@@ -199,6 +304,7 @@ pub async fn init_authenticator(
     world_id_registry_contract: Address,
     config: &DevClientConfig,
     anvil: bool,
+    artifacts: Arc<CachedZkArtifactSource>,
 ) -> eyre::Result<(Authenticator, EdDSAPrivateKey)> {
     let world_config = world_id_primitives::Config::new(
         Some(config.chain_rpc_url.expose_secret().to_string()),
@@ -213,13 +319,103 @@ pub async fn init_authenticator(
 
     tracing::info!("creating account..");
     let seed = [7u8; 32];
-    let authenticator = Authenticator::init_or_register(
-        &seed,
-        world_config,
-        None,
-        Arc::new(world_id_core::artifacts::embedded::EmbeddedZkArtifacts.cached()),
-    )
-    .await?;
+    let authenticator =
+        Authenticator::init_or_register(&seed, world_config, None, artifacts).await?;
     let authenticator_private_key = EdDSAPrivateKey::from_bytes(seed);
     Ok((authenticator, authenticator_private_key))
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::Parser as _;
+    use world_id_primitives::oprf::OprfModule;
+
+    use super::*;
+
+    fn groth16_proof() -> Proof<Bn254> {
+        let proof: circom_types::groth16::Proof<Bn254> = serde_json::from_value(serde_json::json!({
+            "pi_a": ["1", "2", "1"],
+            "pi_b": [
+                [
+                    "10857046999023057135944570762232829481370756359578518086990519993285655852781",
+                    "11559732032986387107991004021392285783925812861821192530917403151452391805634"
+                ],
+                [
+                    "8495653923123431417604973247489272438418190587263600148770280649306958101930",
+                    "4082367875863433681332203403145435568316851327593401208105741076214120093531"
+                ],
+                ["1", "0"]
+            ],
+            "pi_c": ["1", "2", "1"],
+            "protocol": "groth16",
+            "curve": "bn128"
+        }))
+        .unwrap();
+        proof.into()
+    }
+
+    fn cbor<T: Serialize>(value: &T) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        ciborium::into_writer(value, &mut bytes).unwrap();
+        bytes
+    }
+
+    /// The node decodes the inner auth, so the enums must add nothing on the wire.
+    #[test]
+    fn auth_enums_serialize_as_the_inner_auth() {
+        let v2 = CredentialBlindingFactorOprfRequestAuthV2 {
+            groth16_proof: groth16_proof().into(),
+            provekit_proof: serde_json::from_value(
+                serde_json::json!({ "narg_string": "0102", "hints": "03" }),
+            )
+            .unwrap(),
+            action: ark_babyjubjub::Fq::from(0u64),
+            nonce: ark_babyjubjub::Fq::from(1u64),
+            merkle_root: ark_babyjubjub::Fq::from(2u64),
+            issuer_schema_id: 3,
+        };
+        let v1 = CredentialBlindingFactorOprfRequestAuthV1 {
+            proof: groth16_proof().into(),
+            action: v2.action,
+            nonce: v2.nonce,
+            merkle_root: v2.merkle_root,
+            issuer_schema_id: v2.issuer_schema_id,
+        };
+        assert_eq!(
+            cbor(&CredentialBlindingFactorAuth::V2(v2.clone())),
+            cbor(&v2)
+        );
+        assert_eq!(
+            cbor(&CredentialBlindingFactorAuth::V1(v1.clone())),
+            cbor(&v1)
+        );
+    }
+
+    #[test]
+    fn v2_mode_stress_tests_the_v2_routes() {
+        let routes = [
+            (OprfModule::Nullifier, "nullifier_v2"),
+            (OprfModule::Session, "session_v2"),
+            (
+                OprfModule::CredentialBlindingFactor,
+                "credential_blinding_factor_v2",
+            ),
+        ];
+        for (module, route) in routes {
+            assert_eq!(OprfQueryMode::V2.module(module).to_string(), route);
+        }
+    }
+
+    #[test]
+    fn oprf_query_mode_flag_parses() {
+        #[derive(clap::Parser)]
+        struct Args {
+            #[clap(long, value_enum, default_value_t = OprfQueryModeArg::V1)]
+            oprf_query_mode: OprfQueryModeArg,
+        }
+        let mode = |args: &[&str]| OprfQueryMode::from(Args::parse_from(args).oprf_query_mode);
+        assert_eq!(mode(&["bin"]), OprfQueryMode::V1);
+        assert_eq!(mode(&["bin", "--oprf-query-mode", "v2"]), OprfQueryMode::V2);
+        assert!(Args::try_parse_from(["bin", "--oprf-query-mode", "v3"]).is_err());
+    }
 }

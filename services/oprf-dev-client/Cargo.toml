@@ -22,6 +22,7 @@ rand_chacha = { workspace = true }
 reqwest.workspace = true
 rustls = { workspace = true }
 secrecy = { workspace = true }
+serde = { workspace = true }
 taceo-oprf = { workspace = true, features = ["core", "dev-client"] }
 telemetry-batteries = { workspace = true }
 tokio = { workspace = true, features = [
@@ -37,5 +38,11 @@ uuid = { workspace = true, features = ["serde", "v4"] }
 webpki-roots = { workspace = true }
 world-id-core = { workspace = true, features = ["authenticator", "embed-zkeys"] }
 world-id-primitives = { workspace = true }
-world-id-proof = { workspace = true }
+# The ProveKit query prover and verifier need `nargo` on PATH at build time.
+world-id-proof = { workspace = true, features = ["embed-oprf-query-prover", "embed-oprf-query-verifier"] }
 world-id-test-utils = { workspace = true }
+
+[dev-dependencies]
+circom-types = { workspace = true, features = ["bn254", "groth16"] }
+ciborium = { workspace = true }
+serde_json = { workspace = true }

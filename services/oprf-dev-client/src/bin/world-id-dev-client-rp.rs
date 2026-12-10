@@ -16,16 +16,13 @@ use taceo_oprf::{
     types::{OprfKeyId, ShareEpoch, api::OprfRequest, async_trait, crypto::OprfPublicKey},
 };
 use uuid::Uuid;
-use world_id_core::{
-    EdDSASignature, FieldElement, api_types::AccountInclusionProof,
-    nullifier_proof::CircomGroth16Material,
-};
-use world_id_oprf_dev_client::{SharedDevClientComponents, WorldDevClientConfig};
+use world_id_core::{EdDSASignature, FieldElement, api_types::AccountInclusionProof};
+use world_id_oprf_dev_client::{NullifierAuth, SharedDevClientComponents, WorldDevClientConfig};
 use world_id_primitives::{
     AuthenticatorPublicKeySet, OprfPrefix, OprfPrefixedFieldElement as _, ProofRequest, ProofType,
     RequestItem, RequestVersion, SessionId, SessionRef, TREE_DEPTH,
     merkle::MerkleInclusionProof,
-    oprf::{NullifierOprfRequestAuthV1, OprfModule},
+    oprf::{NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2, OprfModule},
     rp::RpId,
 };
 use world_id_test_utils::anvil::RpRegistry;
@@ -68,7 +65,7 @@ struct WorldIdRpDevClientSetup {
 #[async_trait::async_trait]
 impl DevClient for WorldIdRpDevClient {
     type Setup = WorldIdRpDevClientSetup;
-    type RequestAuth = NullifierOprfRequestAuthV1;
+    type RequestAuth = NullifierAuth;
 
     async fn setup_oprf_test(
         &self,
@@ -204,7 +201,7 @@ impl DevClient for WorldIdRpDevClient {
             action,
             oprf_blinding_factor,
             signature,
-            &self.components.query_material,
+            &self.components,
         )?;
 
         let blinded_query =
@@ -219,7 +216,7 @@ impl DevClient for WorldIdRpDevClient {
             request_id,
             blinded_query,
             init_request,
-            auth_module: module.to_string(),
+            auth_module: self.components.oprf_query_mode.module(module).to_string(),
         })
     }
 
@@ -355,9 +352,9 @@ fn generate_oprf_auth_request(
     action: FieldElement,
     blinding_factor: BlindingFactor,
     authenticator_signature: EdDSASignature,
-    query_material: &CircomGroth16Material,
-) -> eyre::Result<NullifierOprfRequestAuthV1> {
-    let proof = world_id_oprf_dev_client::create_query_proof(
+    components: &SharedDevClientComponents,
+) -> eyre::Result<NullifierAuth> {
+    let proofs = world_id_oprf_dev_client::create_query_proofs(
         world_id_oprf_dev_client::CreateQueryProofArgs {
             authenticator_signature,
             action,
@@ -365,26 +362,54 @@ fn generate_oprf_auth_request(
             inclusion_proof: setup.inclusion_proof.clone(),
             key_set: setup.key_set.clone(),
             key_index: setup.key_index,
-            query_material,
+            artifacts: &*components.artifacts,
+            mode: components.oprf_query_mode,
             nonce: proof_request.nonce,
             rp_id: setup.rp_id.into_inner(),
         },
     )?;
 
-    let auth = NullifierOprfRequestAuthV1 {
-        proof: proof.into(),
-        action: *action,
-        nonce: *proof_request.nonce,
-        merkle_root: *setup.inclusion_proof.root,
-        created_at: proof_request.created_at,
-        expires_at: proof_request.expires_at,
-        signature: Some(proof_request.signature),
-        rp_id: proof_request.rp_id,
-        wip101_data: None,
-        rp_signature_verification: None,
-    };
+    Ok(nullifier_auth(
+        proofs,
+        action,
+        *setup.inclusion_proof.root,
+        proof_request,
+    ))
+}
 
-    Ok(auth)
+fn nullifier_auth(
+    proofs: world_id_oprf_dev_client::QueryProofs,
+    action: FieldElement,
+    merkle_root: ark_babyjubjub::Fq,
+    proof_request: &ProofRequest,
+) -> NullifierAuth {
+    match proofs.provekit_proof {
+        None => NullifierAuth::V1(NullifierOprfRequestAuthV1 {
+            proof: proofs.groth16_proof.into(),
+            action: *action,
+            nonce: *proof_request.nonce,
+            merkle_root,
+            created_at: proof_request.created_at,
+            expires_at: proof_request.expires_at,
+            signature: Some(proof_request.signature),
+            rp_id: proof_request.rp_id,
+            wip101_data: None,
+            rp_signature_verification: None,
+        }),
+        Some(provekit_proof) => NullifierAuth::V2(NullifierOprfRequestAuthV2 {
+            groth16_proof: proofs.groth16_proof.into(),
+            provekit_proof,
+            action: *action,
+            nonce: *proof_request.nonce,
+            merkle_root,
+            created_at: proof_request.created_at,
+            expires_at: proof_request.expires_at,
+            signature: Some(proof_request.signature),
+            rp_id: proof_request.rp_id,
+            wip101_data: None,
+            rp_signature_verification: None,
+        }),
+    }
 }
 
 #[tokio::main]
