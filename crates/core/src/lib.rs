@@ -34,6 +34,10 @@ pub use world_id_proof::{
     circuit_inputs::CredentialBinding, face_binding, nullifier_proof, oprf_query_proof,
 };
 
+/// Which OPRF routes an [`Authenticator`] queries, set with `with_oprf_query_mode`.
+#[cfg(feature = "authenticator")]
+pub use world_id_proof::OprfQueryMode;
+
 #[cfg(any(feature = "authenticator", feature = "rp"))]
 pub use world_id_proof::{artifacts, error};
 

@@ -6,7 +6,7 @@ use world_id_primitives::{
     billing::{BillingContext, BillingRegistration, RegistrationAuthorization},
 };
 use world_id_proof::{
-    AuthenticatorProofInput, FullOprfOutput, OprfEntrypoint, ProofCompression,
+    AuthenticatorProofInput, FullOprfOutput, OprfEntrypoint, OprfQueryMode, ProofCompression,
     nullifier_proof::{CircomGroth16Material, generate_nullifier_proof},
 };
 
@@ -91,17 +91,31 @@ impl Authenticator {
         }
         let threshold = requested_threshold.min(services.len());
 
+        let provekit_prover = match self.oprf_query_mode {
+            OprfQueryMode::V1 => None,
+            OprfQueryMode::V2 => Some(
+                self.zk_artifact_source
+                    .oprf_query_prover()
+                    .map_err(AuthenticatorError::ZkArtifactError)?,
+            ),
+        };
+
         let authenticator_input = self
             .prepare_authenticator_input(account_inclusion_proof)
             .await?;
 
-        Ok(OprfEntrypoint::new(
+        // TODO: switch the app to `OprfQueryMode::V2` once the OPRF nodes serve the V2 routes.
+        let entrypoint = OprfEntrypoint::new(
             services,
             threshold,
             query_material,
             authenticator_input,
             &self.ws_connector,
-        ))
+        );
+        Ok(match provekit_prover {
+            None => entrypoint,
+            Some(prover) => entrypoint.with_v2_query_proofs(prover),
+        })
     }
 
     pub(crate) async fn prepare_authenticator_input(
@@ -744,6 +758,7 @@ mod tests {
                 .expect("valid gateway client"),
             ws_connector: Connector::Plain,
             zk_artifact_source,
+            oprf_query_mode: world_id_proof::OprfQueryMode::default(),
         };
 
         (authenticator, account_inclusion_proof)

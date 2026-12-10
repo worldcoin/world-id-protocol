@@ -35,7 +35,7 @@ pub mod compress;
 pub use compress::ProofCompression;
 pub mod oprf_query_proof;
 pub use oprf_query_proof::{
-    FullOprfOutput, OprfEntrypoint, QUERY_GRAPH_FINGERPRINT, QUERY_ZKEY_FINGERPRINT,
+    FullOprfOutput, OprfEntrypoint, OprfQueryMode, QUERY_GRAPH_FINGERPRINT, QUERY_ZKEY_FINGERPRINT,
     load_query_material_from_paths, load_query_material_from_reader,
 };
 

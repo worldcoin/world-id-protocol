@@ -603,6 +603,21 @@ mod tests {
         authenticators(&slots).lowest_free_pubkey_id()
     }
 
+    #[tokio::test]
+    async fn oprf_query_mode_defaults_to_v1() {
+        let server = mockito::Server::new_async().await;
+        let authenticator = admin_authenticator(&server, 1);
+        assert_eq!(
+            authenticator.oprf_query_mode,
+            world_id_proof::OprfQueryMode::V1
+        );
+        let authenticator = authenticator.with_oprf_query_mode(world_id_proof::OprfQueryMode::V2);
+        assert_eq!(
+            authenticator.oprf_query_mode,
+            world_id_proof::OprfQueryMode::V2
+        );
+    }
+
     /// An Admin Authenticator of the account at `leaf_index` whose gateway is `server`.
     fn admin_authenticator(server: &mockito::ServerGuard, leaf_index: u64) -> Authenticator {
         let config = Config::new(
@@ -631,6 +646,7 @@ mod tests {
             registry: None,
             ws_connector: Connector::Plain,
             zk_artifact_source: Arc::new(world_id_proof::artifacts::dummy::DummyZkArtifactSource),
+            oprf_query_mode: world_id_proof::OprfQueryMode::default(),
         }
     }
 

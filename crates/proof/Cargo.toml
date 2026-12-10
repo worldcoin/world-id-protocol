@@ -98,11 +98,15 @@ provekit-r1cs-compiler = { workspace = true, optional = true }
 acvm = { workspace = true }
 alloy-primitives = { workspace = true }
 bn254-blackbox-solver = { workspace = true }
+ciborium = { workspace = true }
+circom-types = { workspace = true, features = ["bn254", "groth16"] }
 hex = { workspace = true }
 lzma-rs = { workspace = true }
 postcard = { workspace = true }
+serde_json = { workspace = true }
 sha2 = { workspace = true }
 test-case = { workspace = true }
 toml = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
 world-id-test-utils = { workspace = true }
 zstd = { workspace = true }
