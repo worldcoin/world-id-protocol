@@ -91,7 +91,9 @@ Checked-in BrowserStack results live in
 | `bench_nullifier_proving_only` | π2 nullifier | Groth16 proving only, from a cached witness |
 | `bench_ownership_proof_generation` | WIP-103 ownership | Full path: prover deserialization, ACIR witness solving, and WHIR proving; stage times reported via the `prover_load`, `witness`, and `prove` phases |
 | `bench_embedding_similarity_proof_generation` | WIP-202 embedding similarity | Full path: prover deserialization, ACIR witness solving, and WHIR proving; stage times reported via the `prover_load`, `witness`, and `prove` phases |
+| `bench_noir_oprf_query_proof_generation` | π1 query on Noir/ProveKit | Full path: prover deserialization, input checks and ACIR witness solving, and WHIR proving; stage times reported via the `prover_load`, `witness`, and `prove` phases |
+| `bench_v2_query_proofs_generation` | π1 query, both proofs | The two proofs a V2 OPRF request carries, ProveKit then Groth16 from one input; stage times reported via the `provekit_prover_load`, `provekit_witness`, `provekit_prove`, `groth16_load`, and `groth16_prove` phases |
 
-CI runs all nine functions by default. The function list is specified directly
+CI runs all eleven functions by default. The function list is specified directly
 in the caller workflow (`mobile-bench.yml`) via the `functions` input to the
 reusable workflow.
