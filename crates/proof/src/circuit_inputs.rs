@@ -240,7 +240,7 @@ pub struct NoirNullifierProofCircuitInput<const MAX_DEPTH: usize> {
 }
 
 /// The public inputs of the Noir OPRF Nullifier Proof circuit (UNAUDITED) the verifier supplies,
-/// in circuit order; `depth` is fixed and the nullifier is the proof's output.
+/// in circuit order; the nullifier is the proof's output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoirNullifierProofPublicInputs {
     /// The `issuer_schema_id` of the `Credential`.

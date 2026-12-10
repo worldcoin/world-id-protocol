@@ -194,16 +194,8 @@ fn public_inputs(
     action: FieldElement,
     nonce: FieldElement,
     q: &Affine,
-) -> [FieldElement; 7] {
-    [
-        merkle_root,
-        FieldElement::from(TREE_DEPTH as u64),
-        rp_id,
-        action,
-        nonce,
-        q.x.into(),
-        q.y.into(),
-    ]
+) -> [FieldElement; 6] {
+    [merkle_root, rp_id, action, nonce, q.x.into(), q.y.into()]
 }
 
 impl NoirCircuitInput for QueryProofCircuitInput<TREE_DEPTH> {
@@ -212,7 +204,6 @@ impl NoirCircuitInput for QueryProofCircuitInput<TREE_DEPTH> {
 
         // Public inputs
         map.insert("merkle_root".into(), field(self.merkle_root));
-        map.insert("depth".into(), field(self.depth));
         map.insert("rp_id".into(), field(self.rp_id));
         map.insert("action".into(), field(self.action));
         map.insert("nonce".into(), field(self.nonce));
@@ -286,9 +277,9 @@ mod tests {
             .oprf_query_verifier()
             .expect("embedded verifier loads");
 
-        // Five public parameters and the two coordinates of `q`.
-        assert_eq!(prover.r1cs.num_public_inputs, 7);
-        assert_eq!(verifier.r1cs.num_public_inputs, 7);
+        // Four public parameters and the two coordinates of `q`.
+        assert_eq!(prover.r1cs.num_public_inputs, 6);
+        assert_eq!(verifier.r1cs.num_public_inputs, 6);
         let r1cs_hash = prover.r1cs.hash();
         assert_eq!(verifier.r1cs.hash(), r1cs_hash);
         assert_eq!(prover.whir_for_witness.r1cs_hash, r1cs_hash);

@@ -348,11 +348,19 @@ impl Credential {
     /// # Errors
     /// - Returns [`PrimitiveError::OutOfBounds`] if the credential has more claims than the maximum allowed.
     pub fn claims_hash(&self) -> Result<FieldElement, PrimitiveError> {
-        if self.claims.len() > Self::MAX_CLAIMS {
+        Self::hash_claims(&self.claims)
+    }
+
+    /// Get the claims hash of a credential with `claims`.
+    ///
+    /// # Errors
+    /// - Returns [`PrimitiveError::OutOfBounds`] if there are more claims than the maximum allowed.
+    pub fn hash_claims(claims: &[FieldElement]) -> Result<FieldElement, PrimitiveError> {
+        if claims.len() > Self::MAX_CLAIMS {
             return Err(PrimitiveError::OutOfBounds);
         }
         let mut input = [*FieldElement::ZERO; Self::MAX_CLAIMS + 1]; // +1 is the capacity value
-        for (i, claim) in self.claims.iter().enumerate() {
+        for (i, claim) in claims.iter().enumerate() {
             input[i] = **claim;
         }
 

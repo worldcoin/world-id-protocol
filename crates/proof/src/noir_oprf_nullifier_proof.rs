@@ -91,12 +91,8 @@ pub fn check_oprf_nullifier_input_validity(
     unpack_cred_id(circuit_input.cred_id)?;
 
     // 2. The circuit hashes the raw claims, which must give the claims hash the issuer signed.
-    let claims_hash = Credential {
-        claims: input.claims.to_vec(),
-        ..Credential::default()
-    }
-    .claims_hash()
-    .map_err(|_| ProofInputError::InvalidClaimsHash)?;
+    let claims_hash =
+        Credential::hash_claims(&input.claims).map_err(|_| ProofInputError::InvalidClaimsHash)?;
     if *claims_hash != circuit_input.cred_hashes[0] {
         return Err(ProofInputError::InvalidClaimsHash);
     }
@@ -218,7 +214,7 @@ pub fn verify_oprf_nullifier_proof_with_verifier(
 fn public_inputs(
     public: &NoirNullifierProofPublicInputs,
     nullifier: FieldElement,
-) -> [FieldElement; 15] {
+) -> [FieldElement; 14] {
     [
         public.issuer_schema_id,
         public.cred_pk.x.into(),
@@ -226,7 +222,6 @@ fn public_inputs(
         public.current_timestamp,
         public.cred_genesis_issued_at_min,
         public.merkle_root,
-        FieldElement::from(TREE_DEPTH as u64),
         public.rp_id,
         public.action,
         public.oprf_pk.x.into(),
@@ -254,7 +249,6 @@ impl NoirCircuitInput for NoirNullifierProofCircuitInput<TREE_DEPTH> {
             field(input.cred_genesis_issued_at_min),
         );
         map.insert("merkle_root".into(), field(query.merkle_root));
-        map.insert("depth".into(), field(query.depth));
         map.insert("rp_id".into(), field(query.rp_id));
         map.insert("action".into(), field(query.action));
         map.insert("oprf_pk".into(), point(&input.oprf_pk));
@@ -286,10 +280,6 @@ impl NoirCircuitInput for NoirNullifierProofCircuitInput<TREE_DEPTH> {
         map.insert("beta".into(), field(query.beta));
         map.insert("dlog_e".into(), field(input.dlog_e));
         map.insert("dlog_s".into(), field(input.dlog_s));
-        map.insert(
-            "oprf_response_blinded".into(),
-            point(&input.oprf_response_blinded),
-        );
         map.insert("oprf_response".into(), point(&input.oprf_response));
         map.insert("id_commitment_r".into(), field(input.id_commitment_r));
 
@@ -447,9 +437,9 @@ mod tests {
             .oprf_nullifier_verifier()
             .expect("embedded verifier loads");
 
-        // Twelve public parameters, two of which are points, and the nullifier.
-        assert_eq!(prover.r1cs.num_public_inputs, 15);
-        assert_eq!(verifier.r1cs.num_public_inputs, 15);
+        // Eleven public parameters, two of which are points, and the nullifier.
+        assert_eq!(prover.r1cs.num_public_inputs, 14);
+        assert_eq!(verifier.r1cs.num_public_inputs, 14);
         let r1cs_hash = prover.r1cs.hash();
         assert_eq!(verifier.r1cs.hash(), r1cs_hash);
         assert_eq!(prover.whir_for_witness.r1cs_hash, r1cs_hash);

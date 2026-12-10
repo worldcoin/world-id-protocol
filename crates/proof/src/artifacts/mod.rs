@@ -9,6 +9,8 @@ use crate::{
 };
 
 /// Source of ZK artifacts required by World ID proof generation.
+///
+/// The Noir OPRF loaders default to [`ZkArtifactError::NotProvided`](error::ZkArtifactError::NotProvided).
 pub trait ZkArtifactSource: Send + Sync {
     /// Loads query proof material.
     ///
@@ -54,25 +56,45 @@ pub trait ZkArtifactSource: Send + Sync {
     ///
     /// # Errors
     /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
-    fn oprf_query_prover(&self) -> Result<OprfQueryProver, error::ZkArtifactError>;
+    fn oprf_query_prover(&self) -> Result<OprfQueryProver, error::ZkArtifactError> {
+        Err(error::ZkArtifactError::NotProvided {
+            kind: ZkArtifactKind::OprfQueryProver,
+            detail: None,
+        })
+    }
 
     /// Loads Noir OPRF query proof verifier material.
     ///
     /// # Errors
     /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
-    fn oprf_query_verifier(&self) -> Result<OprfQueryVerifier, error::ZkArtifactError>;
+    fn oprf_query_verifier(&self) -> Result<OprfQueryVerifier, error::ZkArtifactError> {
+        Err(error::ZkArtifactError::NotProvided {
+            kind: ZkArtifactKind::OprfQueryVerifier,
+            detail: None,
+        })
+    }
 
     /// Loads Noir OPRF nullifier proof prover material.
     ///
     /// # Errors
     /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
-    fn oprf_nullifier_prover(&self) -> Result<OprfNullifierProver, error::ZkArtifactError>;
+    fn oprf_nullifier_prover(&self) -> Result<OprfNullifierProver, error::ZkArtifactError> {
+        Err(error::ZkArtifactError::NotProvided {
+            kind: ZkArtifactKind::OprfNullifierProver,
+            detail: None,
+        })
+    }
 
     /// Loads Noir OPRF nullifier proof verifier material.
     ///
     /// # Errors
     /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
-    fn oprf_nullifier_verifier(&self) -> Result<OprfNullifierVerifier, error::ZkArtifactError>;
+    fn oprf_nullifier_verifier(&self) -> Result<OprfNullifierVerifier, error::ZkArtifactError> {
+        Err(error::ZkArtifactError::NotProvided {
+            kind: ZkArtifactKind::OprfNullifierVerifier,
+            detail: None,
+        })
+    }
 }
 
 pub mod cached;

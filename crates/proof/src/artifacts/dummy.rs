@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OprfNullifierProver,
-    OprfNullifierVerifier, OprfQueryProver, OprfQueryVerifier, OwnershipProver, OwnershipVerifier,
+    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OwnershipProver, OwnershipVerifier,
     artifacts::{ZkArtifactError, ZkArtifactKind, ZkArtifactSource},
     nullifier_proof::CircomGroth16Material,
 };
@@ -45,21 +44,5 @@ impl ZkArtifactSource for DummyZkArtifactSource {
         &self,
     ) -> Result<EmbeddingSimilarityVerifier, ZkArtifactError> {
         Err(not_provided(ZkArtifactKind::EmbeddingSimilarityVerifier))
-    }
-
-    fn oprf_query_prover(&self) -> Result<OprfQueryProver, ZkArtifactError> {
-        Err(not_provided(ZkArtifactKind::OprfQueryProver))
-    }
-
-    fn oprf_query_verifier(&self) -> Result<OprfQueryVerifier, ZkArtifactError> {
-        Err(not_provided(ZkArtifactKind::OprfQueryVerifier))
-    }
-
-    fn oprf_nullifier_prover(&self) -> Result<OprfNullifierProver, ZkArtifactError> {
-        Err(not_provided(ZkArtifactKind::OprfNullifierProver))
-    }
-
-    fn oprf_nullifier_verifier(&self) -> Result<OprfNullifierVerifier, ZkArtifactError> {
-        Err(not_provided(ZkArtifactKind::OprfNullifierVerifier))
     }
 }
