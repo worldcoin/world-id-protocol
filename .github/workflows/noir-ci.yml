@@ -30,6 +30,8 @@ jobs:
             execute: true
           - package: oprf-query-proof
             execute: true
+          - package: oprf-nullifier-proof
+            execute: true
     defaults:
       run:
         working-directory: ./crates/proof/noir/${{ matrix.package }}

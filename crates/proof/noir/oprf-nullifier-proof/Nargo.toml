@@ -1,0 +1,11 @@
+[package]
+name = "oprf_nullifier_proof"
+type = "bin"
+description = "Noir Circuit Implementation of the World ID OPRF Nullifier (Uniqueness) Proof, on the UNAUDITED oprf-nr v2.0.0."
+authors = ["@kilianglas"]
+license = "MIT"
+backend = "provekit"
+
+[dependencies]
+poseidon2 = { tag = "v0.8.0", git = "https://github.com/TaceoLabs/noir-poseidon", directory = "poseidon2" }
+world_id_components = { path = "../world-id-components" }
