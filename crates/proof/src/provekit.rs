@@ -5,39 +5,18 @@ use std::io::Read;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
-#[cfg(any(
-    target_arch = "wasm32",
-    all(
-        test,
-        feature = "embed-ownership-prover",
-        feature = "embed-ownership-verifier"
-    )
-))]
+#[cfg(any(target_arch = "wasm32", all(test, wasm_prover_tests)))]
 use acvm::{
     acir::native_types::WitnessMap,
     pwg::{ACVM, ACVMStatus},
 };
-#[cfg(any(
-    target_arch = "wasm32",
-    all(
-        test,
-        feature = "embed-ownership-prover",
-        feature = "embed-ownership-verifier"
-    )
-))]
+#[cfg(any(target_arch = "wasm32", all(test, wasm_prover_tests)))]
 use bn254_blackbox_solver::Bn254BlackBoxSolver;
-#[cfg(any(
-    target_arch = "wasm32",
-    all(
-        test,
-        feature = "embed-ownership-prover",
-        feature = "embed-ownership-verifier"
-    )
-))]
+#[cfg(any(target_arch = "wasm32", all(test, wasm_prover_tests)))]
 use provekit_common::NoirElement;
-use provekit_common::{InputMap, WhirR1CSProof};
 #[cfg(not(target_arch = "wasm32"))]
-use provekit_common::{NoirProof, PublicInputs};
+use provekit_common::PublicInputs;
+use provekit_common::{InputMap, NoirProof, WhirR1CSProof};
 use provekit_prover::Prove;
 #[cfg(not(target_arch = "wasm32"))]
 use provekit_verifier::Verify;
@@ -71,15 +50,8 @@ pub(crate) fn load_prover_from_reader(
 /// Decodes PKP bytes like `provekit_common::file::deserialize`, but in pure Rust: provekit's
 /// decoder links the C zstd and xz libraries, which don't build for wasm32. ProveKit always writes
 /// provers xz-compressed.
-#[cfg(any(
-    target_arch = "wasm32",
-    all(
-        test,
-        feature = "embed-ownership-prover",
-        feature = "embed-ownership-verifier"
-    )
-))]
-fn deserialize_prover(bytes: &[u8]) -> eyre::Result<provekit_common::Prover> {
+#[cfg(any(target_arch = "wasm32", all(test, wasm_prover_tests)))]
+pub(crate) fn deserialize_prover(bytes: &[u8]) -> eyre::Result<provekit_common::Prover> {
     const MAGIC: &[u8] = b"\xDC\xDFOZkp\x01\x00";
     const FORMAT: &[u8] = b"PrvKitPr";
     const VERSION: (u16, u16) = (1, 1);
@@ -148,8 +120,7 @@ pub(crate) fn load_verifier_from_path(
     provekit_common::file::read(path.as_ref()).map_err(|e| eyre::eyre!(e.to_string()))
 }
 
-/// Proves `witness`. On wasm32 the witness is solved with [`solve_witness`] first, since
-/// `Prove::prove` solves it through `nargo`, which does not build there.
+/// Proves `witness`.
 ///
 /// # Errors
 /// Returns [`ProofError::GenerationError`] if witness generation or proving fails.
@@ -157,6 +128,19 @@ pub(crate) fn prove(
     prover: provekit_common::Prover,
     witness: InputMap,
 ) -> Result<WhirR1CSProof, ProofError> {
+    prove_with_public_inputs(prover, witness).map(|noir_proof| noir_proof.whir_r1cs_proof)
+}
+
+/// Proves `witness` and returns the proof with its public inputs: the circuit's public parameters,
+/// then its return values. On wasm32 the witness is solved with [`solve_witness`] first, since
+/// `Prove::prove` solves it through `nargo`, which does not build there.
+///
+/// # Errors
+/// Returns [`ProofError::GenerationError`] if witness generation or proving fails.
+pub(crate) fn prove_with_public_inputs(
+    prover: provekit_common::Prover,
+    witness: InputMap,
+) -> Result<NoirProof, ProofError> {
     provekit_common::register_ntt();
 
     #[cfg(target_arch = "wasm32")]
@@ -165,9 +149,7 @@ pub(crate) fn prove(
     let noir_proof = prover.prove_with_witness(witness);
     #[cfg(not(target_arch = "wasm32"))]
     let noir_proof = prover.prove(witness);
-    noir_proof
-        .map(|noir_proof| noir_proof.whir_r1cs_proof)
-        .map_err(|e| ProofError::GenerationError(e.to_string()))
+    noir_proof.map_err(|e| ProofError::GenerationError(e.to_string()))
 }
 
 /// Verifies `proof` against `public_inputs`, given in the order of the circuit's public
@@ -201,14 +183,7 @@ pub(crate) fn verify(
 ///
 /// # Errors
 /// Returns [`ProofError::GenerationError`] if the inputs don't satisfy the circuit.
-#[cfg(any(
-    target_arch = "wasm32",
-    all(
-        test,
-        feature = "embed-ownership-prover",
-        feature = "embed-ownership-verifier"
-    )
-))]
+#[cfg(any(target_arch = "wasm32", all(test, wasm_prover_tests)))]
 pub(crate) fn solve_witness(
     prover: &provekit_common::Prover,
     input: InputMap,
@@ -239,6 +214,47 @@ pub(crate) fn solve_witness(
             "circuit requires a foreign or ACIR call, which is unsupported",
         )),
     }
+}
+
+/// Proves `witness` on the wasm32 path, natively: checks the pure-Rust decoder and witness solver
+/// against ProveKit's own, then proves the solved witness as wasm32 does.
+#[cfg(all(
+    test,
+    not(target_arch = "wasm32"),
+    any(
+        all(
+            feature = "embed-oprf-query-prover",
+            feature = "embed-oprf-query-verifier"
+        ),
+        all(
+            feature = "embed-oprf-nullifier-prover",
+            feature = "embed-oprf-nullifier-verifier"
+        )
+    )
+))]
+pub(crate) fn prove_on_the_wasm_path(pkp: &[u8], witness: InputMap) -> NoirProof {
+    provekit_common::register_ntt();
+
+    let mut native: provekit_common::Prover =
+        provekit_common::file::deserialize(pkp).expect("ProveKit decodes the prover");
+    let prover = deserialize_prover(pkp).expect("the wasm32 decoder decodes the prover");
+    assert_eq!(
+        postcard::to_allocvec(&prover).unwrap(),
+        postcard::to_allocvec(&native).unwrap()
+    );
+
+    let solved = solve_witness(&prover, witness.clone()).expect("the wasm32 solver succeeds");
+    let expected = native
+        .generate_witness(witness)
+        .expect("ProveKit's solver succeeds");
+    assert_eq!(
+        postcard::to_allocvec(&solved).unwrap(),
+        postcard::to_allocvec(&expected).unwrap()
+    );
+
+    prover
+        .prove_with_witness(solved)
+        .expect("the wasm32 prover succeeds")
 }
 
 #[cfg(all(

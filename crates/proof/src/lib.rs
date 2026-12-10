@@ -60,6 +60,10 @@ pub mod embedding_similarity_proof;
 
 pub mod face_binding;
 
+pub mod noir_oprf_query_proof;
+
+pub mod noir_oprf_nullifier_proof;
+
 mod noir_components;
 
 mod provekit;
@@ -68,7 +72,9 @@ mod groth16;
 
 pub use provekit_common::{
     NoirProof, Prover as OwnershipProver, Prover as EmbeddingSimilarityProver,
-    Verifier as OwnershipVerifier, Verifier as EmbeddingSimilarityVerifier, WhirR1CSProof,
+    Prover as OprfQueryProver, Prover as OprfNullifierProver, Verifier as OwnershipVerifier,
+    Verifier as EmbeddingSimilarityVerifier, Verifier as OprfQueryVerifier,
+    Verifier as OprfNullifierVerifier, WhirR1CSProof,
 };
 
 pub trait NoirCircuitInput {

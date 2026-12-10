@@ -7,6 +7,10 @@ pub enum ZkArtifactKind {
     OwnershipVerifier,
     EmbeddingSimilarityProver,
     EmbeddingSimilarityVerifier,
+    OprfQueryProver,
+    OprfQueryVerifier,
+    OprfNullifierProver,
+    OprfNullifierVerifier,
 }
 
 impl std::fmt::Display for ZkArtifactKind {
@@ -18,6 +22,10 @@ impl std::fmt::Display for ZkArtifactKind {
             Self::OwnershipVerifier => "ownership verifier",
             Self::EmbeddingSimilarityProver => "embedding similarity prover",
             Self::EmbeddingSimilarityVerifier => "embedding similarity verifier",
+            Self::OprfQueryProver => "Noir OPRF query prover",
+            Self::OprfQueryVerifier => "Noir OPRF query verifier",
+            Self::OprfNullifierProver => "Noir OPRF nullifier prover",
+            Self::OprfNullifierVerifier => "Noir OPRF nullifier verifier",
         };
         f.write_str(name)
     }

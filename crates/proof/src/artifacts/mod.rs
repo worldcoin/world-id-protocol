@@ -3,11 +3,14 @@
 use std::sync::Arc;
 
 use crate::{
-    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OwnershipProver, OwnershipVerifier,
+    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OprfNullifierProver,
+    OprfNullifierVerifier, OprfQueryProver, OprfQueryVerifier, OwnershipProver, OwnershipVerifier,
     nullifier_proof::CircomGroth16Material,
 };
 
 /// Source of ZK artifacts required by World ID proof generation.
+///
+/// The Noir OPRF loaders default to [`ZkArtifactError::NotProvided`](error::ZkArtifactError::NotProvided).
 pub trait ZkArtifactSource: Send + Sync {
     /// Loads query proof material.
     ///
@@ -48,6 +51,50 @@ pub trait ZkArtifactSource: Send + Sync {
     fn embedding_similarity_verifier(
         &self,
     ) -> Result<EmbeddingSimilarityVerifier, error::ZkArtifactError>;
+
+    /// Loads Noir OPRF query proof prover material.
+    ///
+    /// # Errors
+    /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
+    fn oprf_query_prover(&self) -> Result<OprfQueryProver, error::ZkArtifactError> {
+        Err(error::ZkArtifactError::NotProvided {
+            kind: ZkArtifactKind::OprfQueryProver,
+            detail: None,
+        })
+    }
+
+    /// Loads Noir OPRF query proof verifier material.
+    ///
+    /// # Errors
+    /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
+    fn oprf_query_verifier(&self) -> Result<OprfQueryVerifier, error::ZkArtifactError> {
+        Err(error::ZkArtifactError::NotProvided {
+            kind: ZkArtifactKind::OprfQueryVerifier,
+            detail: None,
+        })
+    }
+
+    /// Loads Noir OPRF nullifier proof prover material.
+    ///
+    /// # Errors
+    /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
+    fn oprf_nullifier_prover(&self) -> Result<OprfNullifierProver, error::ZkArtifactError> {
+        Err(error::ZkArtifactError::NotProvided {
+            kind: ZkArtifactKind::OprfNullifierProver,
+            detail: None,
+        })
+    }
+
+    /// Loads Noir OPRF nullifier proof verifier material.
+    ///
+    /// # Errors
+    /// Returns an error if the material cannot be loaded or is unavailable on the target platform.
+    fn oprf_nullifier_verifier(&self) -> Result<OprfNullifierVerifier, error::ZkArtifactError> {
+        Err(error::ZkArtifactError::NotProvided {
+            kind: ZkArtifactKind::OprfNullifierVerifier,
+            detail: None,
+        })
+    }
 }
 
 pub mod cached;
@@ -57,7 +104,11 @@ pub mod dummy;
     feature = "embed-ownership-prover",
     feature = "embed-ownership-verifier",
     feature = "embed-embedding-similarity-prover",
-    feature = "embed-embedding-similarity-verifier"
+    feature = "embed-embedding-similarity-verifier",
+    feature = "embed-oprf-query-prover",
+    feature = "embed-oprf-query-verifier",
+    feature = "embed-oprf-nullifier-prover",
+    feature = "embed-oprf-nullifier-verifier"
 ))]
 pub mod embedded;
 pub mod error;

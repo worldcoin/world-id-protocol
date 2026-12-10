@@ -13,6 +13,16 @@ use world_id_primitives::{
 
 use crate::{NoirRepresentable as _, error::ProofInputError, to_noir_element};
 
+/// Encodes a field element; any prime field whose modulus does not exceed BN254's scalar field.
+pub(crate) fn field<F: ark_ff::PrimeField>(value: F) -> InputValue {
+    InputValue::Field(to_noir_element(value))
+}
+
+/// Encodes a point as `[x, y]`.
+pub(crate) fn point(point: &ark_babyjubjub::EdwardsAffine) -> InputValue {
+    InputValue::Vec(vec![field(point.x), field(point.y)])
+}
+
 /// Encodes a `PublicKey { x, y }`.
 pub(crate) fn public_key(point: &ark_babyjubjub::EdwardsAffine) -> InputValue {
     let mut fields = BTreeMap::new();
@@ -28,13 +38,7 @@ pub(crate) fn signature(signature: &EdDSASignature) -> InputValue {
     let s = ark_bn254::Fr::from_be_bytes_mod_order(&signature.s.into_bigint().to_bytes_be());
     let mut fields = BTreeMap::new();
     fields.insert("s".into(), InputValue::Field(to_noir_element(s)));
-    fields.insert(
-        "r".into(),
-        InputValue::Vec(vec![
-            InputValue::Field(to_noir_element(signature.r.x)),
-            InputValue::Field(to_noir_element(signature.r.y)),
-        ]),
-    );
+    fields.insert("r".into(), point(&signature.r));
     InputValue::Struct(fields)
 }
 
@@ -45,29 +49,34 @@ pub(crate) fn account_inputs<const MAX_DEPTH: usize>(
     signature: &EdDSASignature,
     inclusion_proof: &MerkleInclusionProof<MAX_DEPTH>,
 ) -> InputValue {
+    raw_account_inputs(
+        &key_set.as_affine_array(),
+        NoirElement::from(key_index),
+        signature,
+        NoirElement::from(inclusion_proof.leaf_index),
+        &inclusion_proof.siblings.map(|sibling| *sibling),
+    )
+}
+
+/// Encodes the `AccountInputs` from the raw parts the circom circuit inputs hold.
+pub(crate) fn raw_account_inputs(
+    user_pk: &[ark_babyjubjub::EdwardsAffine],
+    pk_index: NoirElement,
+    signature: &EdDSASignature,
+    leaf_index: NoirElement,
+    siblings: &[ark_bn254::Fr],
+) -> InputValue {
     let mut account = BTreeMap::new();
     account.insert(
         "user_pk".into(),
-        InputValue::Vec(key_set.as_affine_array().iter().map(public_key).collect()),
+        InputValue::Vec(user_pk.iter().map(public_key).collect()),
     );
-    account.insert(
-        "pk_index".into(),
-        InputValue::Field(NoirElement::from(key_index)),
-    );
+    account.insert("pk_index".into(), InputValue::Field(pk_index));
     account.insert("sig".into(), self::signature(signature));
-    account.insert(
-        "leaf_index".into(),
-        InputValue::Field(NoirElement::from(inclusion_proof.leaf_index)),
-    );
+    account.insert("leaf_index".into(), InputValue::Field(leaf_index));
     account.insert(
         "siblings".into(),
-        InputValue::Vec(
-            inclusion_proof
-                .siblings
-                .iter()
-                .map(|sibling| (*sibling).into_noir_value())
-                .collect(),
-        ),
+        InputValue::Vec(siblings.iter().map(|sibling| field(*sibling)).collect()),
     );
     InputValue::Struct(account)
 }

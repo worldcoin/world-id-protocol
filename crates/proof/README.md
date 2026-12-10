@@ -15,7 +15,8 @@ Each ZK artifact type has exactly one way of being obtained:
   and otherwise downloads them from the GitHub release tag pinned in `build.rs`.
   Material loaders verify them against SHA-256 fingerprints pinned in `src/oprf_query.rs`
   (query proof) and `src/nullifier_proof.rs` (nullifier proof).
-- **Noir proof artifacts** (`ownership_proof.pkp` / `.pkv`, `embedding_similarity.pkp` / `.pkv`) are always built
+- **Noir proof artifacts** (`ownership_proof.pkp` / `.pkv`, `embedding_similarity.pkp` / `.pkv`,
+  `oprf_query_proof.pkp` / `.pkv`, `oprf_nullifier_proof.pkp` / `.pkv`) are always built
   ad-hoc by `build.rs` from the checked-in circuit source using `nargo`. The required
   `nargo` version is pinned (see `flake.nix` and `REQUIRED_NARGO_VERSION` in `build.rs`); the build
   fails if a different version is on PATH, since a version mismatch can produce keys
@@ -55,6 +56,13 @@ noirup --version v1.0.0-beta.26
 UNAUDITED. build.rs builds the WIP-202 Proof of Embedding Similarity artifacts the same way, in
 the same build script, and `EmbeddedZkArtifacts` serves them through
 `ZkArtifactSource::{embedding_similarity_prover, embedding_similarity_verifier}`.
+Not part of `embed-noir-artifacts`.
+
+##### `embed-oprf-query-prover` / `embed-oprf-query-verifier` / `embed-oprf-nullifier-prover` / `embed-oprf-nullifier-verifier`
+
+UNAUDITED. build.rs builds the Noir OPRF Query Proof and OPRF Nullifier Proof artifacts the same
+way, and `EmbeddedZkArtifacts` serves them through
+`ZkArtifactSource::{oprf_query_prover, oprf_query_verifier, oprf_nullifier_prover, oprf_nullifier_verifier}`.
 Not part of `embed-noir-artifacts`.
 
 ##### Umbrellas
@@ -123,3 +131,11 @@ its PoH Credential. `check_embedding_similarity_input_validity` runs before prov
 the first input that would fail the circuit. Verification takes the RP's
 `EmbeddingSimilarityRequestInputs`, built with `from_request`; the proof carries the public inputs
 the prover chose.
+
+## Noir OPRF Query and OPRF Nullifier Proofs
+
+UNAUDITED. `noir_oprf_query_proof` and `noir_oprf_nullifier_proof` prove and verify the Noir ports
+of the circom OPRF Query and OPRF Nullifier circuits the same way. They take the circom inputs;
+the nullifier proof also takes the Credential's raw claims (`NoirNullifierProofCircuitInput`). Each
+input check runs the circom one plus the bounds only the Noir circuit enforces, and proving fails if
+the proof's output differs from the checked `q` or nullifier.
