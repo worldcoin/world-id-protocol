@@ -493,8 +493,16 @@ pub fn bench_noir_oprf_query_proof_generation() {
 
 /// Benchmark: both query proofs a V2 OPRF request carries, ProveKit first, then Groth16, from one
 /// input. The ProveKit prover is dropped before the Groth16 material loads, as on the device.
+///
+/// `groth16_load` uses the embedded loader, which keeps every embedded Circom file in memory once
+/// loaded and copies them on each load, so it overstates the device's load time and memory.
 #[benchmark]
 pub fn bench_v2_query_proofs_generation() {
+    std::hint::black_box(v2_query_proofs());
+}
+
+/// The ProveKit and the Groth16 query proof of [`bench_v2_query_proofs_generation`].
+fn v2_query_proofs() -> (provekit_common::NoirProof, Vec<ark_bn254::Fr>) {
     let (input, mut rng) = query_circuit_input();
 
     let provekit_proof = noir_oprf_query_proof(input.clone(), "provekit_");
@@ -502,13 +510,19 @@ pub fn bench_v2_query_proofs_generation() {
     let query_material = profile_phase("groth16_load", || {
         zkeys::load_embedded_query_material().expect("failed to load query material")
     });
-    let groth16_proof = profile_phase("groth16_prove", || {
+    let witness = profile_phase("groth16_witness", || {
         query_material
-            .generate_proof(&input, &mut rng)
-            .expect("query proof generation")
+            .generate_witness(&input)
+            .expect("query witness generation")
     });
+    let (groth16_proof, groth16_public_inputs) = profile_phase("groth16_prove", || {
+        query_material
+            .generate_proof_from_witness(&witness, &mut rng)
+            .expect("query proof generation (from witness)")
+    });
+    std::hint::black_box(groth16_proof);
 
-    std::hint::black_box((provekit_proof, groth16_proof));
+    (provekit_proof, groth16_public_inputs)
 }
 
 /// Proves the Noir OPRF query proof in `<prefix>prover_load` / `<prefix>witness` /
@@ -776,17 +790,43 @@ mod tests {
         bench_noir_oprf_query_proof_generation();
     }
 
+    /// Both proofs come from one input, so they output the same blinded query `q`.
     #[test]
     #[ignore = "expensive benchmark smoke test; run via mobench workflow"]
     fn test_v2_query_proofs_benchmark() {
-        bench_v2_query_proofs_generation();
+        let (input, _rng) = query_circuit_input();
+        let q = check_oprf_query_input_validity(&input).expect("valid OPRF query input");
+
+        let (provekit_proof, groth16_public_inputs) = v2_query_proofs();
+
+        assert_eq!(
+            provekit_proof.public_inputs.0,
+            [
+                input.merkle_root,
+                input.depth,
+                input.rp_id,
+                input.action,
+                input.nonce,
+                q.x,
+                q.y
+            ]
+        );
+        assert_eq!(groth16_public_inputs[..2], [q.x, q.y]);
     }
 
-    /// The shared query input must pass the Noir circuit's checks, which add the non-zero leaf.
+    /// The shared query input must pass the Noir circuit's checks, which add the non-zero leaf,
+    /// and solve the embedded circuit's witness.
     #[test]
-    fn test_query_circuit_input_is_valid_for_the_noir_circuit() {
-        let _q = check_oprf_query_input_validity(&query_circuit_input().0)
-            .expect("valid OPRF query input");
+    fn test_query_circuit_input_solves_the_noir_circuit() {
+        let (input, _rng) = query_circuit_input();
+        let _q = check_oprf_query_input_validity(&input).expect("valid OPRF query input");
+        let mut prover = EmbeddedZkArtifacts
+            .oprf_query_prover()
+            .expect("embedded OPRF query prover");
+        let input_map = input.into_witness().expect("OPRF query circuit input maps");
+        prover
+            .generate_witness(input_map)
+            .expect("OPRF query witness generation");
     }
 
     /// The WIP-202 fixture must encode exactly the circuit's committed `Prover.toml`.
