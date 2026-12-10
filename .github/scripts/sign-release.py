@@ -94,7 +94,7 @@ def verify_approval(output, run_id, actor_id, actor, source_run):
         if approval["state"] == "approved"
         and any(env["name"] == "release-signing" for env in approval["environments"])
     }
-    if not reviewers or reviewers & excluded_reviewers:
+    if not reviewers.difference(excluded_reviewers):
         raise ValueError("Release signing requires approval from an independent release-signing reviewer")
 
 
