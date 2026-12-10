@@ -381,14 +381,15 @@ mod tests {
                 created_at: 1,
                 expires_at: 2,
                 signature: None,
-                rp_id: RpId::new(3),
+                rp_id: RpId::new(42),
                 wip101_data: None,
                 rp_signature_verification: None,
             },
         };
         let mut cbor = Vec::new();
         ciborium::into_writer(&request, &mut cbor).unwrap();
-        println!("V2 nullifier request: {} bytes of CBOR", cbor.len());
+        // The nodes' `ws_max_message_size` must admit this.
+        assert!(cbor.len() < 1 << 20, "{} bytes of CBOR", cbor.len());
         let from_cbor: OprfRequest<NullifierOprfRequestAuthV2> =
             ciborium::from_reader(cbor.as_slice()).unwrap();
         let from_json: OprfRequest<NullifierOprfRequestAuthV2> =
@@ -403,7 +404,7 @@ mod tests {
                 action: input.action,
                 nonce: input.nonce,
                 merkle_root: input.merkle_root,
-                issuer_schema_id: 4,
+                issuer_schema_id: 42,
             },
         };
         let mut blinding_cbor = Vec::new();
@@ -413,19 +414,33 @@ mod tests {
         let blinding_from_json: OprfRequest<CredentialBlindingFactorOprfRequestAuthV2> =
             serde_json::from_str(&serde_json::to_string(&blinding_request).unwrap()).unwrap();
 
+        let nullifier = |request: OprfRequest<NullifierOprfRequestAuthV2>| {
+            let auth = request.auth;
+            let fields = [
+                auth.merkle_root,
+                *FieldElement::from(auth.rp_id),
+                auth.action,
+                auth.nonce,
+            ];
+            (request.blinded_query, auth.provekit_proof, fields)
+        };
+        let blinding = |request: OprfRequest<CredentialBlindingFactorOprfRequestAuthV2>| {
+            let auth = request.auth;
+            let scope = ark_babyjubjub::Fq::from(auth.issuer_schema_id);
+            let fields = [auth.merkle_root, scope, auth.action, auth.nonce];
+            (request.blinded_query, auth.provekit_proof, fields)
+        };
         let decoded = [
-            (from_cbor.blinded_query, from_cbor.auth.provekit_proof),
-            (from_json.blinded_query, from_json.auth.provekit_proof),
-            (
-                blinding_from_cbor.blinded_query,
-                blinding_from_cbor.auth.provekit_proof,
-            ),
-            (
-                blinding_from_json.blinded_query,
-                blinding_from_json.auth.provekit_proof,
-            ),
+            nullifier(from_cbor),
+            nullifier(from_json),
+            blinding(blinding_from_cbor),
+            blinding(blinding_from_json),
         ];
-        for (blinded_query, provekit_proof) in decoded {
+        for (blinded_query, provekit_proof, fields) in decoded {
+            assert_eq!(
+                fields,
+                [input.merkle_root, input.rp_id, input.action, input.nonce]
+            );
             let rebuilt = OprfQueryProof {
                 proof: provekit_proof,
                 q: blinded_query,
@@ -435,8 +450,11 @@ mod tests {
             assert_eq!(rebuilt.proof.hints, proof.proof.hints);
             // ProveKit asserts on deserialized proofs in debug builds; the nodes run in release.
             #[cfg(not(debug_assertions))]
-            verify_oprf_query_proof(&rebuilt, merkle_root, rp_id, action, nonce, &artifacts)
-                .expect("decoded proof verifies");
+            {
+                let [merkle_root, scope, action, nonce] = fields.map(FieldElement::from);
+                verify_oprf_query_proof(&rebuilt, merkle_root, scope, action, nonce, &artifacts)
+                    .expect("decoded proof verifies");
+            }
         }
     }
 

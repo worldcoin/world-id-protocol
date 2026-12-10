@@ -227,10 +227,12 @@ pub struct CredentialBlindingFactorOprfRequestAuthV1 {
 /// A request for OPRF nullifier authentication that carries two query proofs over the same inputs:
 /// the Groth16 proof of [`NullifierOprfRequestAuthV1`] and a ProveKit (Noir) proof.
 ///
+/// Not for production: the ProveKit 1.0.3 proof is not zero-knowledge towards the nodes.
+///
 /// Sent to the `V2` modules of [`OprfModule`], which require and verify both proofs. The blinded
 /// query `q` both proofs output travels on the `OprfRequest`, not here, and the proofs' `rp_id`
 /// public input is the `oprf_key_id`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct NullifierOprfRequestAuthV2 {
     /// The Groth16 query proof.
     pub groth16_proof: Proof<Bn254>,
@@ -267,8 +269,8 @@ pub struct NullifierOprfRequestAuthV2 {
 }
 
 /// A request for OPRF credential blinding factor authentication that carries two query proofs
-/// over the same inputs, as [`NullifierOprfRequestAuthV2`] does.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// over the same inputs, as [`NullifierOprfRequestAuthV2`] does. Not for production either.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CredentialBlindingFactorOprfRequestAuthV2 {
     /// The Groth16 query proof.
     pub groth16_proof: Proof<Bn254>,
@@ -978,7 +980,11 @@ mod tests {
             assert_eq!(parsed.groth16_proof, auth.groth16_proof);
             assert_eq!(parsed.provekit_proof, auth.provekit_proof);
             assert_eq!(parsed.action, auth.action);
+            assert_eq!(parsed.nonce, auth.nonce);
+            assert_eq!(parsed.merkle_root, auth.merkle_root);
             assert_eq!(parsed.created_at, auth.created_at);
+            assert_eq!(parsed.expires_at, auth.expires_at);
+            assert_eq!(parsed.rp_id, auth.rp_id);
             assert_eq!(parsed.signature, auth.signature);
             assert_eq!(parsed.wip101_data, auth.wip101_data);
             assert_eq!(
@@ -995,6 +1001,9 @@ mod tests {
         for parsed in [json, from_cbor] {
             assert_eq!(parsed.groth16_proof, auth.groth16_proof);
             assert_eq!(parsed.provekit_proof, auth.provekit_proof);
+            assert_eq!(parsed.action, auth.action);
+            assert_eq!(parsed.nonce, auth.nonce);
+            assert_eq!(parsed.merkle_root, auth.merkle_root);
             assert_eq!(parsed.issuer_schema_id, auth.issuer_schema_id);
         }
     }

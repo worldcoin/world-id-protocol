@@ -151,7 +151,8 @@ pub enum OprfQueryModeArg {
     /// The Groth16 query proof, to the V1 routes.
     #[default]
     V1,
-    /// The Groth16 and the ProveKit query proof, to the V2 routes.
+    /// The Groth16 and the ProveKit query proof, to the V2 routes. Not zero-knowledge towards the
+    /// nodes: test use only.
     V2,
 }
 
@@ -196,7 +197,8 @@ pub struct WorldDevClientConfig {
     pub use_hardcoded_rp_signer: bool,
 
     /// Which OPRF routes to query: `v1` sends the Groth16 query proof, `v2` the Groth16 and the
-    /// ProveKit query proof. V2 needs nodes that serve the V2 routes, built in release.
+    /// ProveKit query proof. V2 needs nodes that serve the V2 routes, built in release; its
+    /// ProveKit proof is not zero-knowledge, so use it for tests only.
     #[clap(
         long,
         env = "OPRF_DEV_CLIENT_OPRF_QUERY_MODE",
@@ -327,7 +329,7 @@ pub async fn init_authenticator(
 
 #[cfg(test)]
 mod tests {
-    use world_id_primitives::oprf::OprfModule;
+    use world_id_primitives::{oprf::OprfModule, rp::RpId};
 
     use super::*;
 
@@ -388,6 +390,34 @@ mod tests {
             cbor(&CredentialBlindingFactorAuth::V1(v1.clone())),
             cbor(&v1)
         );
+
+        let v2 = NullifierOprfRequestAuthV2 {
+            groth16_proof: groth16_proof().into(),
+            provekit_proof: v2.provekit_proof,
+            action: v2.action,
+            nonce: v2.nonce,
+            merkle_root: v2.merkle_root,
+            created_at: 4,
+            expires_at: 5,
+            signature: None,
+            rp_id: RpId::new(6),
+            wip101_data: None,
+            rp_signature_verification: None,
+        };
+        let v1 = NullifierOprfRequestAuthV1 {
+            proof: groth16_proof().into(),
+            action: v2.action,
+            nonce: v2.nonce,
+            merkle_root: v2.merkle_root,
+            created_at: v2.created_at,
+            expires_at: v2.expires_at,
+            signature: None,
+            rp_id: v2.rp_id,
+            wip101_data: None,
+            rp_signature_verification: None,
+        };
+        assert_eq!(cbor(&NullifierAuth::V2(v2.clone())), cbor(&v2));
+        assert_eq!(cbor(&NullifierAuth::V1(v1.clone())), cbor(&v1));
     }
 
     #[test]
@@ -407,14 +437,21 @@ mod tests {
 
     #[test]
     fn oprf_query_mode_flag_parses() {
-        #[derive(clap::Parser)]
-        struct Args {
-            #[clap(long, value_enum, default_value_t = OprfQueryModeArg::V1)]
-            oprf_query_mode: OprfQueryModeArg,
-        }
-        let mode = |args: &[&str]| OprfQueryMode::from(Args::parse_from(args).oprf_query_mode);
-        assert_eq!(mode(&["bin"]), OprfQueryMode::V1);
-        assert_eq!(mode(&["bin", "--oprf-query-mode", "v2"]), OprfQueryMode::V2);
-        assert!(Args::try_parse_from(["bin", "--oprf-query-mode", "v3"]).is_err());
+        let parse = |mode: &[&str]| {
+            let zero = "0x0000000000000000000000000000000000000000";
+            let contracts = [
+                "bin",
+                "--world-id-registry-contract",
+                zero,
+                "--oprf-key-registry-contract",
+                zero,
+            ];
+            let args = [&contracts[..], mode, &["test"]].concat();
+            WorldDevClientConfig::try_parse_from(args)
+        };
+        let mode = |mode: &[&str]| OprfQueryMode::from(parse(mode).unwrap().oprf_query_mode);
+        assert_eq!(mode(&[]), OprfQueryMode::V1);
+        assert_eq!(mode(&["--oprf-query-mode", "v2"]), OprfQueryMode::V2);
+        assert!(parse(&["--oprf-query-mode", "v3"]).is_err());
     }
 }
