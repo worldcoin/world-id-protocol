@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.29.0...world-id-primitives-v0.30.0) - 2026-12-10
+
+### Added
+
+- [**breaking**] let a WIP-202 request accept the PoH or the Selfie Check Credential ([#1354](https://github.com/worldcoin/world-id-protocol/pull/1354))
+
 ## [0.29.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.28.0...world-id-primitives-v0.29.0) - 2026-12-10
 
 ### Added
