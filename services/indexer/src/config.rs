@@ -231,7 +231,8 @@ pub struct VerifyConfig {
     pub groth16_enabled: bool,
     /// Whether `/verify/provekit` serves Noir OPRF Nullifier Proofs.
     pub provekit_enabled: bool,
-    /// How many ProveKit verifications may run at once, each on its own blocking thread.
+    /// How many ProveKit verifications may be in flight at once, from the chain read until the
+    /// check on its blocking thread ends.
     pub max_concurrent_provekit_verifications: NonZeroUsize,
 }
 

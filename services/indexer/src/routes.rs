@@ -84,7 +84,9 @@ pub(crate) fn handler(
     if state.provekit.is_some() {
         router = router.route(
             "/verify/provekit",
-            axum::routing::post(verify_provekit::handler),
+            axum::routing::post(verify_provekit::handler).layer(
+                axum::extract::DefaultBodyLimit::max(verify_provekit::MAX_BODY_BYTES),
+            ),
         );
     }
     router
