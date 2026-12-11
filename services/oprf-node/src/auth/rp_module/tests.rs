@@ -10,6 +10,7 @@ use alloy::{
 };
 use ark_ff::PrimeField as _;
 use taceo_oprf::types::api::{OprfRequest, OprfRequestAuthenticator};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 use world_id_primitives::{
     FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
@@ -1497,6 +1498,26 @@ async fn test_uniqueness_v2_tampered_action() -> eyre::Result<()> {
     setup.request.auth.rp_auth = RpAuthV2::Eoa { signature };
     setup.assert_invalid_query_proof().await;
     Ok(())
+}
+
+/// A V2 request that arrives while every `ProveKit` verification slot is taken is rejected without
+/// consuming its nonce, so it succeeds once a slot is free.
+#[tokio::test]
+async fn test_session_v2_overloaded() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupV2::session(RpModuleTestSetup::new_session().await?)?;
+    let slots = Arc::new(Semaphore::new(0));
+    Arc::get_mut(&mut setup.request_authenticator.0)
+        .expect("the test holds the only reference")
+        .query_proof_verifier
+        .provekit_slots = Arc::clone(&slots);
+    let auth_error = setup
+        .request_authenticator
+        .authenticate(&setup.request)
+        .await
+        .expect_err("should fail");
+    assert_eq!(auth_error.code(), error_codes::OVERLOADED);
+    slots.add_permits(1);
+    setup.assert_auth_ok().await
 }
 
 /// A V2 request whose `ProveKit` proof is over another blinded query than its Groth16 proof.

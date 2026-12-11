@@ -116,7 +116,8 @@ pub fn start(
     );
 
     tracing::info!("loading query proof verifiers..");
-    let query_proof_verifier = QueryProofVerifier::load_embedded()?;
+    let query_proof_verifier =
+        QueryProofVerifier::load_embedded(config.max_concurrent_provekit_verifications)?;
 
     let nonce_history = NonceHistory::init(
         // keep cache for 2x so that we catch all replays that would be valid and some that would be invalid anyways

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use crate::{
     auth::{
-        Groth16QueryProof, QueryProofVerifier, QueryPublicInputs,
+        Groth16QueryProof, QueryProofVerifier, QueryProofVerifierError, QueryPublicInputs,
         merkle_watcher::{MerkleWatcher, MerkleWatcherError},
         schema_issuer_registry_watcher::{
             SchemaIssuerRegistryWatcher, SchemaIssuerRegistryWatcherError,
@@ -42,9 +42,20 @@ pub(crate) enum CredentialBlindingFactorModuleError {
     MerkleWatcher(#[from] Arc<MerkleWatcherError>),
     #[error(transparent)]
     SchemaIssuerRegistry(#[from] Arc<SchemaIssuerRegistryWatcherError>),
+    #[error("Every ProveKit verification slot is taken")]
+    Overloaded,
     /// Internal Error
     #[error("Internal error: {0:?}")]
     Internal(#[from] eyre::Report),
+}
+
+impl From<QueryProofVerifierError> for CredentialBlindingFactorModuleError {
+    fn from(value: QueryProofVerifierError) -> Self {
+        match value {
+            QueryProofVerifierError::Overloaded => Self::Overloaded,
+            QueryProofVerifierError::Internal(report) => Self::Internal(report),
+        }
+    }
 }
 
 impl From<&CredentialBlindingFactorModuleError> for WorldIdRequestAuthError {
@@ -56,6 +67,7 @@ impl From<&CredentialBlindingFactorModuleError> for WorldIdRequestAuthError {
             CredentialBlindingFactorModuleError::InvalidQueryProof => Self::InvalidQueryProof,
             CredentialBlindingFactorModuleError::MerkleWatcher(e) => e.as_ref().into(),
             CredentialBlindingFactorModuleError::SchemaIssuerRegistry(e) => e.as_ref().into(),
+            CredentialBlindingFactorModuleError::Overloaded => Self::Overloaded,
             CredentialBlindingFactorModuleError::Internal(_) => Self::Internal,
         }
     }

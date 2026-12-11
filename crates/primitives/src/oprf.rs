@@ -481,6 +481,10 @@ pub enum WorldIdRequestAuthError {
     /// Internal server error.
     #[error("internal_server_error")]
     Internal,
+    /// The OPRF node is at its limit of concurrent query proof verifications and rejected the
+    /// request without verifying it. Retry later, or with other nodes.
+    #[error("overloaded")]
+    Overloaded,
     /// Unknown error code not mapped to a known variant.
     #[error("unknown_error_{0}")]
     Unknown(u16),
@@ -530,7 +534,7 @@ impl WorldIdRequestAuthError {
             | Self::InvalidRpSignatureVerification
             | Self::InvalidBillingQuery
             | Self::RpSignatureMissing => ErrorActor::Authenticator,
-            Self::BillingQueriesDisabled | Self::Internal | Self::Unknown(_) => {
+            Self::BillingQueriesDisabled | Self::Internal | Self::Overloaded | Self::Unknown(_) => {
                 ErrorActor::OprfNode
             }
         }
@@ -566,6 +570,7 @@ impl From<u16> for WorldIdRequestAuthError {
             error_codes::WIP101_VERIFICATION_FAILED => Self::Wip101VerificationFailed(None),
             error_codes::WIP101_CUSTOM_REVERT => Self::Wip101CustomRevert,
             error_codes::INTERNAL => Self::Internal,
+            error_codes::OVERLOADED => Self::Overloaded,
             other => Self::Unknown(other),
         }
     }
@@ -623,6 +628,7 @@ impl From<WorldIdRequestAuthError> for u16 {
                 error_codes::WIP101_ACCOUNT_CHECK_TIMEOUT
             }
             WorldIdRequestAuthError::Internal => error_codes::INTERNAL,
+            WorldIdRequestAuthError::Overloaded => error_codes::OVERLOADED,
             WorldIdRequestAuthError::Unknown(other) => other,
         }
     }
@@ -684,6 +690,9 @@ pub mod error_codes {
     pub const BILLING_QUERIES_DISABLED: u16 = 4526;
     /// Error code for [`super::WorldIdRequestAuthError::Internal`].
     pub const INTERNAL: u16 = 1011;
+    /// Error code for [`super::WorldIdRequestAuthError::Overloaded`]: the WebSocket close code
+    /// "Try Again Later".
+    pub const OVERLOADED: u16 = 1013;
 }
 
 impl From<WorldIdRequestAuthError> for OprfRequestAuthenticatorError {
@@ -785,6 +794,9 @@ impl From<WorldIdRequestAuthError> for OprfRequestAuthenticatorError {
             }
             WorldIdRequestAuthError::Internal => {
                 taceo_oprf::types::close_frame_message!("internal server error")
+            }
+            WorldIdRequestAuthError::Overloaded => {
+                taceo_oprf::types::close_frame_message!("node overloaded, try again later")
             }
             WorldIdRequestAuthError::Unknown(_) => {
                 taceo_oprf::types::close_frame_message!("unknown")
@@ -945,6 +957,7 @@ mod tests {
             error_codes::WIP101_VERIFICATION_TIMEOUT,
             error_codes::WIP101_ACCOUNT_CHECK_TIMEOUT,
             error_codes::INTERNAL,
+            error_codes::OVERLOADED,
         ];
         for &code in codes {
             let error = WorldIdRequestAuthError::from(code);

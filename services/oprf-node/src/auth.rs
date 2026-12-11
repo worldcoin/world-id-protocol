@@ -13,7 +13,7 @@
 //! - [`schema_issuer_registry_watcher`] – validates and caches registered Credential Schema Issuers.
 //! - [`rp_module`] – unified implementation for session and uniqueness OPRF authentication.
 
-use std::{sync::Arc, time::Instant};
+use std::{num::NonZeroUsize, sync::Arc, time::Instant};
 
 use crate::metrics;
 use ark_bn254::Bn254;
@@ -21,6 +21,7 @@ use ark_groth16::PreparedVerifyingKey;
 use circom_types::groth16::VerificationKey;
 use eyre::Context as _;
 use taceo_oprf::types::OprfKeyId;
+use tokio::sync::Semaphore;
 use world_id_primitives::{FieldElement, TREE_DEPTH, oprf::WorldIdRequestAuthError};
 use world_id_proof::{
     ProofError, WhirR1CSProof,
@@ -40,17 +41,18 @@ pub(crate) mod schema_issuer_registry_watcher;
 
 /// Maps an auth-module error to its [`WorldIdRequestAuthError`] and logs it:
 /// `error!` for internal errors, `warn!` (with `auth_error=true`) for
-/// client-attributable auth failures.
+/// client-attributable auth failures. Requests shed while overloaded are only counted, as
+/// logging each would add load.
 pub(crate) fn auth_module_error<E>(err: E, module: &str) -> WorldIdRequestAuthError
 where
     E: std::fmt::Debug + std::fmt::Display,
     for<'a> WorldIdRequestAuthError: From<&'a E>,
 {
     let mapped = WorldIdRequestAuthError::from(&err);
-    if matches!(mapped, WorldIdRequestAuthError::Internal) {
-        tracing::error!(?err, "Internal error in {module}");
-    } else {
-        tracing::warn!(auth_error = true, ?err, "Error in {module}: {err}");
+    match mapped {
+        WorldIdRequestAuthError::Internal => tracing::error!(?err, "Internal error in {module}"),
+        WorldIdRequestAuthError::Overloaded => {}
+        _ => tracing::warn!(auth_error = true, ?err, "Error in {module}: {err}"),
     }
     mapped
 }
@@ -72,17 +74,44 @@ pub(crate) struct QueryPublicInputs {
     pub(crate) nonce: ark_babyjubjub::Fq,
 }
 
+/// Why the query proofs of a request could not be verified.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum QueryProofVerifierError {
+    /// Every `ProveKit` verification slot is taken, so the request was not verified.
+    #[error("every ProveKit verification slot is taken")]
+    Overloaded,
+    /// A verification failed to complete.
+    #[error(transparent)]
+    Internal(#[from] eyre::Report),
+}
+
 /// Verifies the query proofs of requests.
 #[derive(Clone)]
 pub(crate) struct QueryProofVerifier {
     groth16_vk: Arc<PreparedVerifyingKey<Bn254>>,
     provekit_artifacts: Arc<CachedZkArtifactSource>,
+    /// One permit per `ProveKit` verification that may run at once, each on its own blocking
+    /// thread.
+    provekit_slots: Arc<Semaphore>,
 }
 
 impl QueryProofVerifier {
     /// Loads the embedded verifiers, so a broken artifact fails startup rather than the first
-    /// verification.
-    pub(crate) fn load_embedded() -> eyre::Result<Self> {
+    /// verification, and allows `max_concurrent_provekit_verifications` `ProveKit` verifications
+    /// at once, by default as many as there are CPUs.
+    pub(crate) fn load_embedded(
+        max_concurrent_provekit_verifications: Option<NonZeroUsize>,
+    ) -> eyre::Result<Self> {
+        let max_concurrent_provekit_verifications = max_concurrent_provekit_verifications
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism().unwrap_or_else(|error| {
+                    tracing::warn!(
+                        %error,
+                        "cannot count the CPUs, so only one ProveKit verification runs at once"
+                    );
+                    NonZeroUsize::MIN
+                })
+            });
         let groth16_vk = serde_json::from_str::<VerificationKey<Bn254>>(QUERY_VERIFICATION_KEY)
             .context("while parsing the embedded Groth16 query verification key")?;
         let provekit_artifacts = EmbeddedZkArtifacts.cached();
@@ -94,6 +123,7 @@ impl QueryProofVerifier {
                 &ark_groth16::VerifyingKey::from(groth16_vk),
             )),
             provekit_artifacts: Arc::new(provekit_artifacts),
+            provekit_slots: Arc::new(Semaphore::new(max_concurrent_provekit_verifications.get())),
         })
     }
 
@@ -104,13 +134,15 @@ impl QueryProofVerifier {
     /// expensive to verify.
     ///
     /// # Errors
-    /// Returns an error only if a verification fails to complete.
+    /// Returns [`QueryProofVerifierError::Overloaded`] if a `ProveKit` proof arrives while every
+    /// verification slot is taken, and [`QueryProofVerifierError::Internal`] if a verification
+    /// fails to complete.
     pub(crate) async fn verify(
         &self,
         groth16_proof: &Groth16QueryProof,
         provekit_proof: Option<&WhirR1CSProof>,
         public_inputs: QueryPublicInputs,
-    ) -> eyre::Result<bool> {
+    ) -> Result<bool, QueryProofVerifierError> {
         tracing::trace!("verifying user proof...");
         if !self.verify_groth16(groth16_proof, public_inputs) {
             return Ok(false);
@@ -139,18 +171,25 @@ impl QueryProofVerifier {
         .expect("We expect that we loaded the correct key")
     }
 
+    /// Verifies `proof` on a blocking thread, in one of the verification slots. A request that
+    /// arrives when every slot is taken is rejected instead of queueing.
     async fn verify_provekit(
         &self,
         proof: &WhirR1CSProof,
         public_inputs: QueryPublicInputs,
-    ) -> eyre::Result<bool> {
+    ) -> Result<bool, QueryProofVerifierError> {
+        let Ok(slot) = Arc::clone(&self.provekit_slots).try_acquire_owned() else {
+            metrics::query_proof::inc_provekit_overloaded();
+            return Err(QueryProofVerifierError::Overloaded);
+        };
         let proof = OprfQueryProof {
             proof: proof.clone(),
             q: public_inputs.blinded_query,
         };
         let artifacts = Arc::clone(&self.provekit_artifacts);
-        // TODO: Bound concurrent verifications and their duration, likely at the route level.
         let result = tokio::task::spawn_blocking(move || {
+            // Held until the CPU work ends, even if the request is dropped before.
+            let _slot = slot;
             let started = Instant::now();
             let result = verify_oprf_query_proof(
                 &proof,
@@ -168,14 +207,14 @@ impl QueryProofVerifier {
         match result {
             Ok(()) => Ok(true),
             Err(ProofError::Verification(_)) => Ok(false),
-            Err(err) => Err(eyre::Report::from(err)),
+            Err(err) => Err(QueryProofVerifierError::Internal(eyre::Report::from(err))),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::OnceLock, time::Duration};
+    use std::{num::NonZeroUsize, sync::OnceLock, time::Duration};
 
     use alloy::{
         node_bindings::AnvilInstance,
@@ -218,11 +257,15 @@ mod tests {
         config::{BillingContractConfig, WatcherCacheConfig},
     };
 
-    /// The query proof verifier of the node, loaded once per test process.
+    /// The query proof verifier of the node, loaded once per test process, with enough
+    /// `ProveKit` verification slots for all tests that run in parallel.
     pub(crate) fn query_proof_verifier() -> QueryProofVerifier {
         static VERIFIER: OnceLock<QueryProofVerifier> = OnceLock::new();
         VERIFIER
-            .get_or_init(|| QueryProofVerifier::load_embedded().expect("can load verifiers"))
+            .get_or_init(|| {
+                QueryProofVerifier::load_embedded(NonZeroUsize::new(64))
+                    .expect("can load verifiers")
+            })
             .clone()
     }
 
