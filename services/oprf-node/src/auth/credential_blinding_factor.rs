@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::{
     auth::{
+        Groth16QueryProof, QueryProofVerifier, QueryPublicInputs,
         merkle_watcher::{MerkleWatcher, MerkleWatcherError},
         schema_issuer_registry_watcher::{
             SchemaIssuerRegistryWatcher, SchemaIssuerRegistryWatcherError,
@@ -15,9 +16,7 @@ use crate::{
     metrics,
 };
 use alloy::primitives::U160;
-use ark_bn254::Bn254;
 use ark_ff::AdditiveGroup;
-use ark_groth16::PreparedVerifyingKey;
 use async_trait::async_trait;
 use taceo_oprf::types::{
     OprfKeyId,
@@ -26,8 +25,12 @@ use taceo_oprf::types::{
 use tracing::instrument;
 use world_id_primitives::{
     FieldElement,
-    oprf::{CredentialBlindingFactorOprfRequestAuthV1, WorldIdRequestAuthError},
+    oprf::{
+        CredentialBlindingFactorOprfRequestAuthV1, CredentialBlindingFactorOprfRequestAuthV2,
+        WorldIdRequestAuthError,
+    },
 };
+use world_id_proof::{OprfQueryMode, WhirR1CSProof};
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CredentialBlindingFactorModuleError {
@@ -61,63 +64,115 @@ impl From<&CredentialBlindingFactorModuleError> for WorldIdRequestAuthError {
 pub(crate) struct CredentialBlindingFactorModuleAuth {
     schema_issuer_registry_watcher: SchemaIssuerRegistryWatcher,
     merkle_watcher: MerkleWatcher,
-    query_vk: Arc<PreparedVerifyingKey<Bn254>>,
+    query_proof_verifier: QueryProofVerifier,
 }
 
 impl CredentialBlindingFactorModuleAuth {
     pub(crate) fn init(
         merkle_watcher: MerkleWatcher,
         schema_issuer_registry_watcher: SchemaIssuerRegistryWatcher,
-        query_vk: Arc<PreparedVerifyingKey<Bn254>>,
+        query_proof_verifier: QueryProofVerifier,
     ) -> Self {
         Self {
             schema_issuer_registry_watcher,
             merkle_watcher,
-            query_vk,
+            query_proof_verifier,
         }
     }
 
-    async fn authenticate_inner(
+    async fn authenticate_inner_v1(
         &self,
         request: &OprfRequest<CredentialBlindingFactorOprfRequestAuthV1>,
     ) -> Result<OprfKeyId, CredentialBlindingFactorModuleError> {
-        metrics::auth_module::inc_issuer_blinding();
+        metrics::auth_module::inc_issuer_blinding(OprfQueryMode::V1);
+        let auth = &request.auth;
+        let oprf_key_id = self
+            .check_query(auth.action, auth.issuer_schema_id, auth.merkle_root)
+            .await?;
+        self.verify_query_proofs(
+            &auth.proof,
+            None,
+            QueryPublicInputs {
+                blinded_query: request.blinded_query,
+                merkle_root: auth.merkle_root,
+                oprf_key_id,
+                action: auth.action,
+                nonce: auth.nonce,
+            },
+        )
+        .await?;
+        Ok(oprf_key_id)
+    }
+
+    /// Authenticates a V2 request with the checks of a V1 request plus its `ProveKit` query proof.
+    async fn authenticate_inner_v2(
+        &self,
+        request: &OprfRequest<CredentialBlindingFactorOprfRequestAuthV2>,
+    ) -> Result<OprfKeyId, CredentialBlindingFactorModuleError> {
+        metrics::auth_module::inc_issuer_blinding(OprfQueryMode::V2);
+        let auth = &request.auth;
+        let oprf_key_id = self
+            .check_query(auth.action, auth.issuer_schema_id, auth.merkle_root)
+            .await?;
+        self.verify_query_proofs(
+            &auth.groth16_proof,
+            Some(&auth.provekit_proof),
+            QueryPublicInputs {
+                blinded_query: request.blinded_query,
+                merkle_root: auth.merkle_root,
+                oprf_key_id,
+                action: auth.action,
+                nonce: auth.nonce,
+            },
+        )
+        .await?;
+        Ok(oprf_key_id)
+    }
+
+    /// Checks that `action` is zero, `issuer_schema_id` is registered and `merkle_root` is valid,
+    /// and returns the OPRF key of the issuer schema.
+    async fn check_query(
+        &self,
+        action: ark_babyjubjub::Fq,
+        issuer_schema_id: u64,
+        merkle_root: ark_babyjubjub::Fq,
+    ) -> Result<OprfKeyId, CredentialBlindingFactorModuleError> {
         tracing::trace!("checking that action is 0...");
         // check that the action is valid (must be 0 for now, might change in the future)
-        if request.auth.action != ark_babyjubjub::Fq::ZERO {
+        if action != ark_babyjubjub::Fq::ZERO {
             return Err(CredentialBlindingFactorModuleError::InvalidAction(
-                FieldElement::from(request.auth.action),
+                FieldElement::from(action),
             ));
         }
-
-        let oprf_key_id = OprfKeyId::new(U160::from(request.auth.issuer_schema_id));
 
         // check that the issuer schema id is valid
         let (issuer_check, merkle_check) = tokio::join!(
             self.schema_issuer_registry_watcher
-                .is_valid_issuer(request.auth.issuer_schema_id),
+                .is_valid_issuer(issuer_schema_id),
             self.merkle_watcher
-                .ensure_root_valid(FieldElement::from(request.auth.merkle_root))
+                .ensure_root_valid(FieldElement::from(merkle_root))
         );
         issuer_check?;
         merkle_check?;
 
-        // common verification
-        let valid = super::verify_query_proof(
-            &self.query_vk,
-            &request.auth.proof.clone().into(),
-            request.blinded_query,
-            request.auth.merkle_root,
-            oprf_key_id,
-            request.auth.action,
-            request.auth.nonce,
-        );
-        if valid {
-            tracing::trace!("authentication successful!");
-            Ok(oprf_key_id)
-        } else {
-            Err(CredentialBlindingFactorModuleError::InvalidQueryProof)
+        Ok(OprfKeyId::new(U160::from(issuer_schema_id)))
+    }
+
+    async fn verify_query_proofs(
+        &self,
+        groth16_proof: &Groth16QueryProof,
+        provekit_proof: Option<&WhirR1CSProof>,
+        public_inputs: QueryPublicInputs,
+    ) -> Result<(), CredentialBlindingFactorModuleError> {
+        let valid = self
+            .query_proof_verifier
+            .verify(groth16_proof, provekit_proof, public_inputs)
+            .await?;
+        if !valid {
+            return Err(CredentialBlindingFactorModuleError::InvalidQueryProof);
         }
+        tracing::trace!("authentication successful!");
+        Ok(())
     }
 }
 
@@ -131,7 +186,29 @@ impl OprfRequestAuthenticator for CredentialBlindingFactorModuleAuth {
         request: &OprfRequest<Self::RequestAuth>,
     ) -> Result<OprfKeyId, OprfRequestAuthenticatorError> {
         Ok(self
-            .authenticate_inner(request)
+            .authenticate_inner_v1(request)
+            .await
+            .map_err(|err| super::auth_module_error(err, "credential issuer blinding module"))?)
+    }
+}
+
+/// Authenticates [`CredentialBlindingFactorOprfRequestAuthV2`] requests with the wrapped module.
+pub(crate) struct CredentialBlindingFactorModuleAuthV2(
+    pub(crate) Arc<CredentialBlindingFactorModuleAuth>,
+);
+
+#[async_trait]
+impl OprfRequestAuthenticator for CredentialBlindingFactorModuleAuthV2 {
+    type RequestAuth = CredentialBlindingFactorOprfRequestAuthV2;
+
+    #[instrument(level = "debug", skip_all)]
+    async fn authenticate(
+        &self,
+        request: &OprfRequest<Self::RequestAuth>,
+    ) -> Result<OprfKeyId, OprfRequestAuthenticatorError> {
+        Ok(self
+            .0
+            .authenticate_inner_v2(request)
             .await
             .map_err(|err| super::auth_module_error(err, "credential issuer blinding module"))?)
     }
@@ -143,20 +220,20 @@ mod tests {
 
     use std::sync::Arc;
 
-    use ark_bn254::Bn254;
-    use circom_types::groth16::VerificationKey;
     use taceo_oprf::types::api::{OprfRequest, OprfRequestAuthenticator as _};
     use uuid::Uuid;
     use world_id_primitives::{
-        self as primitives, FieldElement, oprf::CredentialBlindingFactorOprfRequestAuthV1,
+        self as primitives, FieldElement,
+        oprf::{
+            CredentialBlindingFactorOprfRequestAuthV1, CredentialBlindingFactorOprfRequestAuthV2,
+        },
     };
 
-    use crate::{
-        QUERY_VERIFICATION_KEY,
-        auth::{
-            credential_blinding_factor::CredentialBlindingFactorModuleAuth,
-            tests::{AuthModulesTestSetup, OprfRequestAuthTestSetup, SetupKind},
+    use crate::auth::{
+        credential_blinding_factor::{
+            CredentialBlindingFactorModuleAuth, CredentialBlindingFactorModuleAuthV2,
         },
+        tests::{AuthModulesTestSetup, OprfRequestAuthTestSetup, SetupKind, query_proof_verifier},
     };
 
     pub(crate) struct CredentialBlindingFactorOprfRequestAuthTestSetup {
@@ -168,18 +245,18 @@ mod tests {
     impl CredentialBlindingFactorOprfRequestAuthTestSetup {
         pub(crate) async fn new() -> eyre::Result<Self> {
             let infra = AuthModulesTestSetup::new(SetupKind::CredentialIssuer).await?;
-            let vk: VerificationKey<Bn254> =
-                serde_json::from_str(QUERY_VERIFICATION_KEY).expect("can deserialize embedded vk");
 
             let request_authenticator = CredentialBlindingFactorModuleAuth::init(
                 infra.merkle_watcher.clone(),
                 infra.schema_issuer_registry_watcher.clone(),
-                Arc::new(ark_groth16::prepare_verifying_key(&vk.into())),
+                query_proof_verifier(),
             );
 
             let action = FieldElement::ZERO;
 
-            let bundle = infra.generate_query_proof(action, infra.setup.issuer_schema_id.into())?;
+            let bundle = infra
+                .setup
+                .generate_query_proof(action, infra.setup.issuer_schema_id.into())?;
 
             let credential_blinding_factor_auth = CredentialBlindingFactorOprfRequestAuthV1 {
                 proof: bundle.proof,
@@ -346,6 +423,100 @@ mod tests {
             primitives::oprf::error_codes::INVALID_QUERY_PROOF
         );
         assert_eq!(auth_error.message(), "cannot verify query proof");
+        Ok(())
+    }
+
+    // ── V2 module (Groth16 and ProveKit query proofs) ────────────────────────
+
+    /// The query of a [`CredentialBlindingFactorOprfRequestAuthTestSetup`] with both query proofs,
+    /// for the V2 counterpart of its module.
+    struct CredentialBlindingFactorTestSetupV2 {
+        /// Keeps the chain of the setup running.
+        _setup: OprfRequestAuthTestSetup,
+        request_authenticator: CredentialBlindingFactorModuleAuthV2,
+        request: OprfRequest<CredentialBlindingFactorOprfRequestAuthV2>,
+    }
+
+    impl CredentialBlindingFactorTestSetupV2 {
+        async fn new() -> eyre::Result<Self> {
+            let CredentialBlindingFactorOprfRequestAuthTestSetup {
+                setup,
+                request_authenticator,
+                request: v1_request,
+            } = CredentialBlindingFactorOprfRequestAuthTestSetup::new().await?;
+            let auth = v1_request.auth;
+            let proofs = setup.generate_v2_query_proofs(
+                FieldElement::from(auth.action),
+                FieldElement::from(auth.issuer_schema_id),
+            )?;
+            Ok(Self {
+                _setup: setup,
+                request_authenticator: CredentialBlindingFactorModuleAuthV2(Arc::new(
+                    request_authenticator,
+                )),
+                request: OprfRequest {
+                    request_id: Uuid::new_v4(),
+                    blinded_query: proofs.blinded_query,
+                    auth: CredentialBlindingFactorOprfRequestAuthV2 {
+                        groth16_proof: proofs.groth16_proof,
+                        provekit_proof: proofs.provekit_proof,
+                        action: auth.action,
+                        nonce: auth.nonce,
+                        merkle_root: auth.merkle_root,
+                        issuer_schema_id: auth.issuer_schema_id,
+                    },
+                },
+            })
+        }
+
+        async fn assert_invalid_query_proof(&self) {
+            let auth_error = self
+                .request_authenticator
+                .authenticate(&self.request)
+                .await
+                .expect_err("Should fail");
+            assert_eq!(
+                auth_error.code(),
+                primitives::oprf::error_codes::INVALID_QUERY_PROOF
+            );
+            assert_eq!(auth_error.message(), "cannot verify query proof");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_credential_blinding_factor_oprf_req_auth_v2_success() -> eyre::Result<()> {
+        let setup = CredentialBlindingFactorTestSetupV2::new().await?;
+        setup
+            .request_authenticator
+            .authenticate(&setup.request)
+            .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_credential_blinding_factor_oprf_req_auth_v2_invalid_provekit_proof()
+    -> eyre::Result<()> {
+        let mut setup = CredentialBlindingFactorTestSetupV2::new().await?;
+        setup.request.auth.provekit_proof.narg_string[0] ^= 1;
+        setup.assert_invalid_query_proof().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_credential_blinding_factor_oprf_req_auth_v2_invalid_groth16_proof()
+    -> eyre::Result<()> {
+        let mut setup = CredentialBlindingFactorTestSetupV2::new().await?;
+        setup.request.auth.groth16_proof.pi_a = rand::random();
+        setup.assert_invalid_query_proof().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn test_credential_blinding_factor_oprf_req_auth_v2_tampered_blinded_query()
+    -> eyre::Result<()> {
+        let mut setup = CredentialBlindingFactorTestSetupV2::new().await?;
+        setup.request.blinded_query = rand::random();
+        setup.assert_invalid_query_proof().await;
         Ok(())
     }
 }
