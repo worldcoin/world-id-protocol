@@ -395,11 +395,13 @@ fn check_expiration(
     threshold: U256,
     now: u64,
 ) -> Result<(), IndexerErrorResponse> {
+    // The contract stores the threshold as `uint64`, so a larger value is a broken read.
+    let threshold = u64::try_from(threshold).map_err(|_| {
+        tracing::error!(%threshold, "expiration threshold does not fit in u64");
+        IndexerErrorResponse::internal_server_error()
+    })?;
     // The contract adds these as `uint64`, so it reverts where this rejects.
-    let Some(oldest_accepted) = u64::try_from(threshold)
-        .ok()
-        .and_then(|threshold| expires_at_min.checked_add(threshold))
-    else {
+    let Some(oldest_accepted) = expires_at_min.checked_add(threshold) else {
         return Err(invalid_proof(
             "Credential expiration lower bound overflows the verifier's threshold",
         ));

@@ -301,6 +301,8 @@ jobs:
         run: |
           cargo nextest run --locked --profile ci --all-features --workspace
           cargo test --locked --doc --all-features --workspace
+          # ProveKit verification behaves differently in debug builds; cover the release path too.
+          cargo test --locked --release -p world-id-indexer --lib routes::verify_provekit
 
   setup-test:
     name: Local Setup Test

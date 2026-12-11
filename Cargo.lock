@@ -12475,6 +12475,7 @@ dependencies = [
  "hex",
  "http",
  "metrics",
+ "metrics-util",
  "rand 0.8.6",
  "regex",
  "reqwest 0.13.2",

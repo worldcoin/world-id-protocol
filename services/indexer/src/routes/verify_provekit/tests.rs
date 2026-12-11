@@ -8,6 +8,7 @@ use alloy::{
     sol_types::{SolCall, SolError, SolValue},
 };
 use axum::{Router, body::Body, response::IntoResponse, routing::post};
+use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use world_id_primitives::SessionNullifier;
@@ -49,6 +50,8 @@ struct Chain {
     oprf_pk: Result<[U256; 2], Vec<u8>>,
     threshold: U256,
     timestamp: U256,
+    /// Point the verifier at a new OPRF key registry on every RPC call.
+    keeps_moving: bool,
     /// Answer every call with a JSON-RPC transport error.
     unavailable: bool,
 }
@@ -66,6 +69,7 @@ impl Chain {
             oprf_pk: Ok(point("oprf_pk")),
             threshold: U256::from(THRESHOLD),
             timestamp: U256::from(fixture_request().expires_at_min),
+            keeps_moving: false,
             unavailable: false,
         }
     }
@@ -76,6 +80,8 @@ struct Mock {
     registry: WorldIdRegistry::WorldIdRegistryInstance<DynProvider>,
     verifier: WorldIdVerifierInstance<DynProvider>,
     rpc_calls: Arc<AtomicUsize>,
+    /// Holds the trees of the routers built from this mock.
+    trees: tempfile::TempDir,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -92,8 +98,11 @@ async fn mock(chain: Chain, slots: usize) -> Mock {
     let router = Router::new().route(
         "/",
         post(move |Json(req): Json<Value>| {
-            let chain = chain.clone();
-            counter.fetch_add(1, Ordering::SeqCst);
+            let mut chain = chain.clone();
+            let call = counter.fetch_add(1, Ordering::SeqCst);
+            if chain.keeps_moving {
+                chain.registries.oprf_key = Address::repeat_byte(10 + u8::try_from(call).unwrap());
+            }
             async move {
                 assert_eq!(req["method"], "eth_call");
                 let mut response = answer(&chain, &req["params"][0]);
@@ -118,6 +127,7 @@ async fn mock(chain: Chain, slots: usize) -> Mock {
         registry: WorldIdRegistry::new(registries().world_id, provider.clone()),
         verifier: WorldIdVerifier::new(VERIFIER, provider),
         rpc_calls,
+        trees: tempfile::tempdir().unwrap(),
         task,
     }
 }
@@ -152,8 +162,10 @@ fn answer(chain: &Chain, call: &Value) -> Value {
     json!({"result": format!("0x{}", hex::encode(output))})
 }
 
-/// One call inside `aggregate3`: its return data, or its revert data.
+/// One call inside `aggregate3`: its return data, or its revert data. Asserts that the calls that
+/// take arguments read the fixture request's state.
 fn inner(chain: &Chain, target: Address, input: &[u8]) -> Result<Vec<u8>, Vec<u8>> {
+    let req = fixture_request();
     let selector: [u8; 4] = input[..4].try_into().unwrap();
     let at = |address: Address| {
         if target == address {
@@ -176,12 +188,20 @@ fn inner(chain: &Chain, target: Address, input: &[u8]) -> Result<Vec<u8>, Vec<u8
             at(VERIFIER).map(|()| chain.threshold.abi_encode())
         }
         WorldIdRegistry::isValidRootCall::SELECTOR => {
+            let call = WorldIdRegistry::isValidRootCall::abi_decode(input).unwrap();
+            assert_eq!(call.root, req.merkle_root);
             at(chain.registries.world_id).map(|()| chain.valid_root.abi_encode())
         }
         CredentialSchemaIssuerRegistry::issuerSchemaIdToPubkeyCall::SELECTOR => {
+            let call =
+                CredentialSchemaIssuerRegistry::issuerSchemaIdToPubkeyCall::abi_decode(input)
+                    .unwrap();
+            assert_eq!(call.issuerSchemaId, req.issuer_schema_id);
             at(chain.registries.issuer).map(|()| chain.cred_pk.abi_encode())
         }
         OprfKeyRegistry::getOprfPublicKeyCall::SELECTOR => {
+            let call = OprfKeyRegistry::getOprfPublicKeyCall::abi_decode(input).unwrap();
+            assert_eq!(call.oprfKeyId, U160::from(req.rp_id));
             at(chain.registries.oprf_key)?;
             chain.oprf_pk.clone().map(|point| point.abi_encode())
         }
@@ -269,12 +289,18 @@ async fn rejects_untrusted_onchain_state() {
         "Merkle root is not valid",
     );
 
-    let mut chain = Chain::matching_fixture();
-    chain.cred_pk = [U256::ZERO; 2];
-    assert_rejected(
-        run(chain, fixture_request()).await,
-        "Issuer schema is not registered",
-    );
+    for cred_pk in [
+        [U256::ZERO; 2],
+        [U256::ZERO, U256::from(1)],
+        [U256::from(1), U256::ZERO],
+    ] {
+        let mut chain = Chain::matching_fixture();
+        chain.cred_pk = cred_pk;
+        assert_rejected(
+            run(chain, fixture_request()).await,
+            "Issuer schema is not registered",
+        );
+    }
 
     for (revert, message) in [
         (
@@ -315,6 +341,20 @@ async fn follows_the_verifier_to_new_registries() {
 }
 
 #[tokio::test]
+async fn gives_up_on_registries_that_keep_moving() {
+    let mut chain = Chain::matching_fixture();
+    chain.keeps_moving = true;
+    let mock = mock(chain, 1).await;
+    let req = fixture_request();
+    let claimed = ClaimedInputs::try_from(&req).unwrap();
+    let error = check_onchain_state(&mock.provekit, &mock.verifier, &req, claimed)
+        .await
+        .unwrap_err();
+    assert_eq!(error.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(mock.rpc_calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn rpc_failures_are_server_errors() {
     let mut chain = Chain::matching_fixture();
     chain.unavailable = true;
@@ -324,6 +364,12 @@ async fn rpc_failures_are_server_errors() {
 
     let mut chain = Chain::matching_fixture();
     chain.oprf_pk = Err(vec![0xde, 0xad, 0xbe, 0xef]);
+    let (status, _) = run(chain, fixture_request()).await.unwrap_err();
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+
+    // A registry key outside the field cannot come from a working registry.
+    let mut chain = Chain::matching_fixture();
+    chain.cred_pk[0] = U256::MAX;
     let (status, _) = run(chain, fixture_request()).await.unwrap_err();
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 }
@@ -371,6 +417,16 @@ async fn rejects_inputs_the_circuit_or_proof_type_does_not_allow() {
         run(Chain::matching_fixture(), req).await,
         "Session commitment is not valid",
     );
+
+    let mut req = fixture_request();
+    req.verification = IndexerVerifyInputs::Session {
+        session_id: U256::MAX,
+        session_nullifier: session_nullifier(),
+    };
+    assert_rejected(
+        run(Chain::matching_fixture(), req).await,
+        "Public input is outside the circuit field",
+    );
 }
 
 #[test]
@@ -394,26 +450,34 @@ fn maps_session_inputs_onto_the_circuit() {
 fn expiration_matches_the_contract() {
     assert!(check_expiration(100, U256::from(10), 110).is_ok());
     assert!(check_expiration(100, U256::from(10), 111).is_err());
-    assert!(check_expiration(u64::MAX, U256::from(1), 0).is_err());
-    assert!(check_expiration(0, U256::from(u64::MAX) + U256::from(1), 0).is_err());
+    let status = |result: Result<(), IndexerErrorResponse>| result.unwrap_err().status();
+    assert_eq!(
+        status(check_expiration(u64::MAX, U256::from(1), 0)),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        status(check_expiration(0, U256::from(u64::MAX) + U256::from(1), 0)),
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
 }
 
 fn router(mock: &Mock, groth16: bool, provekit: bool) -> Router {
-    let state = AppState::new(
+    crate::routes::handler(state(mock, provekit), 10, groth16)
+}
+
+fn state(mock: &Mock, provekit: bool) -> AppState {
+    let tree = mock
+        .trees
+        .path()
+        .join(format!("{}.tmp", uuid::Uuid::new_v4()));
+    AppState::new(
         crate::db::DB::unconnected(),
         Arc::new(mock.registry.clone()),
-        unsafe {
-            crate::tree::TreeState::new_empty(
-                6,
-                std::env::temp_dir().join(format!("{}.tmp", uuid::Uuid::new_v4())),
-            )
-        }
-        .unwrap(),
+        unsafe { crate::tree::TreeState::new_empty(6, tree) }.unwrap(),
         Arc::new(mock.verifier.clone()),
         None,
         provekit.then(|| mock.provekit.clone()),
-    );
-    crate::routes::handler(state, 10, groth16)
+    )
 }
 
 async fn send(router: Router, path: &str, body: impl Into<Body>) -> axum::response::Response {
@@ -516,6 +580,99 @@ async fn a_cancelled_verification_keeps_its_slot_until_it_ends() {
     release.send(()).unwrap();
     let freed = tokio::time::timeout(std::time::Duration::from_secs(5), slots.acquire_owned());
     assert!(freed.await.is_ok(), "the slot is freed once the check ends");
+}
+
+#[tokio::test]
+async fn counts_each_result() {
+    let mut rejected = Chain::matching_fixture();
+    rejected.valid_root = false;
+    let mut unavailable = Chain::matching_fixture();
+    unavailable.unavailable = true;
+    let proof_result = if cfg!(debug_assertions) {
+        "error"
+    } else {
+        "valid"
+    };
+    for (chain, expected) in [
+        (Chain::matching_fixture(), proof_result),
+        (rejected, "rejected"),
+        (unavailable, "error"),
+    ] {
+        let mock = mock(chain, 1).await;
+        let body = serde_json::to_vec(&fixture_request()).unwrap();
+        let seen = counted(send(router(&mock, true, true), "/verify/provekit", body)).await;
+        assert_eq!(seen, [(expected.to_string(), 1)]);
+    }
+
+    // Shed before the body is read, and by `verify` when another request takes the slot first.
+    let mock = mock(Chain::matching_fixture(), 1).await;
+    let _busy = Arc::clone(&mock.provekit.slots)
+        .try_acquire_owned()
+        .unwrap();
+    let seen = counted(send(router(&mock, true, true), "/verify/provekit", "{}")).await;
+    assert_eq!(seen, [("overloaded".to_string(), 1)]);
+    let call = handler(State(state(&mock, true)), FreeSlot, Json(fixture_request()));
+    let seen = counted(call).await;
+    assert_eq!(seen, [("overloaded".to_string(), 1)]);
+}
+
+#[tokio::test]
+async fn counts_a_dropped_verification_as_abandoned() {
+    let (release, gate) = std::sync::mpsc::channel();
+    let (started, running) = tokio::sync::oneshot::channel();
+    let mut mock = mock(Chain::matching_fixture(), 1).await;
+    mock.provekit.artifacts = Arc::new(Stalled {
+        started: Mutex::new(Some(started)),
+        gate: Mutex::new(gate),
+    });
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    {
+        let _local = ::metrics::set_default_local_recorder(&recorder);
+        let mut call = Box::pin(handler(
+            State(state(&mock, true)),
+            FreeSlot,
+            Json(fixture_request()),
+        ));
+        tokio::select! {
+            _ = &mut call => panic!("the verification must stall"),
+            started = running => started.unwrap(),
+        }
+        drop(call);
+    }
+    release.send(()).unwrap();
+    assert_eq!(results(&snapshotter), [("abandoned".to_string(), 1)]);
+}
+
+/// The `/verify/provekit` results counted while `call` runs.
+async fn counted<T>(call: impl Future<Output = T>) -> Vec<(String, u64)> {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let _local = ::metrics::set_default_local_recorder(&recorder);
+    call.await;
+    results(&snapshotter)
+}
+
+fn results(snapshotter: &metrics_util::debugging::Snapshotter) -> Vec<(String, u64)> {
+    snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(key, ..)| key.key().name() == METRICS_VERIFY_PROVEKIT_RESULTS)
+        .map(|(key, _, _, value)| {
+            let result = key
+                .key()
+                .labels()
+                .find(|label| label.key() == "result")
+                .unwrap()
+                .value()
+                .to_string();
+            let DebugValue::Counter(count) = value else {
+                panic!("{result} is not a counter");
+            };
+            (result, count)
+        })
+        .collect()
 }
 
 /// Holds the ProveKit check on its blocking thread until the gate opens.
