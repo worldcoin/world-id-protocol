@@ -43,6 +43,7 @@ tokio = { workspace = true, features = [
 tracing = { workspace = true, features = ["release_max_level_debug"] }
 uuid = { workspace = true, features = ["serde", "v4"] }
 world-id-primitives = { workspace = true }
+world-id-proof = { workspace = true, features = ["embed-oprf-query-verifier"] }
 world-id-registries = { workspace = true }
 
 [dev-dependencies]
@@ -50,7 +51,7 @@ ark-serialize.workspace = true
 eddsa-babyjubjub = { workspace = true }
 rand.workspace = true
 taceo-nodes-common = { workspace = true, features = ["web3-asserter"] }
-world-id-proof = { workspace = true, features = ["embed-zkeys"] }
+world-id-proof = { workspace = true, features = ["embed-oprf-query-prover", "embed-zkeys"] }
 world-id-test-utils = { workspace = true }
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
