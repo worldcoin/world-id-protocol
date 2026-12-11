@@ -23,7 +23,7 @@ pub fn describe_metrics() {
     ::metrics::describe_counter!(
         METRICS_VERIFY_PROVEKIT_RESULTS,
         ::metrics::Unit::Count,
-        "ProveKit `/verify/provekit` requests by result: valid, rejected, overloaded or error."
+        "ProveKit `/verify/provekit` requests by result: valid, rejected, overloaded, error or abandoned."
     );
     ::metrics::describe_histogram!(
         METRICS_VERIFY_PROVEKIT_LATENCY_MS,

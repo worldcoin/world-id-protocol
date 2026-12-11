@@ -55,6 +55,7 @@ world-id-test-utils = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
 serial_test = { workspace = true }
+metrics-util = { workspace = true }
 tempfile = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 regex = { workspace = true }
