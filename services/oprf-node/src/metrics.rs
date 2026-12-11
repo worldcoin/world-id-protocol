@@ -80,6 +80,8 @@ pub(crate) mod query_proof {
     /// blocking thread.
     const METRICS_ID_PROVEKIT_VERIFICATION_MS: &str =
         "taceo.oprf.node.query_proof.provekit_verification_ms";
+    /// V2 requests rejected because every `ProveKit` verification slot was taken.
+    const METRICS_ID_PROVEKIT_OVERLOADED: &str = "taceo.oprf.node.query_proof.provekit_overloaded";
 
     pub(super) fn describe_metrics() {
         metrics::describe_histogram!(
@@ -87,11 +89,20 @@ pub(crate) mod query_proof {
             metrics::Unit::Milliseconds,
             "Duration of the ProveKit query proof verification of a V2 request."
         );
+        metrics::describe_counter!(
+            METRICS_ID_PROVEKIT_OVERLOADED,
+            metrics::Unit::Count,
+            "V2 requests rejected because every ProveKit verification slot was taken."
+        );
     }
 
     pub(crate) fn record_provekit_verification(duration: Duration) {
         metrics::histogram!(METRICS_ID_PROVEKIT_VERIFICATION_MS)
             .record(duration.as_secs_f64() * 1_000.0);
+    }
+
+    pub(crate) fn inc_provekit_overloaded() {
+        metrics::counter!(METRICS_ID_PROVEKIT_OVERLOADED).increment(1);
     }
 }
 

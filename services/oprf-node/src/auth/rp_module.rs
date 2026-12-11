@@ -22,7 +22,7 @@
 
 use crate::{
     auth::{
-        Groth16QueryProof, QueryProofVerifier, QueryPublicInputs,
+        Groth16QueryProof, QueryProofVerifier, QueryProofVerifierError, QueryPublicInputs,
         merkle_watcher::{MerkleWatcher, MerkleWatcherError},
         nonce_history::{DuplicateNonce, NonceHistory, NonceScope},
         rp_registry_watcher::{RpRegistryWatcher, RpRegistryWatcherError},
@@ -132,8 +132,19 @@ pub(crate) enum RpModuleError {
     DuplicateNonce(#[from] DuplicateNonce),
     #[error(transparent)]
     Wip101(#[from] wip101::Wip101Error),
+    #[error("Every ProveKit verification slot is taken")]
+    Overloaded,
     #[error("Internal error: {0:?}")]
     Internal(#[from] eyre::Report),
+}
+
+impl From<QueryProofVerifierError> for RpModuleError {
+    fn from(value: QueryProofVerifierError) -> Self {
+        match value {
+            QueryProofVerifierError::Overloaded => Self::Overloaded,
+            QueryProofVerifierError::Internal(report) => Self::Internal(report),
+        }
+    }
 }
 
 impl From<&RpModuleError> for WorldIdRequestAuthError {
@@ -160,6 +171,7 @@ impl From<&RpModuleError> for WorldIdRequestAuthError {
             }
             RpModuleError::DuplicateNonce(_) => Self::DuplicateNonce,
             RpModuleError::Wip101(e) => Self::from(e),
+            RpModuleError::Overloaded => Self::Overloaded,
             RpModuleError::Internal(_) => Self::Internal,
         }
     }
