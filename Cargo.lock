@@ -12524,33 +12524,17 @@ name = "world-id-oprf-dev-client"
 version = "0.1.0"
 dependencies = [
  "alloy",
- "ark-bn254 0.6.0",
- "ark-ff 0.6.0",
- "ark-groth16",
  "backon",
- "ciborium",
  "clap",
  "eyre",
- "humantime",
  "rand 0.8.6",
- "rand_chacha 0.3.1",
- "reqwest 0.13.2",
  "rustls",
- "secrecy",
- "serde",
- "serde_json",
- "taceo-ark-babyjubjub",
- "taceo-circom-types",
- "taceo-oprf",
  "telemetry-batteries",
  "tokio",
  "tracing",
- "uuid",
- "webpki-roots 1.0.10",
  "world-id-core",
  "world-id-primitives",
  "world-id-proof",
- "world-id-test-utils",
 ]
 
 [[package]]

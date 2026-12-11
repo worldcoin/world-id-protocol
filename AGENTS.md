@@ -59,7 +59,7 @@ You are the owner and long-term maintainer of this codebase, and its design is u
 
 - `services/common/`: Shared middleware, server layers, and provider utilities used across services.
 - `services/faux-issuer/`: Fake issuer for local development/testing (see `services/faux-issuer/src/main.rs`).
-- `services/oprf-dev-client/`: Dev-only CLI clients for OPRF flows (see `services/oprf-dev-client/src/bin/`).
+- `services/oprf-dev-client/`: Dev-only CLI that smoke and stress tests the OPRF nodes' modules (see `services/oprf-dev-client/src/main.rs`).
 
 ## Smart Contracts
 
