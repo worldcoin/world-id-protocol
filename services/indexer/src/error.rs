@@ -140,6 +140,20 @@ impl IndexerErrorResponse {
     }
 
     #[must_use]
+    pub fn overloaded() -> Self {
+        Self::new(
+            IndexerErrorCode::Overloaded,
+            "Every verification slot is busy. Please retry later.".to_string(),
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+    }
+
+    #[must_use]
+    pub const fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    #[must_use]
     pub fn request_timeout(timeout_secs: u64) -> Self {
         Self::new(
             IndexerErrorCode::RequestTimeout,
@@ -163,6 +177,14 @@ impl std::error::Error for IndexerErrorResponse {}
 
 impl IntoResponse for IndexerErrorResponse {
     fn into_response(self) -> axum::response::Response {
-        (self.status, axum::Json(self.error)).into_response()
+        let overloaded = matches!(self.error.code, IndexerErrorCode::Overloaded);
+        let mut response = (self.status, axum::Json(self.error)).into_response();
+        if overloaded {
+            response.headers_mut().insert(
+                http::header::RETRY_AFTER,
+                http::HeaderValue::from_static("1"),
+            );
+        }
+        response
     }
 }

@@ -476,6 +476,43 @@ mod tests {
         }
     }
 
+    /// Writes the indexer's `/verify/provekit` uniqueness fixture; rerun when the circuit changes:
+    /// `cargo test -p world-id-proof --features embed-oprf-nullifier-prover,embed-oprf-nullifier-verifier -- --ignored write_indexer_fixture`
+    ///
+    /// No session fixture: the pinned action lacks the session prefix a `SessionNullifier` needs.
+    #[test]
+    #[ignore = "writes a fixture"]
+    fn write_indexer_fixture() {
+        let input = oprf_noir_nullifier_fixture(false);
+        let public = NoirNullifierProofPublicInputs::from(&input.circuit_input);
+        let proof = generate_oprf_nullifier_proof(input, &EmbeddedZkArtifacts).unwrap();
+        let hex = |value: FieldElement| format!("{:#x}", value.to_u256());
+        let point = |p: ark_babyjubjub::EdwardsAffine| [hex(p.x.into()), hex(p.y.into())];
+        let fixture = serde_json::json!({
+            "request": {
+                "rp_id": hex(public.rp_id),
+                "nonce": hex(public.nonce),
+                "signal_hash": hex(public.signal_hash),
+                "expires_at_min": hex(public.current_timestamp),
+                "issuer_schema_id": hex(public.issuer_schema_id),
+                "credential_genesis_issued_at_min": hex(public.cred_genesis_issued_at_min),
+                "merkle_root": hex(public.merkle_root),
+                "proof": proof.proof,
+                "proof_type": "uniqueness",
+                "nullifier": hex(proof.nullifier),
+                "action": hex(public.action),
+            },
+            "cred_pk": point(public.cred_pk),
+            "oprf_pk": point(public.oprf_pk),
+        });
+        std::fs::write(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../services/indexer/src/routes/verify_provekit/uniqueness_fixture.json"),
+            serde_json::to_string(&fixture).unwrap() + "\n",
+        )
+        .unwrap();
+    }
+
     /// `value + 1`.
     fn bump(value: FieldElement) -> FieldElement {
         FieldElement::from(*value + BaseField::from(1u64))

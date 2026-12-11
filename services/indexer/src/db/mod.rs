@@ -68,6 +68,16 @@ impl PostgresDB {
         Ok(Self { pool })
     }
 
+    /// A pool that never connects unless a query runs, for routes tested without Postgres.
+    #[cfg(test)]
+    pub(crate) fn unconnected() -> Self {
+        Self {
+            pool: PgPoolOptions::new()
+                .connect_lazy("postgres://localhost/unused")
+                .unwrap(),
+        }
+    }
+
     pub async fn run_migrations(&self) -> DBResult<()> {
         // Run sqlx migrations from ./migrations
         tracing::info!("Running migrations...");
