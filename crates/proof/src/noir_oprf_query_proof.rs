@@ -385,7 +385,6 @@ mod tests {
                 rp_auth: RpAuthV2::Wip101 {
                     data: Default::default(),
                 },
-                billing: None,
             },
         };
         let mut cbor = Vec::new();

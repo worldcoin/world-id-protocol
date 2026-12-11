@@ -427,7 +427,6 @@ fn nullifier_auth(
                     expires_at: proof_request.expires_at,
                     rp_id: proof_request.rp_id,
                     rp_auth,
-                    billing: None,
                 })
             }
         }
