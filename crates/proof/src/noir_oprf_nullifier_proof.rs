@@ -203,6 +203,14 @@ pub fn verify_oprf_nullifier_proof_with_verifier(
     public: &NoirNullifierProofPublicInputs,
     verifier: &mut provekit_common::Verifier,
 ) -> Result<(), ProofError> {
+    // The circuit enforces this too; checking here gives callers a clear error.
+    u64::try_from(public.cred_genesis_issued_at_min).map_err(|_| {
+        ProofInputError::ValueOutOfBounds {
+            name: "credential genesis issued at minimum bound",
+            is: *public.cred_genesis_issued_at_min,
+            limit: BaseField::new(u64::MAX.into()),
+        }
+    })?;
     provekit::verify(
         verifier,
         &public_inputs(public, proof.nullifier),
@@ -468,6 +476,19 @@ mod tests {
             let err =
                 verify_oprf_nullifier_proof(&other_nullifier, &public, &artifacts).unwrap_err();
             assert!(matches!(err, ProofError::Verification(_)));
+
+            for cutoff in [
+                -BaseField::from(1u64),
+                BaseField::from(u64::MAX) + BaseField::from(1u64),
+            ] {
+                let mut oversized = public.clone();
+                oversized.cred_genesis_issued_at_min = FieldElement::from(cutoff);
+                let err = verify_oprf_nullifier_proof(&proof, &oversized, &artifacts).unwrap_err();
+                assert!(matches!(
+                    err,
+                    ProofError::ProofInputError(ProofInputError::ValueOutOfBounds { .. })
+                ));
+            }
 
             let mut tampered = proof;
             tampered.proof.narg_string[0] ^= 0x01;
