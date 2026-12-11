@@ -55,6 +55,7 @@ fn http_config(setup: &TestSetup, port: u16) -> HttpConfig {
         db_poll_interval_secs: 1,
         request_timeout_secs: 10,
         sanity_check_interval_secs: None,
+        verify: world_id_indexer::config::VerifyConfig::default(),
     }
 }
 

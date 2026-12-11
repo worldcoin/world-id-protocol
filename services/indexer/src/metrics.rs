@@ -14,9 +14,22 @@ pub const METRICS_BILLING_SYNCED_BLOCK: &str = "billing.synced_block";
 pub const METRICS_BILLING_REORGS: &str = "billing.reorgs";
 pub const METRICS_BILLING_SYNC_ERRORS: &str = "billing.sync_errors";
 
+pub const METRICS_VERIFY_PROVEKIT_RESULTS: &str = "verify.provekit.results";
+pub const METRICS_VERIFY_PROVEKIT_LATENCY_MS: &str = "verify.provekit.latency_ms";
+
 pub use world_id_services_common::METRICS_HTTP_LATENCY_MS;
 
 pub fn describe_metrics() {
+    ::metrics::describe_counter!(
+        METRICS_VERIFY_PROVEKIT_RESULTS,
+        ::metrics::Unit::Count,
+        "ProveKit `/verify/provekit` requests by result: valid, rejected, overloaded or error."
+    );
+    ::metrics::describe_histogram!(
+        METRICS_VERIFY_PROVEKIT_LATENCY_MS,
+        ::metrics::Unit::Milliseconds,
+        "CPU time of one ProveKit proof verification."
+    );
     ::metrics::describe_gauge!(
         METRICS_CHAIN_HEAD_BLOCK,
         ::metrics::Unit::Count,

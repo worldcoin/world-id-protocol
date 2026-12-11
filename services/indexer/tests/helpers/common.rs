@@ -48,7 +48,9 @@ impl TestSetup {
         let db_url = test_db.db_url().to_string();
         let pool = test_db.db.pool().clone();
 
-        let anvil = TestAnvil::spawn().expect("failed to spawn anvil");
+        let anvil = TestAnvil::spawn_with_multicall3()
+            .await
+            .expect("failed to spawn anvil");
         let deployer = anvil.signer(0).expect("failed to obtain deployer signer");
         let registry_address = if v3 {
             anvil.deploy_world_id_registry_v3(deployer.clone()).await

@@ -140,6 +140,20 @@ impl IndexerErrorResponse {
     }
 
     #[must_use]
+    pub fn overloaded() -> Self {
+        Self::new(
+            IndexerErrorCode::Overloaded,
+            "Every verification slot is busy. Please retry later.".to_string(),
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+    }
+
+    #[must_use]
+    pub const fn status(&self) -> StatusCode {
+        self.status
+    }
+
+    #[must_use]
     pub fn request_timeout(timeout_secs: u64) -> Self {
         Self::new(
             IndexerErrorCode::RequestTimeout,

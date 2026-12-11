@@ -37,7 +37,9 @@ In `HttpOnly` mode the tree is not versioned; instead a background loop polls th
 
 ### HTTP API
 
-The HTTP server serves inclusion proofs for public keys. It is backed by the shared DB and in-memory tree. An optional periodic sanity check (`SANITY_CHECK_INTERVAL_SECS`) calls `isValidRoot` on the registry contract to verify the in-memory root is still valid on-chain.
+The HTTP server serves inclusion proofs for public keys. It is backed by the shared DB and in-memory tree.
+
+`POST /verify` verifies a Groth16 proof by calling `WorldIDVerifier`. `POST /verify/provekit` verifies a Noir OPRF Nullifier Proof off-chain with ProveKit, after the same checks `WorldIDVerifier` makes: a valid root, the registered Issuer key and RP OPRF key, and the expiration threshold, read with one Multicall3 call at the latest block from the registries `VERIFIER_ADDRESS` uses, against the block timestamp. It needs Multicall3 at its canonical address, which World Chain predeploys; startup fails without it. Either route can be turned off; a disabled route answers `404`. An optional periodic sanity check (`SANITY_CHECK_INTERVAL_SECS`) calls `isValidRoot` on the registry contract to verify the in-memory root is still valid on-chain.
 
 ### Billing Contract
 
@@ -103,6 +105,9 @@ This restart-on-reorg pattern — detect, rollback state, exit cleanly, re-initi
 | `DB_POLL_INTERVAL_SECS` | `1` | DB poll interval in `HttpOnly` mode |
 | `REQUEST_TIMEOUT_SECS` | `10` | HTTP request timeout |
 | `SANITY_CHECK_INTERVAL_SECS` | unset | Interval for root sanity check; disabled if unset or `0` |
+| `GROTH16_VERIFY_ENABLED` | `true` | Serve `/verify`, which verifies Groth16 proofs through `VERIFIER_ADDRESS` |
+| `PROVEKIT_VERIFY_ENABLED` | `true` | Serve `/verify/provekit`, which verifies Noir OPRF Nullifier Proofs (UNAUDITED) with ProveKit |
+| `MAX_CONCURRENT_PROVEKIT_VERIFICATIONS` | CPU count | ProveKit verifications running at once; further requests get `503` |
 | `ENVIRONMENT` | `development` | `production`, `staging`, or `development` |
 | `BILLING_ADDRESS` | unset | WIP-107 Billing Contract proxy to sync and serve at `/billing/billed-rps`; billing is not indexed if unset |
 | `BILLING_START_BLOCK` | required with `BILLING_ADDRESS` | Block to start syncing the Billing Contract from, e.g. its deployment block |
