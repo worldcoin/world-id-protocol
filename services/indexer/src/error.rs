@@ -177,6 +177,14 @@ impl std::error::Error for IndexerErrorResponse {}
 
 impl IntoResponse for IndexerErrorResponse {
     fn into_response(self) -> axum::response::Response {
-        (self.status, axum::Json(self.error)).into_response()
+        let overloaded = matches!(self.error.code, IndexerErrorCode::Overloaded);
+        let mut response = (self.status, axum::Json(self.error)).into_response();
+        if overloaded {
+            response.headers_mut().insert(
+                http::header::RETRY_AFTER,
+                http::HeaderValue::from_static("1"),
+            );
+        }
+        response
     }
 }

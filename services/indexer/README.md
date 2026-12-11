@@ -107,7 +107,7 @@ This restart-on-reorg pattern — detect, rollback state, exit cleanly, re-initi
 | `SANITY_CHECK_INTERVAL_SECS` | unset | Interval for root sanity check; disabled if unset or `0` |
 | `GROTH16_VERIFY_ENABLED` | `true` | Serve `/verify`, which verifies Groth16 proofs through `VERIFIER_ADDRESS` |
 | `PROVEKIT_VERIFY_ENABLED` | `true` | Serve `/verify/provekit`, which verifies Noir OPRF Nullifier Proofs (UNAUDITED) with ProveKit |
-| `MAX_CONCURRENT_PROVEKIT_VERIFICATIONS` | CPU count | ProveKit verifications running at once; further requests get `503` |
+| `MAX_CONCURRENT_PROVEKIT_VERIFICATIONS` | CPU count | ProveKit verifications in flight at once, from the chain read until the CPU-bound check ends; further requests get `503` with `Retry-After: 1` |
 | `ENVIRONMENT` | `development` | `production`, `staging`, or `development` |
 | `BILLING_ADDRESS` | unset | WIP-107 Billing Contract proxy to sync and serve at `/billing/billed-rps`; billing is not indexed if unset |
 | `BILLING_START_BLOCK` | required with `BILLING_ADDRESS` | Block to start syncing the Billing Contract from, e.g. its deployment block |

@@ -1,5 +1,5 @@
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -11,7 +11,15 @@ use axum::{Router, body::Body, response::IntoResponse, routing::post};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 use world_id_primitives::SessionNullifier;
-use world_id_proof::artifacts::{ZkArtifactSourceExt as _, embedded::EmbeddedZkArtifacts};
+use world_id_proof::{
+    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OprfNullifierVerifier, OwnershipProver,
+    OwnershipVerifier,
+    artifacts::{
+        ZkArtifactError, ZkArtifactSourceExt as _, dummy::DummyZkArtifactSource,
+        embedded::EmbeddedZkArtifacts,
+    },
+    nullifier_proof::CircomGroth16Material,
+};
 use world_id_registries::world_id_verifier::WorldIdVerifier;
 
 use super::*;
@@ -390,36 +398,43 @@ fn expiration_matches_the_contract() {
     assert!(check_expiration(0, U256::from(u64::MAX) + U256::from(1), 0).is_err());
 }
 
+fn router(mock: &Mock, groth16: bool, provekit: bool) -> Router {
+    let state = AppState::new(
+        crate::db::DB::unconnected(),
+        Arc::new(mock.registry.clone()),
+        unsafe {
+            crate::tree::TreeState::new_empty(
+                6,
+                std::env::temp_dir().join(format!("{}.tmp", uuid::Uuid::new_v4())),
+            )
+        }
+        .unwrap(),
+        Arc::new(mock.verifier.clone()),
+        None,
+        provekit.then(|| mock.provekit.clone()),
+    );
+    crate::routes::handler(state, 10, groth16)
+}
+
+async fn send(router: Router, path: &str, body: impl Into<Body>) -> axum::response::Response {
+    router
+        .oneshot(
+            http::Request::post(path)
+                .header("content-type", "application/json")
+                .body(body.into())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn routes_are_served_only_when_enabled() {
     let mock = mock(Chain::matching_fixture(), 1).await;
     for (groth16, provekit) in [(true, true), (true, false), (false, true), (false, false)] {
-        let state = AppState::new(
-            crate::db::DB::unconnected(),
-            Arc::new(mock.registry.clone()),
-            unsafe {
-                crate::tree::TreeState::new_empty(
-                    6,
-                    std::env::temp_dir().join(format!("{}.tmp", uuid::Uuid::new_v4())),
-                )
-            }
-            .unwrap(),
-            Arc::new(mock.verifier.clone()),
-            None,
-            provekit.then(|| mock.provekit.clone()),
-        );
-        let router = crate::routes::handler(state, 10, groth16);
+        let router = router(&mock, groth16, provekit);
         for (path, enabled) in [("/verify", groth16), ("/verify/provekit", provekit)] {
-            let response = router
-                .clone()
-                .oneshot(
-                    http::Request::post(path)
-                        .header("content-type", "application/json")
-                        .body(Body::from("{}"))
-                        .unwrap(),
-                )
-                .await
-                .unwrap();
+            let response = send(router.clone(), path, "{}").await;
             // An enabled route rejects the empty body; a disabled one does not exist.
             let expected = if enabled {
                 StatusCode::UNPROCESSABLE_ENTITY
@@ -432,6 +447,116 @@ async fn routes_are_served_only_when_enabled() {
                 "{path} groth16={groth16} provekit={provekit}"
             );
         }
+    }
+}
+
+#[tokio::test]
+async fn sheds_load_before_reading_the_body() {
+    let mock = mock(Chain::matching_fixture(), 1).await;
+    let _busy = Arc::clone(&mock.provekit.slots)
+        .try_acquire_owned()
+        .unwrap();
+    // Not JSON, so the route answers 503 only if it never parses the body.
+    let response = send(router(&mock, true, true), "/verify/provekit", "not json").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[http::header::RETRY_AFTER], "1");
+    assert_eq!(mock.rpc_calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn rejects_bodies_over_the_limit() {
+    let mock = mock(Chain::matching_fixture(), 1).await;
+    let response = send(
+        router(&mock, true, true),
+        "/verify/provekit",
+        vec![b' '; MAX_BODY_BYTES + 1],
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn a_cancelled_verification_keeps_its_slot_until_it_ends() {
+    let (release, gate) = std::sync::mpsc::channel();
+    let (started, running) = tokio::sync::oneshot::channel();
+    let artifacts = Arc::new(Stalled {
+        started: Mutex::new(Some(started)),
+        gate: Mutex::new(gate),
+    });
+    let slots = Arc::new(Semaphore::new(1));
+    let slot = Arc::clone(&slots).try_acquire_owned().unwrap();
+    let req = fixture_request();
+    let public = NoirNullifierProofPublicInputs {
+        issuer_schema_id: req.issuer_schema_id.into(),
+        cred_pk: registry_point("issuer public key", Chain::matching_fixture().cred_pk).unwrap(),
+        current_timestamp: req.expires_at_min.into(),
+        cred_genesis_issued_at_min: FieldElement::ZERO,
+        merkle_root: FieldElement::ZERO,
+        rp_id: req.rp_id.into(),
+        action: FieldElement::ZERO,
+        oprf_pk: registry_point("OPRF public key", Chain::matching_fixture().cred_pk).unwrap(),
+        signal_hash: FieldElement::ZERO,
+        nonce: FieldElement::ZERO,
+        id_commitment: FieldElement::ZERO,
+    };
+    let proof = OprfNullifierProof {
+        proof: req.proof,
+        nullifier: FieldElement::ZERO,
+    };
+    let verification = tokio::spawn(verify_proof(artifacts, slot, proof, public));
+    running.await.unwrap();
+    verification.abort();
+    assert!(verification.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        slots.available_permits(),
+        0,
+        "the blocking check still holds the slot"
+    );
+
+    release.send(()).unwrap();
+    let freed = tokio::time::timeout(std::time::Duration::from_secs(5), slots.acquire_owned());
+    assert!(freed.await.is_ok(), "the slot is freed once the check ends");
+}
+
+/// Holds the ProveKit check on its blocking thread until the gate opens.
+struct Stalled {
+    started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    gate: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl ZkArtifactSource for Stalled {
+    fn query_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
+        DummyZkArtifactSource.query_material()
+    }
+
+    fn nullifier_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
+        DummyZkArtifactSource.nullifier_material()
+    }
+
+    fn ownership_prover(&self) -> Result<OwnershipProver, ZkArtifactError> {
+        DummyZkArtifactSource.ownership_prover()
+    }
+
+    fn ownership_verifier(&self) -> Result<OwnershipVerifier, ZkArtifactError> {
+        DummyZkArtifactSource.ownership_verifier()
+    }
+
+    fn embedding_similarity_prover(&self) -> Result<EmbeddingSimilarityProver, ZkArtifactError> {
+        DummyZkArtifactSource.embedding_similarity_prover()
+    }
+
+    fn embedding_similarity_verifier(
+        &self,
+    ) -> Result<EmbeddingSimilarityVerifier, ZkArtifactError> {
+        DummyZkArtifactSource.embedding_similarity_verifier()
+    }
+
+    fn oprf_nullifier_verifier(&self) -> Result<OprfNullifierVerifier, ZkArtifactError> {
+        if let Some(started) = self.started.lock().unwrap().take() {
+            started.send(()).unwrap();
+        }
+        self.gate.lock().unwrap().recv().unwrap();
+        DummyZkArtifactSource.oprf_nullifier_verifier()
     }
 }
 

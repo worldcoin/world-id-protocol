@@ -8,8 +8,11 @@ use alloy::{
     providers::{DynProvider, Failure, MulticallItem as _, Provider as _},
     sol_types::SolError as _,
 };
-use axum::{Json, extract::State};
-use http::StatusCode;
+use axum::{
+    Json,
+    extract::{FromRequestParts, State},
+};
+use http::{StatusCode, request::Parts};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use world_id_primitives::{
     FieldElement,
@@ -44,7 +47,8 @@ pub struct ProveKitVerifier {
     pub artifacts: Arc<dyn ZkArtifactSource>,
     /// The registries `WorldIDVerifier` read last; replaced when a read finds it has moved.
     pub registries: Arc<RwLock<Registries>>,
-    /// One permit per verification that may run at once, each on its own blocking thread.
+    /// One permit per verification in flight, held from the chain read until the ProveKit check
+    /// on its blocking thread ends, so it caps RPC reads as well as CPU work.
     pub slots: Arc<Semaphore>,
 }
 
@@ -55,6 +59,9 @@ pub struct Registries {
     pub issuer: Address,
     pub oprf_key: Address,
 }
+
+/// Largest request body `/verify/provekit` reads; a proof is about 850 KB as JSON.
+pub(crate) const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
 /// Verify one Noir OPRF Nullifier Proof with ProveKit against explicit public inputs. UNAUDITED.
 ///
@@ -68,6 +75,7 @@ pub struct Registries {
     responses(
         (status = 200, body = IndexerVerifyResponse),
         (status = 400, description = "Proof or public inputs rejected", body = IndexerErrorBody),
+        (status = 413, description = "Request body is larger than 2 MiB"),
         (status = 500, description = "Verification unavailable", body = IndexerErrorBody),
         (status = 503, description = "Every verification slot is busy", body = IndexerErrorBody),
         (status = 504, description = "Verification timed out", body = IndexerErrorBody),
@@ -76,20 +84,70 @@ pub struct Registries {
 )]
 pub(crate) async fn handler(
     State(state): State<AppState>,
+    _free: FreeSlot,
     Json(req): Json<IndexerProveKitVerifyRequest>,
 ) -> Result<Json<IndexerVerifyResponse>, IndexerErrorResponse> {
     let Some(provekit) = state.provekit.as_ref() else {
         return Err(IndexerErrorResponse::not_found());
     };
+    let abandoned = AbandonGuard::new();
     let result = verify(provekit, &state.verifier, req).await;
-    let outcome = match result.as_ref().map_err(IndexerErrorResponse::status) {
-        Ok(_) => "valid",
-        Err(StatusCode::BAD_REQUEST) => "rejected",
-        Err(StatusCode::SERVICE_UNAVAILABLE) => "overloaded",
-        Err(_) => "error",
-    };
-    ::metrics::counter!(METRICS_VERIFY_PROVEKIT_RESULTS, "result" => outcome).increment(1);
+    abandoned.disarm();
+    count(
+        match result.as_ref().map_err(IndexerErrorResponse::status) {
+            Ok(_) => "valid",
+            Err(StatusCode::BAD_REQUEST) => "rejected",
+            Err(StatusCode::SERVICE_UNAVAILABLE) => "overloaded",
+            Err(_) => "error",
+        },
+    );
     result
+}
+
+/// Rejects a request with `503` before its body is read if every slot is busy. `verify` still
+/// takes the slot, since another request may take it first.
+pub(crate) struct FreeSlot;
+
+impl FromRequestParts<AppState> for FreeSlot {
+    type Rejection = IndexerErrorResponse;
+
+    async fn from_request_parts(_: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+        match &state.provekit {
+            Some(provekit) if provekit.slots.available_permits() == 0 => {
+                count("overloaded");
+                Err(IndexerErrorResponse::overloaded())
+            }
+            _ => Ok(Self),
+        }
+    }
+}
+
+/// Counts a verification as `abandoned` when its handler is dropped before it answers, as on a
+/// timeout or a disconnect.
+struct AbandonGuard {
+    armed: bool,
+}
+
+impl AbandonGuard {
+    const fn new() -> Self {
+        Self { armed: true }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for AbandonGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            count("abandoned");
+        }
+    }
+}
+
+fn count(result: &'static str) {
+    ::metrics::counter!(METRICS_VERIFY_PROVEKIT_RESULTS, "result" => result).increment(1);
 }
 
 async fn verify(
@@ -97,7 +155,7 @@ async fn verify(
     verifier: &WorldIdVerifierInstance<DynProvider>,
     req: IndexerProveKitVerifyRequest,
 ) -> Result<Json<IndexerVerifyResponse>, IndexerErrorResponse> {
-    // Shed load before any RPC read so a burst cannot queue unbounded CPU work.
+    // Take the slot before the chain read, so a burst cannot queue unbounded RPC reads or CPU work.
     let slot = Arc::clone(&provekit.slots)
         .try_acquire_owned()
         .map_err(|_| IndexerErrorResponse::overloaded())?;
