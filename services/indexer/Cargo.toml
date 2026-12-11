@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 world-id-services-common = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["json"] }
 telemetry-batteries = { workspace = true }
@@ -45,6 +45,8 @@ take_mut = { workspace = true }
 utoipa = { workspace = true }
 world-id-primitives = { workspace = true, features = ["openapi"] }
 world-id-registries = { workspace = true }
+world-id-proof = { workspace = true, features = ["embed-oprf-nullifier-verifier"] }
+ark-babyjubjub = { workspace = true }
 metrics = { workspace = true }
 
 [dev-dependencies]
@@ -56,6 +58,7 @@ serial_test = { workspace = true }
 tempfile = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 regex = { workspace = true }
+tower = { workspace = true, features = ["util"] }
 
 [features]
 integration-tests = [

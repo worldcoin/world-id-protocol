@@ -463,6 +463,51 @@ pub enum IndexerVerifyInputs {
     },
 }
 
+/// Public inputs and Noir OPRF Nullifier Proof to verify with ProveKit against the on-chain
+/// registries. UNAUDITED circuit.
+///
+/// RPs must supply their expected request parameters and enforce nonce consumption and
+/// nullifier uniqueness themselves. Verification does not consume the proof.
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[cfg(feature = "protocol")]
+pub struct IndexerProveKitVerifyRequest {
+    /// Registered RP identifier, as a decimal or hex numeric string.
+    #[serde(with = "hex_u64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub rp_id: u64,
+    /// Expected request nonce.
+    #[serde(with = "hex_u256")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub nonce: U256,
+    /// Expected signal hash, reduced to the circuit field.
+    #[serde(with = "hex_u256")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub signal_hash: U256,
+    /// Credential expiration lower bound used in the proof.
+    #[serde(with = "hex_u64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub expires_at_min: u64,
+    /// Expected credential issuer and schema identifier.
+    #[serde(with = "hex_u64")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub issuer_schema_id: u64,
+    /// Expected minimum credential genesis issuance time (zero if unconstrained).
+    #[serde(with = "hex_u256")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub credential_genesis_issued_at_min: U256,
+    /// `WorldIDRegistry` root the proof was generated against.
+    #[serde(with = "hex_u256")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub merkle_root: U256,
+    /// The WHIR R1CS proof from ProveKit.
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+    pub proof: provekit_common::WhirR1CSProof,
+    /// Inputs specific to the requested proof type.
+    #[serde(flatten)]
+    pub verification: IndexerVerifyInputs,
+}
+
 /// Successful protocol verification; does not imply the proof has not been used before.
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
@@ -723,6 +768,8 @@ pub enum IndexerErrorCode {
     BillingSyncStale,
     /// The billing period start is not 00:00:00 AoE on a month's first day.
     InvalidBillingPeriod,
+    /// Every verification slot is busy; retry later.
+    Overloaded,
 }
 
 /// Gateway error codes.
