@@ -9,6 +9,7 @@
 /// This calls the `describe_*` functions from the `metrics` crate to set metadata on the different metrics.
 pub fn describe_metrics() {
     auth_module::describe_metrics();
+    query_proof::describe_metrics();
     nonce_history::describe_metrics();
     merkle_cache::describe_metrics();
     rp_registry_cache::describe_metrics();
@@ -17,6 +18,7 @@ pub fn describe_metrics() {
 }
 
 pub(crate) mod auth_module {
+    use world_id_proof::OprfQueryMode;
 
     const METRICS_ID_AUTHENTICATION_COUNTER: &str = "taceo.oprf.node.auth";
     const METRICS_ATTRID_AUTH_MODULE: &str = "auth_module";
@@ -24,30 +26,72 @@ pub(crate) mod auth_module {
     const METRICS_ATTR_SESSION_MODULE: &str = "session";
     const METRICS_ATTR_CREDENTIAL_BLINDING: &str = "blinding";
     const METRICS_ATTR_BILLING: &str = "billing";
+    const METRICS_ATTRID_VERSION: &str = "version";
+    const METRICS_ATTR_V1: &str = "v1";
+    const METRICS_ATTR_V2: &str = "v2";
 
     pub(super) fn describe_metrics() {
         metrics::describe_counter!(
             METRICS_ID_AUTHENTICATION_COUNTER,
             metrics::Unit::Count,
-            "Number of times the authentication modules were hit."
+            "Number of times the authentication modules were hit, by module and module version."
         );
     }
 
-    pub(crate) fn inc_nullifier() {
-        metrics::counter!(METRICS_ID_AUTHENTICATION_COUNTER, METRICS_ATTRID_AUTH_MODULE => METRICS_ATTR_NULLIFIER_MODULE).increment(1);
+    pub(crate) fn inc_nullifier(mode: OprfQueryMode) {
+        inc(METRICS_ATTR_NULLIFIER_MODULE, mode);
     }
 
-    pub(crate) fn inc_session() {
-        metrics::counter!(METRICS_ID_AUTHENTICATION_COUNTER, METRICS_ATTRID_AUTH_MODULE => METRICS_ATTR_SESSION_MODULE).increment(1);
+    pub(crate) fn inc_session(mode: OprfQueryMode) {
+        inc(METRICS_ATTR_SESSION_MODULE, mode);
     }
 
-    /// Counts a billing query (WIP-107), which also counts as a nullifier-module hit.
-    pub(crate) fn inc_billing() {
-        metrics::counter!(METRICS_ID_AUTHENTICATION_COUNTER, METRICS_ATTRID_AUTH_MODULE => METRICS_ATTR_BILLING).increment(1);
+    /// Counts a billing query (WIP-107). A V1 billing query, sent to the nullifier module, also
+    /// counts as a nullifier-module hit; a V2 one has its own route and does not.
+    pub(crate) fn inc_billing(mode: OprfQueryMode) {
+        inc(METRICS_ATTR_BILLING, mode);
     }
 
-    pub(crate) fn inc_issuer_blinding() {
-        metrics::counter!(METRICS_ID_AUTHENTICATION_COUNTER, METRICS_ATTRID_AUTH_MODULE => METRICS_ATTR_CREDENTIAL_BLINDING).increment(1);
+    pub(crate) fn inc_issuer_blinding(mode: OprfQueryMode) {
+        inc(METRICS_ATTR_CREDENTIAL_BLINDING, mode);
+    }
+
+    fn inc(module: &'static str, mode: OprfQueryMode) {
+        metrics::counter!(
+            METRICS_ID_AUTHENTICATION_COUNTER,
+            METRICS_ATTRID_AUTH_MODULE => module,
+            METRICS_ATTRID_VERSION => version_attr(mode)
+        )
+        .increment(1);
+    }
+
+    const fn version_attr(mode: OprfQueryMode) -> &'static str {
+        match mode {
+            OprfQueryMode::V1 => METRICS_ATTR_V1,
+            OprfQueryMode::V2 => METRICS_ATTR_V2,
+        }
+    }
+}
+
+pub(crate) mod query_proof {
+    use std::time::Duration;
+
+    /// The duration of a `ProveKit` query proof verification alone, without the wait for a
+    /// blocking thread.
+    const METRICS_ID_PROVEKIT_VERIFICATION_MS: &str =
+        "taceo.oprf.node.query_proof.provekit_verification_ms";
+
+    pub(super) fn describe_metrics() {
+        metrics::describe_histogram!(
+            METRICS_ID_PROVEKIT_VERIFICATION_MS,
+            metrics::Unit::Milliseconds,
+            "Duration of the ProveKit query proof verification of a V2 request."
+        );
+    }
+
+    pub(crate) fn record_provekit_verification(duration: Duration) {
+        metrics::histogram!(METRICS_ID_PROVEKIT_VERIFICATION_MS)
+            .record(duration.as_secs_f64() * 1_000.0);
     }
 }
 

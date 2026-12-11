@@ -81,6 +81,25 @@ alloy::sol!(
   }
 );
 
+/// The `verifyRpRequest` call for a request with `nonce`, `created_at`, `expires_at`, `action` and
+/// auxiliary `data`.
+pub(crate) fn verify_rp_request_call(
+    nonce: ark_babyjubjub::Fq,
+    created_at: u64,
+    expires_at: u64,
+    action: ark_babyjubjub::Fq,
+    data: Bytes,
+) -> IWIP101::verifyRpRequestCall {
+    IWIP101::verifyRpRequestCall {
+        version: RequestVersion::V1 as u8,
+        nonce: nonce.into(),
+        createdAt: created_at,
+        expiresAt: expires_at,
+        action: action.into(),
+        data,
+    }
+}
+
 impl RelyingParty {
     pub(crate) async fn verify_wip101(
         &self,
@@ -89,30 +108,32 @@ impl RelyingParty {
         rpc_provider: &web3::HttpRpcProvider,
         timeout: Duration,
     ) -> Result<(), Wip101Error> {
-        tracing::trace!("RP signer is WIP101");
-        let iwip101 = IWIP101Instance::new(self.signer, rpc_provider.inner());
-
-        if auth
-            .wip101_data
-            .as_ref()
-            .is_some_and(|bytes| bytes.len() > MAX_AUX_DATA_SIZE)
-        {
-            return Err(Wip101Error::AuxDataTooLarge);
-        }
-        // cloning here is not a problem as we only allow up to 1kb anyways
-        let auxiliary_data = auth
+        let data = auth
             .wip101_data
             .clone()
             .map(Bytes::from)
             .unwrap_or_default();
-        let wip101_call = iwip101.verifyRpRequest(
-            RequestVersion::V1 as u8,
-            auth.nonce.into(),
-            auth.created_at,
-            auth.expires_at,
-            action.into(),
-            auxiliary_data,
-        );
+        self.verify_wip101_call(
+            verify_rp_request_call(auth.nonce, auth.created_at, auth.expires_at, action, data),
+            rpc_provider,
+            timeout,
+        )
+        .await
+    }
+
+    /// Asks the RP's WIP-101 contract to verify `request`.
+    pub(crate) async fn verify_wip101_call(
+        &self,
+        request: IWIP101::verifyRpRequestCall,
+        rpc_provider: &web3::HttpRpcProvider,
+        timeout: Duration,
+    ) -> Result<(), Wip101Error> {
+        tracing::trace!("RP signer is WIP101");
+        if request.data.len() > MAX_AUX_DATA_SIZE {
+            return Err(Wip101Error::AuxDataTooLarge);
+        }
+        let iwip101 = IWIP101Instance::new(self.signer, rpc_provider.inner());
+        let wip101_call = iwip101.call_builder(&request);
 
         match tokio::time::timeout(timeout, wip101_call.call())
             .await
