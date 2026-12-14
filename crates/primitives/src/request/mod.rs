@@ -646,6 +646,9 @@ struct RawResponseItemRef<'a> {
 }
 
 /// The wire form of a [`ResponseItem`], as read.
+///
+/// The proof is one enum field but two wire keys; serde derive cannot map that without
+/// `flatten`, which breaks CBOR.
 #[derive(Deserialize)]
 struct RawResponseItem {
     identifier: String,
