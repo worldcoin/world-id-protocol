@@ -448,10 +448,12 @@ mod oprf_nullifier_proof {
     /// `cred_pk`, `account` and `credential` come last; nargo reads them by name.
     #[derive(Serialize)]
     struct ProverToml {
+        nullifier: String,
         issuer_schema_id: String,
         current_timestamp: String,
         cred_genesis_issued_at_min: String,
         merkle_root: String,
+        depth: String,
         rp_id: String,
         action: String,
         oprf_pk: Vec<String>,
@@ -472,10 +474,12 @@ mod oprf_nullifier_proof {
     fn render(witness: &InputMap) -> String {
         let credential = members(&witness["credential"]);
         let prover_toml = ProverToml {
+            nullifier: decimal_of(&witness["nullifier"]),
             issuer_schema_id: decimal_of(&witness["issuer_schema_id"]),
             current_timestamp: decimal_of(&witness["current_timestamp"]),
             cred_genesis_issued_at_min: decimal_of(&witness["cred_genesis_issued_at_min"]),
             merkle_root: decimal_of(&witness["merkle_root"]),
+            depth: decimal_of(&witness["depth"]),
             rp_id: decimal_of(&witness["rp_id"]),
             action: decimal_of(&witness["action"]),
             oprf_pk: decimals_of(&witness["oprf_pk"]),

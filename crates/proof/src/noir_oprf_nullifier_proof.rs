@@ -17,13 +17,13 @@ use crate::{
     error::ProofInputError,
     noir_components::{credential_inputs, field, point, public_key},
     noir_oprf_query_proof::{check_noir_query_input_bounds, query_account_inputs},
-    nullifier_proof::check_nullifier_input_validity,
+    nullifier_proof::{check_nullifier_input_validity, nullifier},
     provekit,
 };
 
 type BaseField = ark_babyjubjub::Fq;
 
-/// A Noir OPRF Nullifier Proof and the nullifier it outputs.
+/// A Noir OPRF Nullifier Proof and the nullifier it proves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OprfNullifierProof {
     /// The WHIR R1CS proof from ProveKit.
@@ -210,18 +210,21 @@ pub fn verify_oprf_nullifier_proof_with_verifier(
     )
 }
 
-/// The public parameters of the circuit's `main` in order, then its output, the nullifier.
+/// The public inputs of the circuit's `main` in order, which is the order of the circom circuit's
+/// public signals and of the inputs `WorldIDVerifier` passes to the Groth16 verifier.
 fn public_inputs(
     public: &NoirNullifierProofPublicInputs,
     nullifier: FieldElement,
-) -> [FieldElement; 14] {
+) -> [FieldElement; 15] {
     [
+        nullifier,
         public.issuer_schema_id,
         public.cred_pk.x.into(),
         public.cred_pk.y.into(),
         public.current_timestamp,
         public.cred_genesis_issued_at_min,
         public.merkle_root,
+        tree_depth(),
         public.rp_id,
         public.action,
         public.oprf_pk.x.into(),
@@ -229,7 +232,6 @@ fn public_inputs(
         public.signal_hash,
         public.nonce,
         public.id_commitment,
-        nullifier,
     ]
 }
 
@@ -241,6 +243,7 @@ impl NoirCircuitInput for NoirNullifierProofCircuitInput<TREE_DEPTH> {
         let mut map = InputMap::new();
 
         // Public inputs
+        map.insert("nullifier".into(), field(*nullifier(input)?));
         map.insert("issuer_schema_id".into(), field(input.issuer_schema_id));
         map.insert("cred_pk".into(), public_key(&input.cred_pk));
         map.insert("current_timestamp".into(), field(input.current_timestamp));
@@ -249,6 +252,7 @@ impl NoirCircuitInput for NoirNullifierProofCircuitInput<TREE_DEPTH> {
             field(input.cred_genesis_issued_at_min),
         );
         map.insert("merkle_root".into(), field(query.merkle_root));
+        map.insert("depth".into(), field(*tree_depth()));
         map.insert("rp_id".into(), field(query.rp_id));
         map.insert("action".into(), field(query.action));
         map.insert("oprf_pk".into(), point(&input.oprf_pk));
@@ -285,6 +289,11 @@ impl NoirCircuitInput for NoirNullifierProofCircuitInput<TREE_DEPTH> {
 
         Ok(map)
     }
+}
+
+/// The depth of the `WorldIDRegistry` Merkle tree, the only value the circuit accepts for `depth`.
+fn tree_depth() -> FieldElement {
+    FieldElement::from(TREE_DEPTH as u64)
 }
 
 /// A Credential timestamp, which the Credential Verification component range-checks to 64 bits.
@@ -437,9 +446,9 @@ mod tests {
             .oprf_nullifier_verifier()
             .expect("embedded verifier loads");
 
-        // Eleven public parameters, two of which are points, and the nullifier.
-        assert_eq!(prover.r1cs.num_public_inputs, 14);
-        assert_eq!(verifier.r1cs.num_public_inputs, 14);
+        // Thirteen public parameters, two of which are points.
+        assert_eq!(prover.r1cs.num_public_inputs, 15);
+        assert_eq!(verifier.r1cs.num_public_inputs, 15);
         let r1cs_hash = prover.r1cs.hash();
         assert_eq!(verifier.r1cs.hash(), r1cs_hash);
         assert_eq!(prover.whir_for_witness.r1cs_hash, r1cs_hash);
@@ -509,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn test_wasm_prover_path_outputs_the_pinned_nullifier() {
+    fn test_wasm_prover_path_proves_the_pinned_nullifier() {
         let input = oprf_noir_nullifier_fixture(true);
         let public = NoirNullifierProofPublicInputs::from(&input.circuit_input);
         let expected = public_inputs(&public, pinned_nullifier());

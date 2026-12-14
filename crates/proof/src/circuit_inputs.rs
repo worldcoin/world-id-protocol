@@ -239,8 +239,9 @@ pub struct NoirNullifierProofCircuitInput<const MAX_DEPTH: usize> {
     pub claims: [FieldElement; Credential::MAX_CLAIMS],
 }
 
-/// The public inputs of the Noir OPRF Nullifier Proof circuit (UNAUDITED) the verifier supplies,
-/// in circuit order; the nullifier is the proof's output.
+/// The public inputs of the Noir OPRF Nullifier Proof circuit (UNAUDITED) the verifier supplies
+/// next to the nullifier, in circuit order. The circuit's `depth` is not among them, because it
+/// accepts only the depth of the `WorldIDRegistry` tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoirNullifierProofPublicInputs {
     /// The `issuer_schema_id` of the `Credential`.

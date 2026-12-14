@@ -316,21 +316,33 @@ pub fn check_nullifier_input_validity<const TREE_DEPTH: usize>(
         }
     }
 
-    // 4. Compute the nullifier
-    let nullifier = oprf_finalize_hash(
+    nullifier(inputs)
+}
+
+/// The nullifier the circuit derives from the query and the unblinded OPRF response. It does not
+/// check the other constraints of the circuit.
+///
+/// # Errors
+/// Returns a [`ProofInputError`] if the leaf index does not fit 64 bits.
+pub(crate) fn nullifier<const MAX_DEPTH: usize>(
+    inputs: &NullifierProofCircuitInput<MAX_DEPTH>,
+) -> Result<FieldElement, ProofInputError> {
+    let leaf_index =
+        u64::try_from(FieldElement::from(inputs.query_input.mt_index)).map_err(|_| {
+            ProofInputError::ValueOutOfBounds {
+                name: "Merkle tree index",
+                is: inputs.query_input.mt_index,
+                limit: BaseField::new(u64::MAX.into()),
+            }
+        })?;
+    Ok(oprf_finalize_hash(
         *world_id_primitives::authenticator::oprf_query_digest(
-            #[expect(
-                clippy::missing_panics_doc,
-                reason = "checked in check_query_input_validity"
-            )]
-            u64::try_from(FieldElement::from(inputs.query_input.mt_index)).unwrap(),
+            leaf_index,
             FieldElement::from(inputs.query_input.action),
             FieldElement::from(inputs.query_input.rp_id),
         ),
         inputs.oprf_response,
-    );
-
-    Ok(nullifier)
+    ))
 }
 
 // Helper functions to recompute various hashes used in the circuit

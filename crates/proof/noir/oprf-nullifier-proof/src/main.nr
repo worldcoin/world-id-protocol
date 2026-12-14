@@ -1,6 +1,7 @@
 // The World ID OPRF Nullifier Proof: `circom/main/OPRFNullifierProof.circom` on WIP-100 components.
 use world_id_components::{
     authentication,
+    constants::MERKLE_DEPTH,
     credential::{self, CredentialPublic},
     oprf,
     session,
@@ -8,14 +9,20 @@ use world_id_components::{
     utils,
 };
 
-/// Returns the nullifier of the World ID's query for `rp_id` and `action`, which an Authenticator
-/// key registered under `merkle_root` signed, for a Credential `cred_pk` issued to the World ID.
+/// Proves that `nullifier` is the nullifier of the World ID's query for `rp_id` and `action`,
+/// which an Authenticator key registered under `merkle_root` signed, for a Credential `cred_pk`
+/// issued to the World ID.
+///
+/// The public inputs are those of the circom circuit in the same order, so that one list of
+/// public inputs describes the statement of both proofs.
 fn main(
+    nullifier: pub Field,
     issuer_schema_id: pub Field,
     cred_pk: pub PublicKey,
     current_timestamp: pub Field,
     cred_genesis_issued_at_min: pub Field,
     merkle_root: pub Field,
+    depth: pub Field,
     rp_id: pub Field,
     action: pub Field,
     oprf_pk: pub [Field; 2],
@@ -30,7 +37,9 @@ fn main(
     dlog_s: Field,
     oprf_response: [Field; 2],
     id_commitment_r: Field,
-) -> pub Field {
+) {
+    assert(depth == MERKLE_DEPTH as Field, "depth must be the WorldIDRegistry tree depth");
+
     let blinded = oprf::query(account.leaf_index, rp_id, action, beta);
     let leaf_index = authentication::verify(merkle_root, blinded.query(), account);
 
@@ -54,13 +63,14 @@ fn main(
     utils::pin(signal_hash);
     utils::pin(nonce);
 
-    oprf::nullifier(
+    let output = oprf::nullifier(
         blinded,
         PublicKey { x: oprf_pk[0], y: oprf_pk[1] },
         dlog_e,
         dlog_s,
         oprf_response,
-    )
+    );
+    assert(nullifier == output, "nullifier must be the OPRF output");
 }
 
 mod tests {
@@ -157,11 +167,13 @@ mod tests {
 
     /// The circuit's inputs, so that each test changes only what it is about.
     struct Inputs {
+        nullifier: Field,
         issuer_schema_id: Field,
         cred_pk: PublicKey,
         current_timestamp: Field,
         cred_genesis_issued_at_min: Field,
         merkle_root: Field,
+        depth: Field,
         rp_id: Field,
         action: Field,
         oprf_pk: [Field; 2],
@@ -180,11 +192,13 @@ mod tests {
 
     fn fixture() -> Inputs {
         Inputs {
+            nullifier: NULLIFIER,
             issuer_schema_id: ISSUER_SCHEMA_ID,
             cred_pk: CRED_PK,
             current_timestamp: CURRENT_TIMESTAMP,
             cred_genesis_issued_at_min: CRED_GENESIS_ISSUED_AT_MIN,
             merkle_root: MERKLE_ROOT,
+            depth: MERKLE_DEPTH as Field,
             rp_id: RP_ID,
             action: ACTION,
             oprf_pk: OPRF_PK,
@@ -202,13 +216,15 @@ mod tests {
         }
     }
 
-    fn run(i: Inputs) -> Field {
+    fn run(i: Inputs) {
         main(
+            i.nullifier,
             i.issuer_schema_id,
             i.cred_pk,
             i.current_timestamp,
             i.cred_genesis_issued_at_min,
             i.merkle_root,
+            i.depth,
             i.rp_id,
             i.action,
             i.oprf_pk,
@@ -227,15 +243,29 @@ mod tests {
     }
 
     #[test]
-    fn test_main_outputs_the_circom_nullifier() {
-        assert_eq(run(fixture()), NULLIFIER);
+    fn test_main_accepts_the_circom_nullifier() {
+        run(fixture());
+    }
+
+    #[test(should_fail_with = "nullifier must be the OPRF output")]
+    fn test_main_rejects_another_nullifier() {
+        let mut i = fixture();
+        i.nullifier += 1;
+        run(i);
+    }
+
+    #[test(should_fail_with = "depth must be the WorldIDRegistry tree depth")]
+    fn test_main_rejects_another_depth() {
+        let mut i = fixture();
+        i.depth -= 1;
+        run(i);
     }
 
     #[test]
     fn test_main_accepts_no_session() {
         let mut i = fixture();
         i.id_commitment = 0;
-        assert_eq(run(i), NULLIFIER);
+        run(i);
     }
 
     /// `signal_hash` and `nonce` are not signed, as in circom: any value proves.
@@ -244,7 +274,7 @@ mod tests {
         let mut i = fixture();
         i.signal_hash = 0;
         i.nonce = 0;
-        assert_eq(run(i), NULLIFIER);
+        run(i);
     }
 
     // SECTION: World ID authentication
@@ -297,7 +327,7 @@ mod tests {
     fn test_main_accepts_the_last_second_before_expiry() {
         let mut i = fixture();
         i.current_timestamp = CREDENTIAL.expires_at - 1;
-        assert_eq(run(i), NULLIFIER);
+        run(i);
     }
 
     #[test(should_fail_with = "credential expired")]
@@ -326,7 +356,7 @@ mod tests {
     fn test_main_accepts_a_minimum_equal_to_genesis() {
         let mut i = fixture();
         i.cred_genesis_issued_at_min = CREDENTIAL.genesis_issued_at;
-        assert_eq(run(i), NULLIFIER);
+        run(i);
     }
 
     #[test(should_fail_with = "credential too recent")]
@@ -477,7 +507,7 @@ mod tests {
         let mut i = fixture();
         i.id_commitment = 0;
         i.id_commitment_r = 0;
-        assert_eq(run(i), NULLIFIER);
+        run(i);
     }
 
     #[test(should_fail_with = "call to assert_max_bit_size")]

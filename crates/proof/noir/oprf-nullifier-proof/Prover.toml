@@ -3,10 +3,12 @@
 # GENERATED FILE. Do not edit by hand; regenerate with:
 #   UPDATE_PROVER_TOML=1 cargo test -p world-id-proof oprf
 
+nullifier = "382023449302451689820058732184955704061094725219916843543873533324687804555"
 issuer_schema_id = "4242"
 current_timestamp = "1783446000"
 cred_genesis_issued_at_min = "1500000000"
 merkle_root = "14215929515479009984751917935014344082150835663566579083007945264825305524498"
+depth = "30"
 rp_id = "42"
 action = "7"
 oprf_pk = [
