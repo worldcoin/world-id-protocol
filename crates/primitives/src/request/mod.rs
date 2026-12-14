@@ -497,10 +497,7 @@ pub struct ResponseItem {
     /// This precise value must be used when verifying the proof on-chain.
     pub expires_at_min: u64,
 
-    /// Attestations of the statement `proof` makes, each from an independent check.
-    ///
-    /// Empty when there is none, and then absent from the serialized item. `proof` stays the
-    /// proof either way; whether it is accepted without an attestation is up to the verifier.
+    /// Attestations of the statement `proof` makes. Not serialized when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attestations: Vec<Attestation>,
 }

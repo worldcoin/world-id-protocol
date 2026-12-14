@@ -3,45 +3,21 @@
 use alloy_primitives::Bytes;
 use serde::{Deserialize, Serialize};
 
-/// Evidence from an independent check of the statement a response item's proof makes, carried
-/// in [`ResponseItem::attestations`](super::ResponseItem::attestations).
+/// Evidence from an independent check of the statement a response item's proof makes.
 ///
-/// An attestation is passed along, not interpreted: `data` means something only to the verifier
-/// of its `kind`. `kind` is a plain string so that an entry of a kind this version does not know
-/// survives being parsed and written again.
-///
-/// Parsing keeps the bytes of `data`, not their spelling. An entry is written back with
-/// lowercase hex digits and without any key other than `type` and `data`.
-///
-/// # Examples
-///
-/// ```
-/// use world_id_primitives::request::Attestation;
-///
-/// let attestation: Attestation =
-///     serde_json::from_str(r#"{"type": "nitro-provekit-v1", "data": "0xc0ffee"}"#).unwrap();
-///
-/// assert_eq!(attestation.kind, Attestation::NITRO_PROVEKIT_V1);
-/// assert_eq!(attestation.data.as_ref(), [0xc0, 0xff, 0xee]);
-/// ```
+/// `data` is passed along, not interpreted. An entry of an unknown `kind` survives a round trip.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attestation {
-    /// The method that produced the attestation, such as [`Self::NITRO_PROVEKIT_V1`]. It is
-    /// `type` on the wire.
+    /// The method that produced the attestation. `type` on the wire.
     #[serde(rename = "type")]
     pub kind: String,
-    /// The evidence, in an encoding only the verifier of `kind` defines.
-    ///
-    /// In a human-readable format it is a `0x`-prefixed hex string, and anything else is
-    /// rejected, including hex without the prefix. In CBOR it is a byte string, and anything
-    /// else is rejected, including an array of integers.
+    /// The evidence: a `0x`-prefixed hex string in human-readable formats, a byte string in CBOR.
     #[serde(with = "prefixed_hex")]
     pub data: Bytes,
 }
 
 impl Attestation {
-    /// The `kind` of an AWS Nitro enclave's signature over a statement it verified with
-    /// ProveKit.
+    /// An AWS Nitro enclave's signature over a statement it verified with ProveKit.
     pub const NITRO_PROVEKIT_V1: &'static str = "nitro-provekit-v1";
 }
 
