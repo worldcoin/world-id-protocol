@@ -19,7 +19,7 @@ import {
     rootCorrect
 } from "./WorldIDVerifierTest.t.sol";
 
-/// @dev Test stand-in for the attestation verifier. It trusts one signer where the real contract asks a registry.
+/// @dev Transient attestation verifier for one trusted signer.
 contract ProveKitTeeVerifierStandIn is IProveKitTeeVerifier {
     address public constant REGISTRY = address(0);
     address internal immutable SIGNER;
@@ -149,13 +149,11 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
         0x0
     ];
 
-    /// @dev A proof of `input` with its first word changed, which the Groth16 verifier rejects.
     function _invalidProof() internal view returns (uint256[4] memory invalid) {
         invalid = proof;
         invalid[0] = 0x2a184f5930f2b6a0f367f649a80757e081b3fb28b76fffcfe325d82df87395b3;
     }
 
-    /// @dev The statement hash of the ProveKit circuit's public inputs for the Groth16 inputs `publicInputs`.
     function _hashOf(bytes32 vkId, uint256[15] memory publicInputs) internal pure returns (bytes32) {
         uint256[] memory circuitInputs = new uint256[](14);
         circuitInputs[0] = publicInputs[1];
@@ -187,8 +185,7 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
         assertEq(_hashOf(VK_ID, input), STATEMENT_HASH);
     }
 
-    /// @dev The fixture holds the public inputs of a circom and a Noir proof of one statement. The proof crate's
-    ///  tests check it against both proofs.
+    /// @dev The proof crate's tests check the same fixture against a circom and a Noir proof.
     function test_StatementHashIsOverProveKitPublicInputs() public {
         string memory fixture = vm.readFile("test/core/fixtures/oprf_nullifier_public_inputs.json");
         uint256[] memory groth16Inputs = vm.parseJsonUintArray(fixture, ".groth16_public_inputs");
@@ -203,7 +200,7 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
         adapter.verifyCompressedProof(proof, fixtureInput);
     }
 
-    function test_RejectsOtherTreeDepthEvenIfAttested() public {
+    function test_AttestationOnly_RejectsOtherTreeDepthEvenIfAttested() public {
         uint256[15] memory otherDepthInput = input;
         otherDepthInput[7] = TREE_DEPTH - 1;
         _setMode(Mode.AttestationOnly);
@@ -213,9 +210,16 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
         adapter.verifyCompressedProof(proof, otherDepthInput);
     }
 
-    ////////////////////////////////////////////////////////////
-    //                      Groth16Only                       //
-    ////////////////////////////////////////////////////////////
+    function test_AttestationOptional_AcceptsGroth16ProofOfOtherTreeDepth() public {
+        uint256[15] memory otherDepthInput = input;
+        otherDepthInput[7] = TREE_DEPTH - 1;
+        vm.mockCall(
+            address(groth16Verifier), abi.encodeCall(Verifier.verifyCompressedProof, (proof, otherDepthInput)), ""
+        );
+        _setMode(Mode.AttestationOptional);
+
+        adapter.verifyCompressedProof(proof, otherDepthInput);
+    }
 
     function test_StartsInGroth16Only() public view {
         assertEq(uint8(adapter.mode()), uint8(Mode.Groth16Only));
@@ -232,10 +236,6 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
         vm.expectRevert(Verifier.ProofInvalid.selector);
         adapter.verifyCompressedProof(_invalidProof(), input);
     }
-
-    ////////////////////////////////////////////////////////////
-    //                  AttestationOptional                   //
-    ////////////////////////////////////////////////////////////
 
     function test_AttestationOptional_AcceptsValidProofUnattested() public {
         _setMode(Mode.AttestationOptional);
@@ -265,10 +265,6 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
         vm.expectRevert(Verifier.ProofInvalid.selector);
         adapter.verifyCompressedProof(_invalidProof(), input);
     }
-
-    ////////////////////////////////////////////////////////////
-    //                  AttestationRequired                   //
-    ////////////////////////////////////////////////////////////
 
     function test_AttestationRequired_AcceptsValidProofAttested() public {
         _setMode(Mode.AttestationRequired);
@@ -338,10 +334,6 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
             .staticcall(abi.encodeCall(IWorldIDTeeVerifierAdapter.verifyCompressedProof, (proof, input)));
         assertTrue(success);
     }
-
-    ////////////////////////////////////////////////////////////
-    //                    AttestationOnly                     //
-    ////////////////////////////////////////////////////////////
 
     function test_AttestationOnly_AcceptsAttestedWithoutCallingGroth16Verifier() public {
         _setMode(Mode.AttestationOnly);
@@ -425,10 +417,6 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
         assertEq(IWorldIDTeeVerifierAdapter.PublicInputNotInField.selector, Verifier.PublicInputNotInField.selector);
     }
 
-    ////////////////////////////////////////////////////////////
-    //              Failing attestation verifier              //
-    ////////////////////////////////////////////////////////////
-
     function _breakTeeVerifier() internal {
         vm.mockCallRevert(address(teeVerifier), IProveKitTeeVerifier.isAttested.selector, "broken");
     }
@@ -454,10 +442,6 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
         vm.expectRevert(Verifier.ProofInvalid.selector);
         adapter.verifyCompressedProof(_invalidProof(), input);
     }
-
-    ////////////////////////////////////////////////////////////
-    //                  Mode and ownership                    //
-    ////////////////////////////////////////////////////////////
 
     function test_SetMode_TakesEffectOnNextCall() public {
         adapter.verifyCompressedProof(proof, input);
@@ -540,7 +524,6 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
     }
 }
 
-/// @dev The adapter swapped into `WorldIDVerifier` in place of its Groth16 verifier.
 contract WorldIDVerifierWithTeeAdapterTest is AdapterFixture {
     bytes32 internal constant STATEMENT_HASH = 0xbed44fd579a22280f80beb688e85c0a81822f8a2aede0e9d9c5c9a6c9af2b58c;
     bytes32 internal constant SESSION_STATEMENT_HASH =

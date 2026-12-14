@@ -4,7 +4,6 @@ pragma solidity ^0.8.28;
 /// @title IProveKitTeeVerifier
 /// @author World Contributors
 /// @notice Records, for the duration of one transaction, which statements an enclave has attested.
-/// @dev A statement is identified by the hash that `StatementHash` computes.
 interface IProveKitTeeVerifier {
     /// @notice Emitted when `attest` accepts evidence.
     /// @param statementHash The attested statement.
@@ -16,8 +15,7 @@ interface IProveKitTeeVerifier {
     function REGISTRY() external view returns (address);
 
     /// @notice Marks the statement in `evidence` as attested until the end of the transaction.
-    /// @dev Never reverts. Evidence of the wrong length, with an invalid signature or from a signer the registry
-    ///  does not consider valid is ignored: nothing is recorded and no event is emitted.
+    /// @dev Returns false for invalid evidence and never reverts.
     /// @param evidence 129 bytes: the statement hash, the proof hash and a 65-byte signature over both.
     /// @return Whether the statement was recorded.
     function attest(bytes calldata evidence) external returns (bool);

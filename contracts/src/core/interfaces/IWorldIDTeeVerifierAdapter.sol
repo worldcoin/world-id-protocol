@@ -16,16 +16,14 @@ enum Mode {
 /// @title IWorldIDTeeVerifierAdapter
 /// @author World Contributors
 /// @notice Groth16 verifier of `WorldIDVerifier` that can also require an enclave attestation of the statement.
-/// @dev The attestation is submitted to the attestation verifier with `attest` earlier in the same transaction.
 interface IWorldIDTeeVerifierAdapter {
     /// @notice The mode requires an attestation and the statement was not attested in this transaction.
     error AttestationMissing();
 
     /// @notice A public input is not below the BN254 scalar field order.
-    /// @dev The same error the Groth16 verifier reverts with.
     error PublicInputNotInField();
 
-    /// @notice The proof is for a tree depth other than the one the ProveKit circuit is built for.
+    /// @notice An attestation is required and the proof is for a tree depth other than the ProveKit circuit's.
     error UnsupportedTreeDepth();
 
     /// @notice Thrown when a constructor address is the zero address.
@@ -38,11 +36,9 @@ interface IWorldIDTeeVerifierAdapter {
     function mode() external view returns (Mode);
 
     /// @notice Changes the mode. Takes effect on the next call.
-    /// @dev Restricted to the owner.
     function setMode(Mode newMode) external;
 
-    /// @notice Verifies a compressed Groth16 proof and, depending on the mode, requires an attestation of the
-    ///  statement it proves. Reverts if the proof is not accepted.
+    /// @notice Reverts unless the proof passes the checks the mode requires.
     /// @param compressedProof The compressed Groth16 proof. Ignored in `Mode.AttestationOnly`.
     /// @param input The public inputs of the proof.
     function verifyCompressedProof(uint256[4] calldata compressedProof, uint256[15] calldata input) external view;

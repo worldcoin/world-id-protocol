@@ -84,8 +84,7 @@ fn workspace_path(relative: &str) -> PathBuf {
         .join(relative)
 }
 
-/// The `groth16_public_inputs` or `provekit_public_inputs` of the nullifier fixture with a
-/// session. The adapter contract's tests read the same file.
+/// A list of the public input fixture the adapter contract's tests share.
 pub(crate) fn statement_public_inputs(list: &str) -> Vec<String> {
     let path = workspace_path("contracts/test/core/fixtures/oprf_nullifier_public_inputs.json");
     let json = fs::read_to_string(&path)

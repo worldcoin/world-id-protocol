@@ -12,7 +12,6 @@ import {StatementHash} from "./libraries/StatementHash.sol";
 /// @author World Contributors
 /// @notice Groth16 verifier of `WorldIDVerifier` that, depending on its mode, also requires an enclave attestation
 ///  of the same statement.
-/// @dev Not upgradeable. Replaced through `WorldIDVerifier.updateVerifier`.
 /// @custom:security-contact security@toolsforhumanity.com
 contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
     /// @dev The BN254 scalar field order.
@@ -57,8 +56,11 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
 
         if (currentMode == Mode.Groth16Only) return;
 
+        bool required = currentMode != Mode.AttestationOptional;
+        if (required && input[7] != TREE_DEPTH) revert UnsupportedTreeDepth();
+
         bool attested = TEE_VERIFIER.isAttested(_statementHash(input));
-        if (!attested && currentMode != Mode.AttestationOptional) revert AttestationMissing();
+        if (required && !attested) revert AttestationMissing();
     }
 
     /// @inheritdoc IWorldIDTeeVerifierAdapter
@@ -68,7 +70,6 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
         emit ModeUpdated(oldMode, newMode);
     }
 
-    /// @dev Without this, `x` and `x + R` would be one statement to the circuit and two values to a caller.
     function _requireInField(uint256[15] calldata input) internal pure {
         for (uint256 i = 0; i < input.length; i++) {
             if (input[i] >= R) revert PublicInputNotInField();
@@ -77,8 +78,6 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
 
     /// @dev The ProveKit circuit takes the Groth16 inputs without the tree depth and with the nullifier last.
     function _statementHash(uint256[15] calldata input) internal view returns (bytes32) {
-        if (input[7] != TREE_DEPTH) revert UnsupportedTreeDepth();
-
         uint256[] memory publicInputs = new uint256[](14);
         for (uint256 i = 1; i < 7; i++) {
             publicInputs[i - 1] = input[i];
