@@ -329,11 +329,12 @@ mod tests {
 
     /// The ProveKit proof survives CBOR and JSON and verifies from the decoded auth.
     #[test]
-    fn test_v2_requests_carry_the_provekit_proof() {
+    fn test_provekit_requests_carry_the_provekit_proof() {
         use taceo_oprf::types::api::OprfRequest;
         use world_id_primitives::{
             oprf::{
-                CredentialBlindingFactorOprfRequestAuthV2, NullifierOprfRequestAuthV2, RpAuthV2,
+                CredentialBlindingFactorOprfRequestAuthProveKit, NullifierOprfRequestAuthProveKit,
+                RpAuth,
             },
             rp::RpId,
         };
@@ -373,7 +374,7 @@ mod tests {
         let request = OprfRequest {
             request_id: uuid::Uuid::new_v4(),
             blinded_query: proof.q,
-            auth: NullifierOprfRequestAuthV2 {
+            auth: NullifierOprfRequestAuthProveKit {
                 groth16_proof: groth16_proof.clone(),
                 provekit_proof: proof.proof.clone(),
                 action: input.action,
@@ -382,7 +383,7 @@ mod tests {
                 created_at: 1,
                 expires_at: 2,
                 rp_id: RpId::new(42),
-                rp_auth: RpAuthV2::Wip101 {
+                rp_auth: RpAuth::Wip101 {
                     data: Default::default(),
                 },
             },
@@ -391,15 +392,15 @@ mod tests {
         ciborium::into_writer(&request, &mut cbor).unwrap();
         // The nodes' `ws_max_message_size` must admit this.
         assert!(cbor.len() < 1 << 20, "{} bytes of CBOR", cbor.len());
-        let from_cbor: OprfRequest<NullifierOprfRequestAuthV2> =
+        let from_cbor: OprfRequest<NullifierOprfRequestAuthProveKit> =
             ciborium::from_reader(cbor.as_slice()).unwrap();
-        let from_json: OprfRequest<NullifierOprfRequestAuthV2> =
+        let from_json: OprfRequest<NullifierOprfRequestAuthProveKit> =
             serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
 
         let blinding_request = OprfRequest {
             request_id: request.request_id,
             blinded_query: proof.q,
-            auth: CredentialBlindingFactorOprfRequestAuthV2 {
+            auth: CredentialBlindingFactorOprfRequestAuthProveKit {
                 groth16_proof,
                 provekit_proof: proof.proof.clone(),
                 action: input.action,
@@ -410,12 +411,12 @@ mod tests {
         };
         let mut blinding_cbor = Vec::new();
         ciborium::into_writer(&blinding_request, &mut blinding_cbor).unwrap();
-        let blinding_from_cbor: OprfRequest<CredentialBlindingFactorOprfRequestAuthV2> =
+        let blinding_from_cbor: OprfRequest<CredentialBlindingFactorOprfRequestAuthProveKit> =
             ciborium::from_reader(blinding_cbor.as_slice()).unwrap();
-        let blinding_from_json: OprfRequest<CredentialBlindingFactorOprfRequestAuthV2> =
+        let blinding_from_json: OprfRequest<CredentialBlindingFactorOprfRequestAuthProveKit> =
             serde_json::from_str(&serde_json::to_string(&blinding_request).unwrap()).unwrap();
 
-        let nullifier = |request: OprfRequest<NullifierOprfRequestAuthV2>| {
+        let nullifier = |request: OprfRequest<NullifierOprfRequestAuthProveKit>| {
             let auth = request.auth;
             let fields = [
                 auth.merkle_root,
@@ -425,7 +426,7 @@ mod tests {
             ];
             (request.blinded_query, auth.provekit_proof, fields)
         };
-        let blinding = |request: OprfRequest<CredentialBlindingFactorOprfRequestAuthV2>| {
+        let blinding = |request: OprfRequest<CredentialBlindingFactorOprfRequestAuthProveKit>| {
             let auth = request.auth;
             let scope = ark_babyjubjub::Fq::from(auth.issuer_schema_id);
             let fields = [auth.merkle_root, scope, auth.action, auth.nonce];

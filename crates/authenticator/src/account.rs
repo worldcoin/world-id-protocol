@@ -604,17 +604,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oprf_query_mode_defaults_to_v1() {
+    async fn oprf_query_mode_defaults_to_groth16() {
         let server = mockito::Server::new_async().await;
         let authenticator = admin_authenticator(&server, 1);
         assert_eq!(
             authenticator.oprf_query_mode,
-            world_id_proof::OprfQueryMode::V1
+            world_id_proof::OprfQueryMode::Groth16
         );
-        let authenticator = authenticator.with_oprf_query_mode(world_id_proof::OprfQueryMode::V2);
+        let authenticator =
+            authenticator.with_oprf_query_mode(world_id_proof::OprfQueryMode::ProveKit);
         assert_eq!(
             authenticator.oprf_query_mode,
-            world_id_proof::OprfQueryMode::V2
+            world_id_proof::OprfQueryMode::ProveKit
         );
     }
 

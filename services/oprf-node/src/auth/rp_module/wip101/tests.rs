@@ -7,7 +7,7 @@ use alloy::{
     sol_types::{SolError as _, SolValue as _},
 };
 use taceo_oprf::types::OprfKeyId;
-use world_id_primitives::{oprf::NullifierOprfRequestAuthV1, rp::RpId};
+use world_id_primitives::{oprf::NullifierOprfRequestAuthGroth16, rp::RpId};
 
 use super::{IWIP101, Wip101Error};
 use crate::auth::rp_module::{RelyingParty, RpAccountType};
@@ -41,8 +41,8 @@ pub(crate) fn relying_party(account_type: RpAccountType) -> RelyingParty {
 
 /// `verify_wip101` only reads `action`, `nonce`, `created_at`, `expires_at` and
 /// `wip101_data`; everything else is dummy data.
-pub(crate) fn dummy_auth() -> NullifierOprfRequestAuthV1 {
-    NullifierOprfRequestAuthV1 {
+pub(crate) fn dummy_auth() -> NullifierOprfRequestAuthGroth16 {
+    NullifierOprfRequestAuthGroth16 {
         proof: circom_types::groth16::Proof {
             pi_a: ark_bn254::G1Affine::default(),
             pi_b: ark_bn254::G2Affine::default(),

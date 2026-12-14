@@ -39,13 +39,13 @@ use crate::{
     auth::{
         QueryProofVerifier,
         credential_blinding_factor::{
-            CredentialBlindingFactorModuleAuth, CredentialBlindingFactorModuleAuthV2,
+            CredentialBlindingFactorModuleAuth, CredentialBlindingFactorModuleAuthProveKit,
         },
         merkle_watcher::MerkleWatcher,
         nonce_history::NonceHistory,
         rp_module::{
-            BillingRpModuleAuthV2, NullifierRpModuleAuthV2, RpModuleAuth, RpModuleAuthArgs,
-            SessionRpModuleAuthV2,
+            BillingRpModuleAuthProveKit, NullifierRpModuleAuthProveKit, RpModuleAuth,
+            RpModuleAuthArgs, SessionRpModuleAuthProveKit,
         },
         rp_registry_watcher::RpRegistryWatcher,
         schema_issuer_registry_watcher::SchemaIssuerRegistryWatcher,
@@ -69,9 +69,10 @@ pub mod metrics;
 ///   - RP registry watcher
 ///   - Credential schema issuer registry watcher
 /// - Setting up request authentication services:
-///   - Nullifier OPRF request authentication, for V1 requests (a Groth16 query proof) and V2
-///     requests (a Groth16 and a `ProveKit` query proof); V2 billing queries have their own route
-///   - Credential blinding factor OPRF request authentication, for V1 and V2 requests
+///   - Nullifier OPRF request authentication, for Groth16 requests (a Groth16 query proof) and
+///     `ProveKit` requests (a Groth16 and a `ProveKit` query proof); `ProveKit` billing queries
+///     have their own route
+///   - Credential blinding factor OPRF request authentication, for Groth16 and `ProveKit` requests
 /// - Initializing the OPRF service and registering its modules
 /// - Constructing the Axum router for handling incoming HTTP requests
 ///
@@ -171,22 +172,22 @@ pub fn start(
         taceo_nodes_common::version_info!(),
     )
     .module(
-        &format!("/{}", OprfModule::NullifierV2),
-        Arc::new(NullifierRpModuleAuthV2(Arc::clone(&nullifier_auth))),
+        &format!("/{}", OprfModule::NullifierProveKit),
+        Arc::new(NullifierRpModuleAuthProveKit(Arc::clone(&nullifier_auth))),
     )
     .module(
-        &format!("/{}", OprfModule::BillingV2),
-        Arc::new(BillingRpModuleAuthV2(Arc::clone(&nullifier_auth))),
+        &format!("/{}", OprfModule::BillingProveKit),
+        Arc::new(BillingRpModuleAuthProveKit(Arc::clone(&nullifier_auth))),
     )
     .module(
-        &format!("/{}", OprfModule::CredentialBlindingFactorV2),
-        Arc::new(CredentialBlindingFactorModuleAuthV2(Arc::clone(
+        &format!("/{}", OprfModule::CredentialBlindingFactorProveKit),
+        Arc::new(CredentialBlindingFactorModuleAuthProveKit(Arc::clone(
             &credential_blinding_factor_oprf_req_auth_service,
         ))),
     )
     .module(
-        &format!("/{}", OprfModule::SessionV2),
-        Arc::new(SessionRpModuleAuthV2(Arc::clone(&session_auth))),
+        &format!("/{}", OprfModule::SessionProveKit),
+        Arc::new(SessionRpModuleAuthProveKit(Arc::clone(&session_auth))),
     )
     .module(&format!("/{}", OprfModule::Nullifier), nullifier_auth)
     .module(

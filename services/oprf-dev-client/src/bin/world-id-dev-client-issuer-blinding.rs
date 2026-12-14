@@ -21,8 +21,8 @@ use world_id_primitives::{
     AuthenticatorPublicKeySet, TREE_DEPTH,
     merkle::MerkleInclusionProof,
     oprf::{
-        CredentialBlindingFactorOprfRequestAuthV1, CredentialBlindingFactorOprfRequestAuthV2,
-        OprfModule,
+        CredentialBlindingFactorOprfRequestAuthGroth16,
+        CredentialBlindingFactorOprfRequestAuthProveKit, OprfModule,
     },
 };
 use world_id_proof::{
@@ -124,9 +124,9 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
             &connector,
         );
         let oprf_entry_point = match self.components.oprf_query_mode {
-            OprfQueryMode::V1 => oprf_entry_point,
-            OprfQueryMode::V2 => oprf_entry_point
-                .with_v2_query_proofs(self.components.artifacts.oprf_query_prover()?),
+            OprfQueryMode::Groth16 => oprf_entry_point,
+            OprfQueryMode::ProveKit => oprf_entry_point
+                .with_provekit_query_proofs(self.components.artifacts.oprf_query_prover()?),
         };
 
         let (_blinding_factor, share_epoch) = oprf_entry_point
@@ -278,23 +278,25 @@ fn generate_oprf_auth_request(
     )?;
     let merkle_root = *setup.inclusion_proof.root;
     let auth = match proofs.provekit_proof {
-        None => CredentialBlindingFactorAuth::V1(CredentialBlindingFactorOprfRequestAuthV1 {
-            proof: proofs.groth16_proof.into(),
-            action: *action,
-            nonce: *nonce,
-            merkle_root,
-            issuer_schema_id: setup.issuer_schema_id,
-        }),
-        Some(provekit_proof) => {
-            CredentialBlindingFactorAuth::V2(CredentialBlindingFactorOprfRequestAuthV2 {
-                groth16_proof: proofs.groth16_proof.into(),
-                provekit_proof,
+        None => {
+            CredentialBlindingFactorAuth::Groth16(CredentialBlindingFactorOprfRequestAuthGroth16 {
+                proof: proofs.groth16_proof.into(),
                 action: *action,
                 nonce: *nonce,
                 merkle_root,
                 issuer_schema_id: setup.issuer_schema_id,
             })
         }
+        Some(provekit_proof) => CredentialBlindingFactorAuth::ProveKit(
+            CredentialBlindingFactorOprfRequestAuthProveKit {
+                groth16_proof: proofs.groth16_proof.into(),
+                provekit_proof,
+                action: *action,
+                nonce: *nonce,
+                merkle_root,
+                issuer_schema_id: setup.issuer_schema_id,
+            },
+        ),
     };
 
     Ok(auth)

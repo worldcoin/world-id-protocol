@@ -8,7 +8,7 @@ use taceo_nodes_common::web3::{self, erc165::ERC165ConfirmError};
 use tracing::instrument;
 use world_id_primitives::{
     RequestVersion,
-    oprf::{NullifierOprfRequestAuthV1, WorldIdRequestAuthError},
+    oprf::{NullifierOprfRequestAuthGroth16, WorldIdRequestAuthError},
 };
 
 use crate::auth::rp_module::{RelyingParty, RpAccountType, wip101::IWIP101::IWIP101Instance};
@@ -104,7 +104,7 @@ impl RelyingParty {
     pub(crate) async fn verify_wip101(
         &self,
         action: ark_babyjubjub::Fq,
-        auth: &NullifierOprfRequestAuthV1,
+        auth: &NullifierOprfRequestAuthGroth16,
         rpc_provider: &web3::HttpRpcProvider,
         timeout: Duration,
     ) -> Result<(), Wip101Error> {

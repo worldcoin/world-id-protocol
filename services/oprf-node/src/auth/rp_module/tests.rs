@@ -16,8 +16,9 @@ use world_id_primitives::{
     FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
     billing::{self, BillingContext},
     oprf::{
-        BillingOprfRequestAuthV2, NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2, RpAuthV2,
-        RpSignatureVerification, SessionOprfRequestAuthV2, SessionSignedAction, error_codes,
+        BillingOprfRequestAuthProveKit, NullifierOprfRequestAuthGroth16,
+        NullifierOprfRequestAuthProveKit, RpAuth, RpSignatureVerification,
+        SessionOprfRequestAuthProveKit, SessionSignedAction, error_codes,
     },
     rp::RpId,
 };
@@ -27,8 +28,9 @@ use crate::{
         merkle_watcher::MerkleWatcher,
         nonce_history::NonceHistory,
         rp_module::{
-            BillingRpModuleAuthV2, NullifierRpModuleAuthV2, RpAccountType, RpModuleAuth,
-            RpModuleAuthArgs, RpModuleError, SessionRpModuleAuthV2, wip101, wip101::Wip101Error,
+            BillingRpModuleAuthProveKit, NullifierRpModuleAuthProveKit, RpAccountType,
+            RpModuleAuth, RpModuleAuthArgs, RpModuleError, SessionRpModuleAuthProveKit, wip101,
+            wip101::Wip101Error,
         },
         rp_registry_watcher::RpRegistryWatcher,
         tests::{
@@ -42,7 +44,7 @@ use crate::{
 pub(crate) struct RpModuleTestSetup {
     pub(crate) setup: OprfRequestAuthTestSetup,
     pub(crate) request_authenticator: RpModuleAuth,
-    pub(crate) request: OprfRequest<NullifierOprfRequestAuthV1>,
+    pub(crate) request: OprfRequest<NullifierOprfRequestAuthGroth16>,
 }
 
 impl RpModuleTestSetup {
@@ -75,7 +77,7 @@ impl RpModuleTestSetup {
         );
         let signature = rp_signer.sign_message_sync(&msg).expect("can sign");
 
-        let auth = NullifierOprfRequestAuthV1 {
+        let auth = NullifierOprfRequestAuthGroth16 {
             proof: bundle.proof,
             action: *session_action,
             nonce: bundle.nonce,
@@ -116,7 +118,7 @@ impl RpModuleTestSetup {
 
         // The fixture signature is computed over the action-inclusive message, matching
         // the verification data below.
-        let auth = NullifierOprfRequestAuthV1 {
+        let auth = NullifierOprfRequestAuthGroth16 {
             proof: bundle.proof,
             action: *session_action,
             nonce: bundle.nonce,
@@ -232,7 +234,7 @@ fn rp_signature_over_action(
 /// A valid uniqueness query for the fixture's action (MSB `0x00`), signed over that action.
 fn uniqueness_request(
     infra: &AuthModulesTestSetup,
-) -> eyre::Result<OprfRequest<NullifierOprfRequestAuthV1>> {
+) -> eyre::Result<OprfRequest<NullifierOprfRequestAuthGroth16>> {
     let bundle = infra.setup.generate_query_proof(
         infra.setup.rp_fixture.action.into(),
         infra.setup.rp_fixture.world_rp_id.into(),
@@ -240,7 +242,7 @@ fn uniqueness_request(
     Ok(OprfRequest {
         request_id: Uuid::new_v4(),
         blinded_query: bundle.blinded_query,
-        auth: NullifierOprfRequestAuthV1 {
+        auth: NullifierOprfRequestAuthGroth16 {
             proof: bundle.proof,
             action: infra.setup.rp_fixture.action,
             nonce: bundle.nonce,
@@ -259,7 +261,7 @@ fn uniqueness_request(
 /// MSB `0x03` and the fixture nonce.
 fn billing_request(
     infra: &AuthModulesTestSetup,
-) -> eyre::Result<OprfRequest<NullifierOprfRequestAuthV1>> {
+) -> eyre::Result<OprfRequest<NullifierOprfRequestAuthGroth16>> {
     let rp_id = infra.setup.rp_fixture.world_rp_id;
     let scope = BillingContext {
         chain_id: U256::from(TEST_BILLING_CHAIN_ID),
@@ -284,7 +286,7 @@ fn billing_request(
     );
     let signature = rp_signer.sign_message_sync(&msg).expect("can sign");
 
-    let auth = NullifierOprfRequestAuthV1 {
+    let auth = NullifierOprfRequestAuthGroth16 {
         proof: bundle.proof,
         action: *billing_action,
         nonce: bundle.nonce,
@@ -1082,7 +1084,7 @@ fn mock_session_auth(rpc_provider: taceo_nodes_common::web3::HttpRpcProvider) ->
     })
 }
 
-fn dispatch_request() -> OprfRequest<NullifierOprfRequestAuthV1> {
+fn dispatch_request() -> OprfRequest<NullifierOprfRequestAuthGroth16> {
     OprfRequest {
         request_id: Uuid::new_v4(),
         blinded_query: ark_babyjubjub::EdwardsAffine::default(),
@@ -1146,7 +1148,7 @@ fn session_seed_request(
     infra: &AuthModulesTestSetup,
     signature: alloy::signers::Signature,
     verification: RpSignatureVerification,
-) -> eyre::Result<OprfRequest<NullifierOprfRequestAuthV1>> {
+) -> eyre::Result<OprfRequest<NullifierOprfRequestAuthGroth16>> {
     let seed_action =
         FieldElement::random_with_prefix(&mut rand::thread_rng(), OprfPrefix::SessionOprfSeed);
     let bundle = infra
@@ -1155,7 +1157,7 @@ fn session_seed_request(
     Ok(OprfRequest {
         request_id: Uuid::new_v4(),
         blinded_query: bundle.blinded_query,
-        auth: NullifierOprfRequestAuthV1 {
+        auth: NullifierOprfRequestAuthGroth16 {
             proof: bundle.proof,
             action: *seed_action,
             nonce: bundle.nonce,
@@ -1174,8 +1176,8 @@ fn session_seed_request(
 /// rejects a replay of each, so the test cannot pass with replay protection off.
 async fn assert_one_nonce_across_modules(
     infra: &AuthModulesTestSetup,
-    nullifier_query: &OprfRequest<NullifierOprfRequestAuthV1>,
-    seed_query: &OprfRequest<NullifierOprfRequestAuthV1>,
+    nullifier_query: &OprfRequest<NullifierOprfRequestAuthGroth16>,
+    seed_query: &OprfRequest<NullifierOprfRequestAuthGroth16>,
 ) {
     assert_eq!(nullifier_query.auth.nonce, seed_query.auth.nonce);
     // Cloned args hand both modules the same `NonceHistory`.
@@ -1236,38 +1238,38 @@ async fn test_billed_embedding_similarity_shares_one_nonce_across_modules() -> e
     Ok(())
 }
 
-// ── V2 modules (Groth16 and ProveKit query proofs) ───────────────────────
+// ── `ProveKit` modules (Groth16 and `ProveKit` query proofs) ───────────────────────
 
-/// The query of an [`RpModuleTestSetup`] with both query proofs, for the V2 counterpart `M` of its
-/// module.
-struct RpModuleTestSetupV2<M: OprfRequestAuthenticator> {
+/// The query of an [`RpModuleTestSetup`] with both query proofs, for the `ProveKit` counterpart `M`
+/// of its module.
+struct RpModuleTestSetupProveKit<M: OprfRequestAuthenticator> {
     setup: OprfRequestAuthTestSetup,
     request_authenticator: M,
     request: OprfRequest<M::RequestAuth>,
-    /// The query of the [`RpModuleTestSetup`], for the module the V2 one wraps.
-    v1_request: OprfRequest<NullifierOprfRequestAuthV1>,
+    /// The query of the [`RpModuleTestSetup`], for the module the `ProveKit` one wraps.
+    groth16_request: OprfRequest<NullifierOprfRequestAuthGroth16>,
 }
 
-impl RpModuleTestSetupV2<NullifierRpModuleAuthV2> {
-    fn nullifier(v1: RpModuleTestSetup) -> eyre::Result<Self> {
+impl RpModuleTestSetupProveKit<NullifierRpModuleAuthProveKit> {
+    fn nullifier(groth16: RpModuleTestSetup) -> eyre::Result<Self> {
         let RpModuleTestSetup {
             setup,
             request_authenticator,
-            request: v1_request,
-        } = v1;
-        let auth = &v1_request.auth;
-        let proofs = setup.generate_v2_query_proofs(
+            request: groth16_request,
+        } = groth16;
+        let auth = &groth16_request.auth;
+        let proofs = setup.generate_provekit_query_proofs(
             FieldElement::from(auth.action),
             FieldElement::from(auth.rp_id),
         )?;
         assert!(
             auth.rp_signature_verification.is_none(),
-            "a V2 nullifier request carries no RP signature verification data"
+            "a ProveKit nullifier request carries no RP signature verification data"
         );
         let request = OprfRequest {
             request_id: Uuid::new_v4(),
             blinded_query: proofs.blinded_query,
-            auth: NullifierOprfRequestAuthV2 {
+            auth: NullifierOprfRequestAuthProveKit {
                 groth16_proof: proofs.groth16_proof,
                 provekit_proof: proofs.provekit_proof,
                 action: auth.action,
@@ -1276,27 +1278,27 @@ impl RpModuleTestSetupV2<NullifierRpModuleAuthV2> {
                 created_at: auth.created_at,
                 expires_at: auth.expires_at,
                 rp_id: auth.rp_id,
-                rp_auth: rp_auth_v2(auth),
+                rp_auth: provekit_rp_auth(auth),
             },
         };
         Ok(Self {
             setup,
-            request_authenticator: NullifierRpModuleAuthV2(Arc::new(request_authenticator)),
+            request_authenticator: NullifierRpModuleAuthProveKit(Arc::new(request_authenticator)),
             request,
-            v1_request,
+            groth16_request,
         })
     }
 }
 
-impl RpModuleTestSetupV2<BillingRpModuleAuthV2> {
-    fn billing(v1: RpModuleTestSetup) -> eyre::Result<Self> {
+impl RpModuleTestSetupProveKit<BillingRpModuleAuthProveKit> {
+    fn billing(groth16: RpModuleTestSetup) -> eyre::Result<Self> {
         let RpModuleTestSetup {
             setup,
             request_authenticator,
-            request: v1_request,
-        } = v1;
-        let auth = &v1_request.auth;
-        let proofs = setup.generate_v2_query_proofs(
+            request: groth16_request,
+        } = groth16;
+        let auth = &groth16_request.auth;
+        let proofs = setup.generate_provekit_query_proofs(
             FieldElement::from(auth.action),
             FieldElement::from(auth.rp_id),
         )?;
@@ -1305,12 +1307,12 @@ impl RpModuleTestSetupV2<BillingRpModuleAuthV2> {
             scope,
         }) = auth.rp_signature_verification
         else {
-            panic!("a V2 billing query needs the V1 billing verification data");
+            panic!("a ProveKit billing query needs the Groth16 billing verification data");
         };
         let request = OprfRequest {
             request_id: Uuid::new_v4(),
             blinded_query: proofs.blinded_query,
-            auth: BillingOprfRequestAuthV2 {
+            auth: BillingOprfRequestAuthProveKit {
                 groth16_proof: proofs.groth16_proof,
                 provekit_proof: proofs.provekit_proof,
                 action: auth.action,
@@ -1319,29 +1321,29 @@ impl RpModuleTestSetupV2<BillingRpModuleAuthV2> {
                 created_at: auth.created_at,
                 expires_at: auth.expires_at,
                 rp_id: auth.rp_id,
-                rp_auth: rp_auth_v2(auth),
+                rp_auth: provekit_rp_auth(auth),
                 signed_action,
                 scope,
             },
         };
         Ok(Self {
             setup,
-            request_authenticator: BillingRpModuleAuthV2(Arc::new(request_authenticator)),
+            request_authenticator: BillingRpModuleAuthProveKit(Arc::new(request_authenticator)),
             request,
-            v1_request,
+            groth16_request,
         })
     }
 }
 
-impl RpModuleTestSetupV2<SessionRpModuleAuthV2> {
-    fn session(v1: RpModuleTestSetup) -> eyre::Result<Self> {
+impl RpModuleTestSetupProveKit<SessionRpModuleAuthProveKit> {
+    fn session(groth16: RpModuleTestSetup) -> eyre::Result<Self> {
         let RpModuleTestSetup {
             setup,
             request_authenticator,
-            request: v1_request,
-        } = v1;
-        let auth = &v1_request.auth;
-        let proofs = setup.generate_v2_query_proofs(
+            request: groth16_request,
+        } = groth16;
+        let auth = &groth16_request.auth;
+        let proofs = setup.generate_provekit_query_proofs(
             FieldElement::from(auth.action),
             FieldElement::from(auth.rp_id),
         )?;
@@ -1355,13 +1357,13 @@ impl RpModuleTestSetupV2<SessionRpModuleAuthV2> {
                     SessionSignedAction::EmbeddingSimilarity(action)
                 }
                 RpSignatureVerification::Billing { .. } => {
-                    panic!("billing verification has no V2 session counterpart")
+                    panic!("billing verification has no ProveKit session counterpart")
                 }
             });
         let request = OprfRequest {
             request_id: Uuid::new_v4(),
             blinded_query: proofs.blinded_query,
-            auth: SessionOprfRequestAuthV2 {
+            auth: SessionOprfRequestAuthProveKit {
                 groth16_proof: proofs.groth16_proof,
                 provekit_proof: proofs.provekit_proof,
                 action: auth.action,
@@ -1370,20 +1372,20 @@ impl RpModuleTestSetupV2<SessionRpModuleAuthV2> {
                 created_at: auth.created_at,
                 expires_at: auth.expires_at,
                 rp_id: auth.rp_id,
-                rp_auth: rp_auth_v2(auth),
+                rp_auth: provekit_rp_auth(auth),
                 signed_action,
             },
         };
         Ok(Self {
             setup,
-            request_authenticator: SessionRpModuleAuthV2(Arc::new(request_authenticator)),
+            request_authenticator: SessionRpModuleAuthProveKit(Arc::new(request_authenticator)),
             request,
-            v1_request,
+            groth16_request,
         })
     }
 }
 
-impl<M: OprfRequestAuthenticator> RpModuleTestSetupV2<M> {
+impl<M: OprfRequestAuthenticator> RpModuleTestSetupProveKit<M> {
     async fn assert_auth_ok(&self) -> eyre::Result<()> {
         let oprf_key_id = self
             .request_authenticator
@@ -1404,53 +1406,54 @@ impl<M: OprfRequestAuthenticator> RpModuleTestSetupV2<M> {
     }
 }
 
-/// The V2 `rp_auth` of a V1 auth: its signature if it has one, its WIP-101 data otherwise.
-fn rp_auth_v2(auth: &NullifierOprfRequestAuthV1) -> RpAuthV2 {
+/// The [`RpAuth`] of a Groth16 auth: its signature if it has one, its WIP-101 data otherwise.
+fn provekit_rp_auth(auth: &NullifierOprfRequestAuthGroth16) -> RpAuth {
     match auth.signature {
-        Some(signature) => RpAuthV2::Eoa { signature },
-        None => RpAuthV2::Wip101 {
+        Some(signature) => RpAuth::Eoa { signature },
+        None => RpAuth::Wip101 {
             data: Bytes::from(auth.wip101_data.clone().unwrap_or_default()),
         },
     }
 }
 
 #[tokio::test]
-async fn test_session_v2_success() -> eyre::Result<()> {
-    RpModuleTestSetupV2::session(RpModuleTestSetup::new_session().await?)?
+async fn test_session_provekit_success() -> eyre::Result<()> {
+    RpModuleTestSetupProveKit::session(RpModuleTestSetup::new_session().await?)?
         .assert_auth_ok()
         .await
 }
 
 #[tokio::test]
-async fn test_session_seed_v2_success() -> eyre::Result<()> {
-    RpModuleTestSetupV2::session(RpModuleTestSetup::new_bound_session_seed().await?)?
+async fn test_session_seed_provekit_success() -> eyre::Result<()> {
+    RpModuleTestSetupProveKit::session(RpModuleTestSetup::new_bound_session_seed().await?)?
         .assert_auth_ok()
         .await
 }
 
 #[tokio::test]
-async fn test_uniqueness_v2_success() -> eyre::Result<()> {
-    RpModuleTestSetupV2::nullifier(RpModuleTestSetup::new_uniqueness().await?)?
+async fn test_uniqueness_provekit_success() -> eyre::Result<()> {
+    RpModuleTestSetupProveKit::nullifier(RpModuleTestSetup::new_uniqueness().await?)?
         .assert_auth_ok()
         .await
 }
 
 #[tokio::test]
-async fn test_billing_v2_success() -> eyre::Result<()> {
-    RpModuleTestSetupV2::billing(RpModuleTestSetup::new_billing().await?)?
+async fn test_billing_provekit_success() -> eyre::Result<()> {
+    RpModuleTestSetupProveKit::billing(RpModuleTestSetup::new_billing().await?)?
         .assert_auth_ok()
         .await
 }
 
-/// V1 and V2 billing queries share the billing nonce scope, so one RP request authorizes one.
+/// Groth16 and `ProveKit` billing queries share the billing nonce scope, so one RP request
+/// authorizes one.
 #[tokio::test]
-async fn test_billing_replay_v2_on_v1() -> eyre::Result<()> {
-    let setup = RpModuleTestSetupV2::billing(RpModuleTestSetup::new_billing().await?)?;
+async fn test_billing_replay_provekit_on_groth16() -> eyre::Result<()> {
+    let setup = RpModuleTestSetupProveKit::billing(RpModuleTestSetup::new_billing().await?)?;
     setup.assert_auth_ok().await?;
     let auth_error = setup
         .request_authenticator
         .0
-        .authenticate(&setup.v1_request)
+        .authenticate(&setup.groth16_request)
         .await
         .expect_err("should fail");
     assert_eq!(auth_error.code(), error_codes::DUPLICATE_NONCE);
@@ -1458,24 +1461,24 @@ async fn test_billing_replay_v2_on_v1() -> eyre::Result<()> {
 }
 
 #[tokio::test]
-async fn test_session_v2_invalid_provekit_proof() -> eyre::Result<()> {
-    let mut setup = RpModuleTestSetupV2::session(RpModuleTestSetup::new_session().await?)?;
+async fn test_session_provekit_invalid_provekit_proof() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupProveKit::session(RpModuleTestSetup::new_session().await?)?;
     setup.request.auth.provekit_proof.narg_string[0] ^= 1;
     setup.assert_invalid_query_proof().await;
     Ok(())
 }
 
 #[tokio::test]
-async fn test_session_v2_invalid_groth16_proof() -> eyre::Result<()> {
-    let mut setup = RpModuleTestSetupV2::session(RpModuleTestSetup::new_session().await?)?;
+async fn test_session_provekit_invalid_groth16_proof() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupProveKit::session(RpModuleTestSetup::new_session().await?)?;
     setup.request.auth.groth16_proof.pi_a = rand::random();
     setup.assert_invalid_query_proof().await;
     Ok(())
 }
 
 #[tokio::test]
-async fn test_session_v2_tampered_blinded_query() -> eyre::Result<()> {
-    let mut setup = RpModuleTestSetupV2::session(RpModuleTestSetup::new_session().await?)?;
+async fn test_session_provekit_tampered_blinded_query() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupProveKit::session(RpModuleTestSetup::new_session().await?)?;
     setup.request.blinded_query = rand::random();
     setup.assert_invalid_query_proof().await;
     Ok(())
@@ -1483,8 +1486,9 @@ async fn test_session_v2_tampered_blinded_query() -> eyre::Result<()> {
 
 /// The RP signs another uniqueness action, so only the query proofs can reject the request.
 #[tokio::test]
-async fn test_uniqueness_v2_tampered_action() -> eyre::Result<()> {
-    let mut setup = RpModuleTestSetupV2::nullifier(RpModuleTestSetup::new_uniqueness().await?)?;
+async fn test_uniqueness_provekit_tampered_action() -> eyre::Result<()> {
+    let mut setup =
+        RpModuleTestSetupProveKit::nullifier(RpModuleTestSetup::new_uniqueness().await?)?;
     let auth = &setup.request.auth;
     let action = action_with_msb(OprfPrefix::Uniqueness as u8);
     let signature = rp_signature_over_action(
@@ -1495,16 +1499,16 @@ async fn test_uniqueness_v2_tampered_action() -> eyre::Result<()> {
         action,
     );
     setup.request.auth.action = action;
-    setup.request.auth.rp_auth = RpAuthV2::Eoa { signature };
+    setup.request.auth.rp_auth = RpAuth::Eoa { signature };
     setup.assert_invalid_query_proof().await;
     Ok(())
 }
 
-/// A V2 request that arrives while every `ProveKit` verification slot is taken is rejected without
-/// consuming its nonce, so it succeeds once a slot is free.
+/// A `ProveKit` request that arrives while every `ProveKit` verification slot is taken is rejected
+/// without consuming its nonce, so it succeeds once a slot is free.
 #[tokio::test]
-async fn test_session_v2_overloaded() -> eyre::Result<()> {
-    let mut setup = RpModuleTestSetupV2::session(RpModuleTestSetup::new_session().await?)?;
+async fn test_session_provekit_overloaded() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupProveKit::session(RpModuleTestSetup::new_session().await?)?;
     let slots = Arc::new(Semaphore::new(0));
     Arc::get_mut(&mut setup.request_authenticator.0)
         .expect("the test holds the only reference")
@@ -1520,12 +1524,13 @@ async fn test_session_v2_overloaded() -> eyre::Result<()> {
     setup.assert_auth_ok().await
 }
 
-/// A V2 request whose `ProveKit` proof is over another blinded query than its Groth16 proof.
+/// A `ProveKit` request whose `ProveKit` proof is over another blinded query than its Groth16
+/// proof.
 #[tokio::test]
-async fn test_session_v2_proofs_over_different_queries() -> eyre::Result<()> {
-    let mut setup = RpModuleTestSetupV2::session(RpModuleTestSetup::new_session().await?)?;
+async fn test_session_provekit_proofs_over_different_queries() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupProveKit::session(RpModuleTestSetup::new_session().await?)?;
     let auth = &setup.request.auth;
-    let other = setup.setup.generate_v2_query_proofs(
+    let other = setup.setup.generate_provekit_query_proofs(
         FieldElement::from(auth.action),
         FieldElement::from(auth.rp_id),
     )?;
@@ -1534,29 +1539,29 @@ async fn test_session_v2_proofs_over_different_queries() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A nonce consumed through the V2 module cannot be replayed through the module it wraps.
+/// A nonce consumed through the `ProveKit` module cannot be replayed through the module it wraps.
 #[tokio::test]
-async fn test_session_replay_v2_on_v1() -> eyre::Result<()> {
-    let setup = RpModuleTestSetupV2::session(RpModuleTestSetup::new_session().await?)?;
+async fn test_session_replay_provekit_on_groth16() -> eyre::Result<()> {
+    let setup = RpModuleTestSetupProveKit::session(RpModuleTestSetup::new_session().await?)?;
     setup.assert_auth_ok().await?;
     let auth_error = setup
         .request_authenticator
         .0
-        .authenticate(&setup.v1_request)
+        .authenticate(&setup.groth16_request)
         .await
         .expect_err("should fail");
     assert_eq!(auth_error.code(), error_codes::DUPLICATE_NONCE);
     Ok(())
 }
 
-/// A nonce consumed through the wrapped module cannot be replayed through the V2 module.
+/// A nonce consumed through the wrapped module cannot be replayed through the `ProveKit` module.
 #[tokio::test]
-async fn test_session_replay_v1_on_v2() -> eyre::Result<()> {
-    let setup = RpModuleTestSetupV2::session(RpModuleTestSetup::new_session().await?)?;
+async fn test_session_replay_groth16_on_provekit() -> eyre::Result<()> {
+    let setup = RpModuleTestSetupProveKit::session(RpModuleTestSetup::new_session().await?)?;
     setup
         .request_authenticator
         .0
-        .authenticate(&setup.v1_request)
+        .authenticate(&setup.groth16_request)
         .await?;
     let auth_error = setup
         .request_authenticator
@@ -1567,25 +1572,25 @@ async fn test_session_replay_v1_on_v2() -> eyre::Result<()> {
     Ok(())
 }
 
-// ── V2 request checks before the RP signature and the query proofs ──────
+// ── `ProveKit` request checks before the RP signature and the query proofs ──────
 //
 // These requests fail before the node fetches their RP or verifies their query proofs, so they
 // need neither a registry nor valid proofs.
 
 #[tokio::test]
-async fn test_uniqueness_v2_invalid_action() {
-    let mut auth = dummy_nullifier_auth_v2(dummy_eoa_auth());
+async fn test_uniqueness_provekit_invalid_action() {
+    let mut auth = dummy_nullifier_auth_provekit(dummy_eoa_auth());
     auth.action = action_with_msb(OprfPrefix::SessionOprfSeed as u8);
     let authenticator =
-        NullifierRpModuleAuthV2(Arc::new(mock_session_auth(Asserter::new().into())));
-    assert_v2_auth_err(&authenticator, auth, error_codes::INVALID_ACTION_NULLIFIER).await;
+        NullifierRpModuleAuthProveKit(Arc::new(mock_session_auth(Asserter::new().into())));
+    assert_provekit_auth_err(&authenticator, auth, error_codes::INVALID_ACTION_NULLIFIER).await;
 }
 
 #[tokio::test]
-async fn test_session_v2_invalid_action() {
-    let auth = dummy_session_auth_v2(action_with_msb(OprfPrefix::Uniqueness as u8), None);
-    assert_v2_auth_err(
-        &mock_session_auth_v2(),
+async fn test_session_provekit_invalid_action() {
+    let auth = dummy_session_auth_provekit(action_with_msb(OprfPrefix::Uniqueness as u8), None);
+    assert_provekit_auth_err(
+        &mock_session_auth_provekit(),
         auth,
         error_codes::INVALID_ACTION_SESSION,
     )
@@ -1593,15 +1598,15 @@ async fn test_session_v2_invalid_action() {
 }
 
 #[tokio::test]
-async fn test_session_v2_signed_action_only_on_session_seed() {
-    let auth = dummy_session_auth_v2(
+async fn test_session_provekit_signed_action_only_on_session_seed() {
+    let auth = dummy_session_auth_provekit(
         action_with_msb(OprfPrefix::SessionAction as u8),
         Some(SessionSignedAction::Uniqueness(
             action_with_msb(OprfPrefix::Uniqueness as u8).into(),
         )),
     );
-    assert_v2_auth_err(
-        &mock_session_auth_v2(),
+    assert_provekit_auth_err(
+        &mock_session_auth_provekit(),
         auth,
         error_codes::INVALID_RP_SIGNATURE_VERIFICATION,
     )
@@ -1609,7 +1614,7 @@ async fn test_session_v2_signed_action_only_on_session_seed() {
 }
 
 #[tokio::test]
-async fn test_session_seed_v2_signed_action_must_carry_its_prefix() {
+async fn test_session_seed_provekit_signed_action_must_carry_its_prefix() {
     // A uniqueness action cannot be passed off as an embedding similarity one, nor the reverse,
     // and a session action is neither.
     let mislabeled = [
@@ -1622,12 +1627,12 @@ async fn test_session_seed_v2_signed_action_must_carry_its_prefix() {
         ),
     ];
     for signed_action in mislabeled {
-        let auth = dummy_session_auth_v2(
+        let auth = dummy_session_auth_provekit(
             action_with_msb(OprfPrefix::SessionOprfSeed as u8),
             Some(signed_action),
         );
-        assert_v2_auth_err(
-            &mock_session_auth_v2(),
+        assert_provekit_auth_err(
+            &mock_session_auth_provekit(),
             auth,
             error_codes::INVALID_RP_SIGNATURE_VERIFICATION,
         )
@@ -1636,44 +1641,48 @@ async fn test_session_seed_v2_signed_action_must_carry_its_prefix() {
 }
 
 #[tokio::test]
-async fn test_billing_v2_disabled_without_billing_contract() {
-    let authenticator = BillingRpModuleAuthV2(Arc::new(mock_session_auth(Asserter::new().into())));
-    assert_v2_auth_err(
+async fn test_billing_provekit_disabled_without_billing_contract() {
+    let authenticator =
+        BillingRpModuleAuthProveKit(Arc::new(mock_session_auth(Asserter::new().into())));
+    assert_provekit_auth_err(
         &authenticator,
-        dummy_billing_auth_v2(dummy_eoa_auth()),
+        dummy_billing_auth_provekit(dummy_eoa_auth()),
         error_codes::BILLING_QUERIES_DISABLED,
     )
     .await;
 }
 
 #[tokio::test]
-async fn test_billing_v2_signed_action_must_be_embedding_similarity() {
-    let mut auth = dummy_billing_auth_v2(dummy_eoa_auth());
+async fn test_billing_provekit_signed_action_must_be_embedding_similarity() {
+    let mut auth = dummy_billing_auth_provekit(dummy_eoa_auth());
     auth.signed_action = action_with_msb(OprfPrefix::Uniqueness as u8).into();
-    assert_v2_auth_err(
-        &BillingRpModuleAuthV2(Arc::new(billing_auth())),
+    assert_provekit_auth_err(
+        &BillingRpModuleAuthProveKit(Arc::new(billing_auth())),
         auth,
         error_codes::INVALID_BILLING_QUERY,
     )
     .await;
 }
 
-// ── V2 RP authorization dispatch ─────────────────────────────────────────
+// ── `ProveKit` RP authorization dispatch ─────────────────────────────────────────
 
 #[tokio::test]
-async fn test_dispatch_v2_eoa_signer_rejects_wip101_auth() {
+async fn test_dispatch_provekit_eoa_signer_rejects_wip101_auth() {
     let authenticator = mock_session_auth(Asserter::new().into());
     let rp = wip101::tests::relying_party(RpAccountType::Eoa);
-    let rp_auth = || RpAuthV2::Wip101 {
+    let rp_auth = || RpAuth::Wip101 {
         data: Bytes::from_static(&[0x01]),
     };
     let results = [
         authenticator
-            .ensure_rp_auth_v2_nullifier(&rp, &dummy_nullifier_auth_v2(rp_auth()))
+            .ensure_rp_auth_provekit_nullifier(&rp, &dummy_nullifier_auth_provekit(rp_auth()))
             .await,
-        RpModuleAuth::ensure_rp_auth_v2_billing(&rp, &dummy_billing_auth_v2(rp_auth())),
+        RpModuleAuth::ensure_rp_auth_provekit_billing(&rp, &dummy_billing_auth_provekit(rp_auth())),
         authenticator
-            .ensure_rp_auth_v2_session(&rp, &dummy_session_seed_auth_v2(rp_auth(), None))
+            .ensure_rp_auth_provekit_session(
+                &rp,
+                &dummy_session_seed_auth_provekit(rp_auth(), None),
+            )
             .await,
     ];
     for result in results {
@@ -1684,7 +1693,7 @@ async fn test_dispatch_v2_eoa_signer_rejects_wip101_auth() {
 /// The Authenticator sends an EOA auth for every RP; a contract-backed RP's WIP-101 contract then
 /// verifies the request without auxiliary data.
 #[tokio::test]
-async fn test_dispatch_v2_contract_signer_verifies_wip101() {
+async fn test_dispatch_provekit_contract_signer_verifies_wip101() {
     let success = || {
         mock_session_auth(wip101::tests::provider_with_success(
             &wip101::tests::success_magic_response(),
@@ -1693,16 +1702,16 @@ async fn test_dispatch_v2_contract_signer_verifies_wip101() {
     let rp = wip101::tests::relying_party(RpAccountType::Contract);
     for rp_auth in [
         dummy_eoa_auth(),
-        RpAuthV2::Wip101 {
+        RpAuth::Wip101 {
             data: Bytes::from_static(&[0x01]),
         },
     ] {
         success()
-            .ensure_rp_auth_v2_nullifier(&rp, &dummy_nullifier_auth_v2(rp_auth.clone()))
+            .ensure_rp_auth_provekit_nullifier(&rp, &dummy_nullifier_auth_provekit(rp_auth.clone()))
             .await
             .expect("contract RP with valid WIP101 response should pass");
         success()
-            .ensure_rp_auth_v2_session(&rp, &dummy_session_seed_auth_v2(rp_auth, None))
+            .ensure_rp_auth_provekit_session(&rp, &dummy_session_seed_auth_provekit(rp_auth, None))
             .await
             .expect("contract RP with valid WIP101 response should pass");
     }
@@ -1713,17 +1722,19 @@ fn test_wip101_data_of_eoa_auth_is_empty() {
     assert!(super::wip101_data(&dummy_eoa_auth()).is_empty());
     let data = Bytes::from_static(&[0x01, 0x02]);
     assert_eq!(
-        super::wip101_data(&RpAuthV2::Wip101 { data: data.clone() }),
+        super::wip101_data(&RpAuth::Wip101 { data: data.clone() }),
         data
     );
 }
 
 #[test]
-fn test_dispatch_v2_billing_rejects_contract_signer() {
+fn test_dispatch_provekit_billing_rejects_contract_signer() {
     let rp = wip101::tests::relying_party(RpAccountType::Contract);
-    let error =
-        RpModuleAuth::ensure_rp_auth_v2_billing(&rp, &dummy_billing_auth_v2(dummy_eoa_auth()))
-            .expect_err("billing on a contract RP must fail");
+    let error = RpModuleAuth::ensure_rp_auth_provekit_billing(
+        &rp,
+        &dummy_billing_auth_provekit(dummy_eoa_auth()),
+    )
+    .expect_err("billing on a contract RP must fail");
     assert!(matches!(
         error,
         RpModuleError::InvalidRpSignatureVerification { .. }
@@ -1731,17 +1742,17 @@ fn test_dispatch_v2_billing_rejects_contract_signer() {
 }
 
 #[tokio::test]
-async fn test_dispatch_v2_session_contract_signer_rejects_signed_action() {
+async fn test_dispatch_provekit_session_contract_signer_rejects_signed_action() {
     let authenticator = mock_session_auth(Asserter::new().into());
     let rp = wip101::tests::relying_party(RpAccountType::Contract);
-    let auth = dummy_session_seed_auth_v2(
+    let auth = dummy_session_seed_auth_provekit(
         dummy_eoa_auth(),
         Some(SessionSignedAction::Uniqueness(
             action_with_msb(OprfPrefix::Uniqueness as u8).into(),
         )),
     );
     let error = authenticator
-        .ensure_rp_auth_v2_session(&rp, &auth)
+        .ensure_rp_auth_provekit_session(&rp, &auth)
         .await
         .expect_err("signed action on contract RP must fail");
     assert!(matches!(
@@ -1751,16 +1762,25 @@ async fn test_dispatch_v2_session_contract_signer_rejects_signed_action() {
 }
 
 #[tokio::test]
-async fn test_dispatch_v2_incompatible_wip101_signer() {
+async fn test_dispatch_provekit_incompatible_wip101_signer() {
     let authenticator = mock_session_auth(Asserter::new().into());
     let rp = wip101::tests::relying_party(RpAccountType::IncompatibleWip101);
     let results = [
         authenticator
-            .ensure_rp_auth_v2_nullifier(&rp, &dummy_nullifier_auth_v2(dummy_eoa_auth()))
+            .ensure_rp_auth_provekit_nullifier(
+                &rp,
+                &dummy_nullifier_auth_provekit(dummy_eoa_auth()),
+            )
             .await,
-        RpModuleAuth::ensure_rp_auth_v2_billing(&rp, &dummy_billing_auth_v2(dummy_eoa_auth())),
+        RpModuleAuth::ensure_rp_auth_provekit_billing(
+            &rp,
+            &dummy_billing_auth_provekit(dummy_eoa_auth()),
+        ),
         authenticator
-            .ensure_rp_auth_v2_session(&rp, &dummy_session_seed_auth_v2(dummy_eoa_auth(), None))
+            .ensure_rp_auth_provekit_session(
+                &rp,
+                &dummy_session_seed_auth_provekit(dummy_eoa_auth(), None),
+            )
             .await,
     ];
     for result in results {
@@ -1772,7 +1792,7 @@ async fn test_dispatch_v2_incompatible_wip101_signer() {
 }
 
 /// Authenticates `auth` with dummy proofs and asserts it fails with `code`.
-async fn assert_v2_auth_err<M: OprfRequestAuthenticator>(
+async fn assert_provekit_auth_err<M: OprfRequestAuthenticator>(
     authenticator: &M,
     auth: M::RequestAuth,
     code: u16,
@@ -1789,48 +1809,50 @@ async fn assert_v2_auth_err<M: OprfRequestAuthenticator>(
     assert_eq!(auth_error.code(), code);
 }
 
-fn mock_session_auth_v2() -> SessionRpModuleAuthV2 {
-    SessionRpModuleAuthV2(Arc::new(mock_session_auth(Asserter::new().into())))
+fn mock_session_auth_provekit() -> SessionRpModuleAuthProveKit {
+    SessionRpModuleAuthProveKit(Arc::new(mock_session_auth(Asserter::new().into())))
 }
 
 /// An EOA auth with a signature of a random signer.
-fn dummy_eoa_auth() -> RpAuthV2 {
-    RpAuthV2::Eoa {
+fn dummy_eoa_auth() -> RpAuth {
+    RpAuth::Eoa {
         signature: LocalSigner::random()
             .sign_message_sync(b"dummy")
             .expect("can sign"),
     }
 }
 
-/// A V2 nullifier request with the fields of [`wip101::tests::dummy_auth`] and dummy proofs.
-fn dummy_nullifier_auth_v2(rp_auth: RpAuthV2) -> NullifierOprfRequestAuthV2 {
-    let v1 = wip101::tests::dummy_auth();
-    NullifierOprfRequestAuthV2 {
-        groth16_proof: v1.proof,
+/// A `ProveKit` nullifier request with the fields of [`wip101::tests::dummy_auth`] and dummy
+/// proofs.
+fn dummy_nullifier_auth_provekit(rp_auth: RpAuth) -> NullifierOprfRequestAuthProveKit {
+    let groth16 = wip101::tests::dummy_auth();
+    NullifierOprfRequestAuthProveKit {
+        groth16_proof: groth16.proof,
         provekit_proof: serde_json::from_value(serde_json::json!({
             "narg_string": "",
             "hints": "",
         }))
         .expect("valid dummy proof"),
-        action: v1.action,
-        nonce: v1.nonce,
-        merkle_root: v1.merkle_root,
-        created_at: v1.created_at,
-        expires_at: v1.expires_at,
-        rp_id: v1.rp_id,
+        action: groth16.action,
+        nonce: groth16.nonce,
+        merkle_root: groth16.merkle_root,
+        created_at: groth16.created_at,
+        expires_at: groth16.expires_at,
+        rp_id: groth16.rp_id,
         rp_auth,
     }
 }
 
-/// A V2 billing query for the current period, with the fields of [`dummy_nullifier_auth_v2`].
-fn dummy_billing_auth_v2(rp_auth: RpAuthV2) -> BillingOprfRequestAuthV2 {
-    let auth = dummy_nullifier_auth_v2(rp_auth);
+/// A `ProveKit` billing query for the current period, with the fields of
+/// [`dummy_nullifier_auth_provekit`].
+fn dummy_billing_auth_provekit(rp_auth: RpAuth) -> BillingOprfRequestAuthProveKit {
+    let auth = dummy_nullifier_auth_provekit(rp_auth);
     let now = u64::try_from(chrono::Utc::now().timestamp()).expect("after the Unix epoch");
     let scope = BillingContext {
         rp_id: auth.rp_id,
         ..billing_scope(billing::period_start(now).expect("valid period"))
     };
-    BillingOprfRequestAuthV2 {
+    BillingOprfRequestAuthProveKit {
         groth16_proof: auth.groth16_proof,
         provekit_proof: auth.provekit_proof,
         action: *scope.billing_action(),
@@ -1845,24 +1867,25 @@ fn dummy_billing_auth_v2(rp_auth: RpAuthV2) -> BillingOprfRequestAuthV2 {
     }
 }
 
-/// A V2 session request for `action`, with the fields of [`dummy_session_seed_auth_v2`].
-fn dummy_session_auth_v2(
+/// A `ProveKit` session request for `action`, with the fields of
+/// [`dummy_session_seed_auth_provekit`].
+fn dummy_session_auth_provekit(
     action: ark_babyjubjub::Fq,
     signed_action: Option<SessionSignedAction>,
-) -> SessionOprfRequestAuthV2 {
-    SessionOprfRequestAuthV2 {
+) -> SessionOprfRequestAuthProveKit {
+    SessionOprfRequestAuthProveKit {
         action,
-        ..dummy_session_seed_auth_v2(dummy_eoa_auth(), signed_action)
+        ..dummy_session_seed_auth_provekit(dummy_eoa_auth(), signed_action)
     }
 }
 
-/// A V2 session-seed request with the fields of [`dummy_nullifier_auth_v2`].
-fn dummy_session_seed_auth_v2(
-    rp_auth: RpAuthV2,
+/// A `ProveKit` session-seed request with the fields of [`dummy_nullifier_auth_provekit`].
+fn dummy_session_seed_auth_provekit(
+    rp_auth: RpAuth,
     signed_action: Option<SessionSignedAction>,
-) -> SessionOprfRequestAuthV2 {
-    let auth = dummy_nullifier_auth_v2(rp_auth);
-    SessionOprfRequestAuthV2 {
+) -> SessionOprfRequestAuthProveKit {
+    let auth = dummy_nullifier_auth_provekit(rp_auth);
+    SessionOprfRequestAuthProveKit {
         groth16_proof: auth.groth16_proof,
         provekit_proof: auth.provekit_proof,
         action: action_with_msb(OprfPrefix::SessionOprfSeed as u8),

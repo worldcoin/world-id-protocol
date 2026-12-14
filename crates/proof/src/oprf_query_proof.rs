@@ -23,10 +23,10 @@ use world_id_primitives::{
     billing::{BILLED_ACTION_PREFIX, BillingContext, BillingWitness},
     merkle::MerkleInclusionProof,
     oprf::{
-        BillingOprfRequestAuthV2, CredentialBlindingFactorOprfRequestAuthV1,
-        CredentialBlindingFactorOprfRequestAuthV2, NullifierOprfRequestAuthV1,
-        NullifierOprfRequestAuthV2, OprfModule, RpAuthV2, RpSignatureVerification,
-        SessionOprfRequestAuthV2, SessionSignedAction,
+        BillingOprfRequestAuthProveKit, CredentialBlindingFactorOprfRequestAuthGroth16,
+        CredentialBlindingFactorOprfRequestAuthProveKit, NullifierOprfRequestAuthGroth16,
+        NullifierOprfRequestAuthProveKit, OprfModule, RpAuth, RpSignatureVerification,
+        SessionOprfRequestAuthProveKit, SessionSignedAction,
     },
 };
 
@@ -81,11 +81,11 @@ fn build_query_builder() -> CircomGroth16MaterialBuilder {
 /// Which OPRF routes a client uses, and so which query proofs it sends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OprfQueryMode {
-    /// The Groth16 query proof, to the V1 routes.
+    /// The Groth16 query proof, to the Groth16 routes.
     #[default]
-    V1,
-    /// The Groth16 and the ProveKit query proof over the same inputs, to the V2 routes.
-    V2,
+    Groth16,
+    /// The Groth16 and the ProveKit query proof over the same inputs, to the ProveKit routes.
+    ProveKit,
 }
 
 impl OprfQueryMode {
@@ -93,16 +93,18 @@ impl OprfQueryMode {
     #[must_use]
     pub const fn module(self, module: OprfModule) -> OprfModule {
         match (self, module) {
-            (Self::V2, OprfModule::Nullifier) => OprfModule::NullifierV2,
-            (Self::V2, OprfModule::CredentialBlindingFactor) => {
-                OprfModule::CredentialBlindingFactorV2
+            (Self::ProveKit, OprfModule::Nullifier) => OprfModule::NullifierProveKit,
+            (Self::ProveKit, OprfModule::CredentialBlindingFactor) => {
+                OprfModule::CredentialBlindingFactorProveKit
             }
-            (Self::V2, OprfModule::Session) => OprfModule::SessionV2,
-            (Self::V1, OprfModule::NullifierV2 | OprfModule::BillingV2) => OprfModule::Nullifier,
-            (Self::V1, OprfModule::CredentialBlindingFactorV2) => {
+            (Self::ProveKit, OprfModule::Session) => OprfModule::SessionProveKit,
+            (Self::Groth16, OprfModule::NullifierProveKit | OprfModule::BillingProveKit) => {
+                OprfModule::Nullifier
+            }
+            (Self::Groth16, OprfModule::CredentialBlindingFactorProveKit) => {
                 OprfModule::CredentialBlindingFactor
             }
-            (Self::V1, OprfModule::SessionV2) => OprfModule::Session,
+            (Self::Groth16, OprfModule::SessionProveKit) => OprfModule::Session,
             (_, module) => module,
         }
     }
@@ -118,7 +120,7 @@ pub struct OprfEntrypoint<'a> {
     threshold: usize,
     /// The material for the Groth16 query proof circuit.
     query_material: &'a CircomGroth16Material,
-    /// The ProveKit query prover, set in [`OprfQueryMode::V2`] only.
+    /// The ProveKit query prover, set in [`OprfQueryMode::ProveKit`] only.
     provekit_prover: Option<OprfQueryProver>,
     /// See [`AuthenticatorProofInput`] for more details. This is owned to zeroize signing key after use.
     authenticator_input: AuthenticatorProofInput,
@@ -158,7 +160,7 @@ impl FullOprfOutput {
 }
 
 impl<'a> OprfEntrypoint<'a> {
-    /// Creates an entrypoint that sends Groth16 query proofs to the V1 routes.
+    /// Creates an entrypoint that sends Groth16 query proofs to the Groth16 routes.
     pub fn new(
         services: &'a [String],
         threshold: usize,
@@ -176,17 +178,17 @@ impl<'a> OprfEntrypoint<'a> {
         }
     }
 
-    /// Sends [`OprfQueryMode::V2`] queries, with a ProveKit query proof from `prover`.
+    /// Sends [`OprfQueryMode::ProveKit`] queries, with a ProveKit query proof from `prover`.
     #[must_use]
-    pub fn with_v2_query_proofs(mut self, prover: OprfQueryProver) -> Self {
+    pub fn with_provekit_query_proofs(mut self, prover: OprfQueryProver) -> Self {
         self.provekit_prover = Some(prover);
         self
     }
 
     const fn mode(&self) -> OprfQueryMode {
         match self.provekit_prover {
-            Some(_) => OprfQueryMode::V2,
-            None => OprfQueryMode::V1,
+            Some(_) => OprfQueryMode::ProveKit,
+            None => OprfQueryMode::Groth16,
         }
     }
 
@@ -225,7 +227,7 @@ impl<'a> OprfEntrypoint<'a> {
         let module = self.mode().module(OprfModule::CredentialBlindingFactor);
         let verifiable_oprf_output = match provekit_proof {
             None => {
-                let auth = CredentialBlindingFactorOprfRequestAuthV1 {
+                let auth = CredentialBlindingFactorOprfRequestAuthGroth16 {
                     proof: groth16_proof.into(),
                     action: *action,
                     nonce: *FieldElement::ZERO,
@@ -236,7 +238,7 @@ impl<'a> OprfEntrypoint<'a> {
                     .await?
             }
             Some(provekit_proof) => {
-                let auth = CredentialBlindingFactorOprfRequestAuthV2 {
+                let auth = CredentialBlindingFactorOprfRequestAuthProveKit {
                     groth16_proof: groth16_proof.into(),
                     provekit_proof,
                     action: *action,
@@ -416,12 +418,12 @@ impl<'a> OprfEntrypoint<'a> {
         } = result;
         let verifiable_oprf_output = match (provekit_proof, query) {
             (None, query) => {
-                let auth = fields.v1(groth16_proof, query.v1_verification());
+                let auth = fields.groth16(groth16_proof, query.rp_signature_verification());
                 self.execute(query_hash, blinding_factor, auth, module)
                     .await?
             }
             (Some(provekit_proof), NullifierQuery::Nullifier) => {
-                let auth = fields.v2_nullifier(groth16_proof, provekit_proof);
+                let auth = fields.provekit_nullifier(groth16_proof, provekit_proof);
                 self.execute(query_hash, blinding_factor, auth, module)
                     .await?
             }
@@ -432,12 +434,13 @@ impl<'a> OprfEntrypoint<'a> {
                     scope,
                 },
             ) => {
-                let auth = fields.v2_billing(groth16_proof, provekit_proof, signed_action, scope);
+                let auth =
+                    fields.provekit_billing(groth16_proof, provekit_proof, signed_action, scope);
                 self.execute(query_hash, blinding_factor, auth, module)
                     .await?
             }
             (Some(provekit_proof), NullifierQuery::Session { signed_action }) => {
-                let auth = fields.v2_session(groth16_proof, provekit_proof, signed_action);
+                let auth = fields.provekit_session(groth16_proof, provekit_proof, signed_action);
                 self.execute(query_hash, blinding_factor, auth, module)
                     .await?
             }
@@ -488,12 +491,12 @@ impl NullifierQuery {
     const fn module(&self) -> OprfModule {
         match self {
             Self::Nullifier => OprfModule::Nullifier,
-            Self::Billing { .. } => OprfModule::BillingV2,
+            Self::Billing { .. } => OprfModule::BillingProveKit,
             Self::Session { .. } => OprfModule::Session,
         }
     }
 
-    fn v1_verification(self) -> Option<RpSignatureVerification> {
+    fn rp_signature_verification(self) -> Option<RpSignatureVerification> {
         match self {
             Self::Nullifier => None,
             Self::Billing {
@@ -515,7 +518,7 @@ impl NullifierQuery {
     }
 }
 
-/// The fields the V1 and V2 nullifier, billing and session auths share.
+/// The fields the Groth16 and ProveKit nullifier, billing and session auths share.
 struct NullifierAuthFields<'r> {
     action: BaseField,
     merkle_root: BaseField,
@@ -523,12 +526,12 @@ struct NullifierAuthFields<'r> {
 }
 
 impl NullifierAuthFields<'_> {
-    fn v1(
+    fn groth16(
         self,
         groth16_proof: Proof<Bn254>,
         rp_signature_verification: Option<RpSignatureVerification>,
-    ) -> NullifierOprfRequestAuthV1 {
-        NullifierOprfRequestAuthV1 {
+    ) -> NullifierOprfRequestAuthGroth16 {
+        NullifierOprfRequestAuthGroth16 {
             proof: groth16_proof.into(),
             action: self.action,
             nonce: *self.proof_request.nonce,
@@ -542,12 +545,12 @@ impl NullifierAuthFields<'_> {
         }
     }
 
-    fn v2_nullifier(
+    fn provekit_nullifier(
         self,
         groth16_proof: Proof<Bn254>,
         provekit_proof: WhirR1CSProof,
-    ) -> NullifierOprfRequestAuthV2 {
-        NullifierOprfRequestAuthV2 {
+    ) -> NullifierOprfRequestAuthProveKit {
+        NullifierOprfRequestAuthProveKit {
             groth16_proof: groth16_proof.into(),
             provekit_proof,
             action: self.action,
@@ -560,14 +563,14 @@ impl NullifierAuthFields<'_> {
         }
     }
 
-    fn v2_billing(
+    fn provekit_billing(
         self,
         groth16_proof: Proof<Bn254>,
         provekit_proof: WhirR1CSProof,
         signed_action: FieldElement,
         scope: BillingContext,
-    ) -> BillingOprfRequestAuthV2 {
-        BillingOprfRequestAuthV2 {
+    ) -> BillingOprfRequestAuthProveKit {
+        BillingOprfRequestAuthProveKit {
             groth16_proof: groth16_proof.into(),
             provekit_proof,
             action: self.action,
@@ -582,13 +585,13 @@ impl NullifierAuthFields<'_> {
         }
     }
 
-    fn v2_session(
+    fn provekit_session(
         self,
         groth16_proof: Proof<Bn254>,
         provekit_proof: WhirR1CSProof,
         signed_action: Option<SessionSignedAction>,
-    ) -> SessionOprfRequestAuthV2 {
-        SessionOprfRequestAuthV2 {
+    ) -> SessionOprfRequestAuthProveKit {
+        SessionOprfRequestAuthProveKit {
             groth16_proof: groth16_proof.into(),
             provekit_proof,
             action: self.action,
@@ -603,8 +606,8 @@ impl NullifierAuthFields<'_> {
     }
 
     // A `ProofRequest` always carries an RP signature, so the client only sends EOA auths.
-    const fn rp_auth(&self) -> RpAuthV2 {
-        RpAuthV2::Eoa {
+    const fn rp_auth(&self) -> RpAuth {
+        RpAuth::Eoa {
             signature: self.proof_request.signature,
         }
     }
@@ -781,7 +784,7 @@ impl<'a> OprfEntrypoint<'a> {
 struct QueryProofResult {
     query_proof_input: QueryProofCircuitInput<TREE_DEPTH>,
     groth16_proof: Proof<Bn254>,
-    /// The ProveKit query proof, in [`OprfQueryMode::V2`].
+    /// The ProveKit query proof, in [`OprfQueryMode::ProveKit`].
     provekit_proof: Option<WhirR1CSProof>,
     query_hash: ark_babyjubjub::Fq,
     blinding_factor: BlindingFactor,
@@ -1232,35 +1235,35 @@ mod tests {
             OprfModule::Session,
         ];
         for module in modules {
-            assert_eq!(OprfQueryMode::V1.module(module), module);
+            assert_eq!(OprfQueryMode::Groth16.module(module), module);
         }
         assert_eq!(
-            modules.map(|module| OprfQueryMode::V2.module(module)),
+            modules.map(|module| OprfQueryMode::ProveKit.module(module)),
             [
-                OprfModule::NullifierV2,
-                OprfModule::CredentialBlindingFactorV2,
-                OprfModule::SessionV2,
+                OprfModule::NullifierProveKit,
+                OprfModule::CredentialBlindingFactorProveKit,
+                OprfModule::SessionProveKit,
             ]
         );
         assert_eq!(
             [
-                OprfModule::NullifierV2,
-                OprfModule::CredentialBlindingFactorV2,
-                OprfModule::SessionV2,
+                OprfModule::NullifierProveKit,
+                OprfModule::CredentialBlindingFactorProveKit,
+                OprfModule::SessionProveKit,
             ]
-            .map(|module| OprfQueryMode::V1.module(module)),
+            .map(|module| OprfQueryMode::Groth16.module(module)),
             modules
         );
-        // Billing queries have no V1 module of their own.
+        // Billing queries have no Groth16 module of their own.
         assert_eq!(
-            OprfQueryMode::V2.module(OprfModule::BillingV2),
-            OprfModule::BillingV2
+            OprfQueryMode::ProveKit.module(OprfModule::BillingProveKit),
+            OprfModule::BillingProveKit
         );
         assert_eq!(
-            OprfQueryMode::V1.module(OprfModule::BillingV2),
+            OprfQueryMode::Groth16.module(OprfModule::BillingProveKit),
             OprfModule::Nullifier
         );
-        assert_eq!(OprfQueryMode::default(), OprfQueryMode::V1);
+        assert_eq!(OprfQueryMode::default(), OprfQueryMode::Groth16);
     }
 
     #[cfg(all(
@@ -1300,16 +1303,16 @@ mod tests {
         let mut rng = rand::thread_rng();
         let (action, nonce, rp_id) = (7u64.into(), 11u64.into(), 42u64.into());
 
-        let v1 = entrypoint()
+        let groth16 = entrypoint()
             .generate_query_proofs(action, nonce, rp_id, &mut rng)
             .unwrap();
-        assert!(v1.provekit_proof.is_none());
+        assert!(groth16.provekit_proof.is_none());
 
-        let v2 = entrypoint()
-            .with_v2_query_proofs(artifacts.oprf_query_prover().unwrap())
+        let provekit = entrypoint()
+            .with_provekit_query_proofs(artifacts.oprf_query_prover().unwrap())
             .generate_query_proofs(action, nonce, rp_id, &mut rng)
             .unwrap();
-        assert!(v2.provekit_proof.is_some());
-        assert_eq!(v2.query_proof_input.rp_id, *rp_id);
+        assert!(provekit.provekit_proof.is_some());
+        assert_eq!(provekit.query_proof_input.rp_id, *rp_id);
     }
 }

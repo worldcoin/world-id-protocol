@@ -26,15 +26,15 @@ pub(crate) mod auth_module {
     const METRICS_ATTR_SESSION_MODULE: &str = "session";
     const METRICS_ATTR_CREDENTIAL_BLINDING: &str = "blinding";
     const METRICS_ATTR_BILLING: &str = "billing";
-    const METRICS_ATTRID_VERSION: &str = "version";
-    const METRICS_ATTR_V1: &str = "v1";
-    const METRICS_ATTR_V2: &str = "v2";
+    const METRICS_ATTRID_QUERY_MODE: &str = "query_mode";
+    const METRICS_ATTR_GROTH16: &str = "groth16";
+    const METRICS_ATTR_PROVEKIT: &str = "provekit";
 
     pub(super) fn describe_metrics() {
         metrics::describe_counter!(
             METRICS_ID_AUTHENTICATION_COUNTER,
             metrics::Unit::Count,
-            "Number of times the authentication modules were hit, by module and module version."
+            "Number of times the authentication modules were hit, by module and query mode."
         );
     }
 
@@ -46,8 +46,8 @@ pub(crate) mod auth_module {
         inc(METRICS_ATTR_SESSION_MODULE, mode);
     }
 
-    /// Counts a billing query (WIP-107). A V1 billing query, sent to the nullifier module, also
-    /// counts as a nullifier-module hit; a V2 one has its own route and does not.
+    /// Counts a billing query (WIP-107). A Groth16 billing query, sent to the nullifier module,
+    /// also counts as a nullifier-module hit; a `ProveKit` one has its own route and does not.
     pub(crate) fn inc_billing(mode: OprfQueryMode) {
         inc(METRICS_ATTR_BILLING, mode);
     }
@@ -60,15 +60,15 @@ pub(crate) mod auth_module {
         metrics::counter!(
             METRICS_ID_AUTHENTICATION_COUNTER,
             METRICS_ATTRID_AUTH_MODULE => module,
-            METRICS_ATTRID_VERSION => version_attr(mode)
+            METRICS_ATTRID_QUERY_MODE => query_mode_attr(mode)
         )
         .increment(1);
     }
 
-    const fn version_attr(mode: OprfQueryMode) -> &'static str {
+    const fn query_mode_attr(mode: OprfQueryMode) -> &'static str {
         match mode {
-            OprfQueryMode::V1 => METRICS_ATTR_V1,
-            OprfQueryMode::V2 => METRICS_ATTR_V2,
+            OprfQueryMode::Groth16 => METRICS_ATTR_GROTH16,
+            OprfQueryMode::ProveKit => METRICS_ATTR_PROVEKIT,
         }
     }
 }
@@ -80,19 +80,19 @@ pub(crate) mod query_proof {
     /// blocking thread.
     const METRICS_ID_PROVEKIT_VERIFICATION_MS: &str =
         "taceo.oprf.node.query_proof.provekit_verification_ms";
-    /// V2 requests rejected because every `ProveKit` verification slot was taken.
+    /// `ProveKit` requests rejected because every `ProveKit` verification slot was taken.
     const METRICS_ID_PROVEKIT_OVERLOADED: &str = "taceo.oprf.node.query_proof.provekit_overloaded";
 
     pub(super) fn describe_metrics() {
         metrics::describe_histogram!(
             METRICS_ID_PROVEKIT_VERIFICATION_MS,
             metrics::Unit::Milliseconds,
-            "Duration of the ProveKit query proof verification of a V2 request."
+            "Duration of a ProveKit query proof verification."
         );
         metrics::describe_counter!(
             METRICS_ID_PROVEKIT_OVERLOADED,
             metrics::Unit::Count,
-            "V2 requests rejected because every ProveKit verification slot was taken."
+            "ProveKit requests rejected because every ProveKit verification slot was taken."
         );
     }
 

@@ -66,9 +66,10 @@ pub struct WorldOprfNodeConfig {
     )]
     pub timeout_external_eth_call: Duration,
 
-    /// How many `ProveKit` query proofs of V2 requests may be verified at once, each on its own
-    /// blocking thread. Defaults to the available CPUs; a V2 request beyond it is rejected as
-    /// overloaded instead of queueing. Keep it well below 512, the size of the blocking thread pool.
+    /// How many `ProveKit` query proofs of `ProveKit` requests may be verified at once, each on its
+    /// own blocking thread. Defaults to the available CPUs; a `ProveKit` request beyond it is
+    /// rejected as overloaded instead of queueing. Keep it well below 512, the size of the blocking
+    /// thread pool.
     #[serde(default)]
     pub max_concurrent_provekit_verifications: Option<NonZeroUsize>,
 

@@ -21,8 +21,9 @@ use world_id_primitives::{
     AuthenticatorPublicKeySet, TREE_DEPTH,
     merkle::MerkleInclusionProof,
     oprf::{
-        CredentialBlindingFactorOprfRequestAuthV1, CredentialBlindingFactorOprfRequestAuthV2,
-        NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2, SessionOprfRequestAuthV2,
+        CredentialBlindingFactorOprfRequestAuthGroth16,
+        CredentialBlindingFactorOprfRequestAuthProveKit, NullifierOprfRequestAuthGroth16,
+        NullifierOprfRequestAuthProveKit, SessionOprfRequestAuthProveKit,
     },
 };
 use world_id_proof::{
@@ -47,27 +48,27 @@ pub struct CreateQueryProofArgs<'a> {
     pub mode: OprfQueryMode,
 }
 
-/// The Groth16 query proof, plus the ProveKit one in [`OprfQueryMode::V2`].
+/// The Groth16 query proof, plus the ProveKit one in [`OprfQueryMode::ProveKit`].
 pub struct QueryProofs {
     pub groth16_proof: Proof<Bn254>,
     pub provekit_proof: Option<WhirR1CSProof>,
 }
 
-/// A nullifier or session request auth, V1 or V2; serializes as the inner auth.
+/// A nullifier or session request auth, Groth16 or ProveKit; serializes as the inner auth.
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub enum NullifierAuth {
-    V1(NullifierOprfRequestAuthV1),
-    V2(NullifierOprfRequestAuthV2),
-    SessionV2(SessionOprfRequestAuthV2),
+    Groth16(NullifierOprfRequestAuthGroth16),
+    ProveKit(NullifierOprfRequestAuthProveKit),
+    SessionProveKit(SessionOprfRequestAuthProveKit),
 }
 
-/// A credential blinding factor request auth, V1 or V2; serializes as the inner auth.
+/// A credential blinding factor request auth, Groth16 or ProveKit; serializes as the inner auth.
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub enum CredentialBlindingFactorAuth {
-    V1(CredentialBlindingFactorOprfRequestAuthV1),
-    V2(CredentialBlindingFactorOprfRequestAuthV2),
+    Groth16(CredentialBlindingFactorOprfRequestAuthGroth16),
+    ProveKit(CredentialBlindingFactorOprfRequestAuthProveKit),
 }
 
 /// Proves and verifies `args.mode`'s query proofs and checks each outputs the expected `q`.
@@ -104,8 +105,8 @@ pub fn create_query_proofs(args: CreateQueryProofArgs<'_>) -> eyre::Result<Query
     let blinded_query = check_query_input_validity(&query_proof_input)?;
 
     let provekit_proof = match mode {
-        OprfQueryMode::V1 => None,
-        OprfQueryMode::V2 => {
+        OprfQueryMode::Groth16 => None,
+        OprfQueryMode::ProveKit => {
             let proof = generate_oprf_query_proof_with_prover(
                 query_proof_input.clone(),
                 artifacts.oprf_query_prover()?,
@@ -147,18 +148,19 @@ pub fn create_query_proofs(args: CreateQueryProofArgs<'_>) -> eyre::Result<Query
 /// The `--oprf-query-mode` values.
 #[derive(clap::ValueEnum, Clone, Copy, Debug, Default)]
 pub enum OprfQueryModeArg {
-    /// The Groth16 query proof, to the V1 routes.
+    /// The Groth16 query proof, to the Groth16 routes.
     #[default]
-    V1,
-    /// The Groth16 and the ProveKit query proof, to the V2 routes.
-    V2,
+    Groth16,
+    /// The Groth16 and the ProveKit query proof, to the ProveKit routes.
+    #[value(name = "provekit")]
+    ProveKit,
 }
 
 impl From<OprfQueryModeArg> for OprfQueryMode {
     fn from(mode: OprfQueryModeArg) -> Self {
         match mode {
-            OprfQueryModeArg::V1 => Self::V1,
-            OprfQueryModeArg::V2 => Self::V2,
+            OprfQueryModeArg::Groth16 => Self::Groth16,
+            OprfQueryModeArg::ProveKit => Self::ProveKit,
         }
     }
 }
@@ -194,12 +196,13 @@ pub struct WorldDevClientConfig {
     #[clap(long, env = "OPRF_DEV_CLIENT_USE_HARDCODED_RP_SIGNER")]
     pub use_hardcoded_rp_signer: bool,
 
-    /// OPRF routes to query: `v1` (Groth16) or `v2` (Groth16 + ProveKit, release-built nodes).
+    /// OPRF routes to query: `groth16` (Groth16) or `provekit` (Groth16 + ProveKit, release-built
+    /// nodes).
     #[clap(
         long,
         env = "OPRF_DEV_CLIENT_OPRF_QUERY_MODE",
         value_enum,
-        default_value_t = OprfQueryModeArg::V1
+        default_value_t = OprfQueryModeArg::Groth16
     )]
     pub oprf_query_mode: OprfQueryModeArg,
 
@@ -326,7 +329,7 @@ pub async fn init_authenticator(
 #[cfg(test)]
 mod tests {
     use world_id_primitives::{
-        oprf::{OprfModule, RpAuthV2},
+        oprf::{OprfModule, RpAuth},
         rp::RpId,
     };
 
@@ -363,7 +366,7 @@ mod tests {
     /// The node decodes the inner auth, so the enums must add nothing on the wire.
     #[test]
     fn auth_enums_serialize_as_the_inner_auth() {
-        let v2 = CredentialBlindingFactorOprfRequestAuthV2 {
+        let provekit = CredentialBlindingFactorOprfRequestAuthProveKit {
             groth16_proof: groth16_proof().into(),
             provekit_proof: serde_json::from_value(
                 serde_json::json!({ "narg_string": "0102", "hints": "03" }),
@@ -374,63 +377,69 @@ mod tests {
             merkle_root: ark_babyjubjub::Fq::from(2u64),
             issuer_schema_id: 3,
         };
-        let v1 = CredentialBlindingFactorOprfRequestAuthV1 {
+        let groth16 = CredentialBlindingFactorOprfRequestAuthGroth16 {
             proof: groth16_proof().into(),
-            action: v2.action,
-            nonce: v2.nonce,
-            merkle_root: v2.merkle_root,
-            issuer_schema_id: v2.issuer_schema_id,
+            action: provekit.action,
+            nonce: provekit.nonce,
+            merkle_root: provekit.merkle_root,
+            issuer_schema_id: provekit.issuer_schema_id,
         };
         assert_eq!(
-            cbor(&CredentialBlindingFactorAuth::V2(v2.clone())),
-            cbor(&v2)
+            cbor(&CredentialBlindingFactorAuth::ProveKit(provekit.clone())),
+            cbor(&provekit)
         );
         assert_eq!(
-            cbor(&CredentialBlindingFactorAuth::V1(v1.clone())),
-            cbor(&v1)
+            cbor(&CredentialBlindingFactorAuth::Groth16(groth16.clone())),
+            cbor(&groth16)
         );
 
-        let v2 = NullifierOprfRequestAuthV2 {
+        let provekit = NullifierOprfRequestAuthProveKit {
             groth16_proof: groth16_proof().into(),
-            provekit_proof: v2.provekit_proof,
-            action: v2.action,
-            nonce: v2.nonce,
-            merkle_root: v2.merkle_root,
+            provekit_proof: provekit.provekit_proof,
+            action: provekit.action,
+            nonce: provekit.nonce,
+            merkle_root: provekit.merkle_root,
             created_at: 4,
             expires_at: 5,
             rp_id: RpId::new(6),
-            rp_auth: RpAuthV2::Wip101 {
+            rp_auth: RpAuth::Wip101 {
                 data: Default::default(),
             },
         };
-        let v1 = NullifierOprfRequestAuthV1 {
+        let groth16 = NullifierOprfRequestAuthGroth16 {
             proof: groth16_proof().into(),
-            action: v2.action,
-            nonce: v2.nonce,
-            merkle_root: v2.merkle_root,
-            created_at: v2.created_at,
-            expires_at: v2.expires_at,
+            action: provekit.action,
+            nonce: provekit.nonce,
+            merkle_root: provekit.merkle_root,
+            created_at: provekit.created_at,
+            expires_at: provekit.expires_at,
             signature: None,
-            rp_id: v2.rp_id,
+            rp_id: provekit.rp_id,
             wip101_data: None,
             rp_signature_verification: None,
         };
-        assert_eq!(cbor(&NullifierAuth::V2(v2.clone())), cbor(&v2));
-        assert_eq!(cbor(&NullifierAuth::V1(v1.clone())), cbor(&v1));
+        assert_eq!(
+            cbor(&NullifierAuth::ProveKit(provekit.clone())),
+            cbor(&provekit)
+        );
+        assert_eq!(
+            cbor(&NullifierAuth::Groth16(groth16.clone())),
+            cbor(&groth16)
+        );
     }
 
     #[test]
-    fn v2_mode_stress_tests_the_v2_routes() {
+    fn provekit_mode_stress_tests_the_provekit_routes() {
         let routes = [
-            (OprfModule::Nullifier, "nullifier_v2"),
-            (OprfModule::Session, "session_v2"),
+            (OprfModule::Nullifier, "nullifier_provekit"),
+            (OprfModule::Session, "session_provekit"),
             (
                 OprfModule::CredentialBlindingFactor,
-                "credential_blinding_factor_v2",
+                "credential_blinding_factor_provekit",
             ),
         ];
         for (module, route) in routes {
-            assert_eq!(OprfQueryMode::V2.module(module).to_string(), route);
+            assert_eq!(OprfQueryMode::ProveKit.module(module).to_string(), route);
         }
     }
 
@@ -449,8 +458,15 @@ mod tests {
             WorldDevClientConfig::try_parse_from(args)
         };
         let mode = |mode: &[&str]| OprfQueryMode::from(parse(mode).unwrap().oprf_query_mode);
-        assert_eq!(mode(&[]), OprfQueryMode::V1);
-        assert_eq!(mode(&["--oprf-query-mode", "v2"]), OprfQueryMode::V2);
-        assert!(parse(&["--oprf-query-mode", "v3"]).is_err());
+        assert_eq!(mode(&[]), OprfQueryMode::Groth16);
+        assert_eq!(
+            mode(&["--oprf-query-mode", "groth16"]),
+            OprfQueryMode::Groth16
+        );
+        assert_eq!(
+            mode(&["--oprf-query-mode", "provekit"]),
+            OprfQueryMode::ProveKit
+        );
+        assert!(parse(&["--oprf-query-mode", "v2"]).is_err());
     }
 }

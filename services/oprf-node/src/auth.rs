@@ -128,7 +128,7 @@ impl QueryProofVerifier {
     }
 
     /// Returns whether the query proofs of a request verify for `public_inputs`: its Groth16
-    /// proof and, for a V2 request, its `ProveKit` proof.
+    /// proof and, for a `ProveKit` request, its `ProveKit` proof.
     ///
     /// The `ProveKit` proof is verified only if the Groth16 proof is valid, as it is far more
     /// expensive to verify.
@@ -412,7 +412,7 @@ mod tests {
             })
         }
 
-        /// Generates a valid Groth16 query proof and blinds the query, for a V1 request.
+        /// Generates a valid Groth16 query proof and blinds the query, for a Groth16 request.
         ///
         /// `action` is the action field element (zero for credential blinding factor,
         /// a valid session/nullifier action for other modules).
@@ -431,14 +431,14 @@ mod tests {
         }
 
         /// Generates a Groth16 and a `ProveKit` query proof over the same blinded query, for a
-        /// V2 request.
-        pub(crate) fn generate_v2_query_proofs(
+        /// `ProveKit` request.
+        pub(crate) fn generate_provekit_query_proofs(
             &self,
             action: FieldElement,
             query_origin_id: FieldElement,
-        ) -> eyre::Result<V2QueryProofs> {
+        ) -> eyre::Result<ProveKitQueryProofs> {
             let (input, blinded_query) = self.query_proof_input(action, query_origin_id)?;
-            Ok(V2QueryProofs {
+            Ok(ProveKitQueryProofs {
                 groth16_proof: generate_groth16_query_proof(&input)?,
                 provekit_proof: generate_oprf_query_proof(input, test_artifacts())?.proof,
                 blinded_query,
@@ -521,8 +521,8 @@ mod tests {
         pub(crate) nonce: ark_babyjubjub::Fq,
     }
 
-    /// Result of [`OprfRequestAuthTestSetup::generate_v2_query_proofs`].
-    pub(crate) struct V2QueryProofs {
+    /// Result of [`OprfRequestAuthTestSetup::generate_provekit_query_proofs`].
+    pub(crate) struct ProveKitQueryProofs {
         pub(crate) groth16_proof: Groth16QueryProof,
         pub(crate) provekit_proof: WhirR1CSProof,
         pub(crate) blinded_query: ark_babyjubjub::EdwardsAffine,
