@@ -18,9 +18,6 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
     /// @dev The BN254 scalar field order.
     uint256 internal constant R = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001;
 
-    /// @dev The Merkle tree depth the ProveKit circuit is built for.
-    uint256 internal constant CIRCUIT_TREE_DEPTH = 30;
-
     /// @notice The Groth16 verifier this adapter forwards to.
     Verifier public immutable GROTH16_VERIFIER;
 
@@ -56,7 +53,8 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
 
         if (currentMode == Mode.Groth16Only) return;
 
-        if (!_isAttested(input) && currentMode != Mode.AttestationOptional) revert AttestationMissing();
+        bool attested = TEE_VERIFIER.isAttested(_statementHash(input));
+        if (!attested && currentMode != Mode.AttestationOptional) revert AttestationMissing();
     }
 
     /// @inheritdoc IWorldIDTeeVerifierAdapter
@@ -73,20 +71,11 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
         }
     }
 
-    function _isAttested(uint256[15] calldata input) internal view returns (bool) {
-        if (input[7] != CIRCUIT_TREE_DEPTH) return false;
-        return TEE_VERIFIER.isAttested(StatementHash.compute(VK_ID, _circuitPublicInputs(input)));
-    }
-
-    /// @dev The ProveKit circuit has no tree depth input and outputs the nullifier, which follows its inputs.
-    function _circuitPublicInputs(uint256[15] calldata input) internal pure returns (uint256[] memory publicInputs) {
-        publicInputs = new uint256[](14);
-        for (uint256 i = 1; i < 7; i++) {
-            publicInputs[i - 1] = input[i];
+    function _statementHash(uint256[15] calldata input) internal view returns (bytes32) {
+        uint256[] memory publicInputs = new uint256[](input.length);
+        for (uint256 i = 0; i < input.length; i++) {
+            publicInputs[i] = input[i];
         }
-        for (uint256 i = 8; i < 15; i++) {
-            publicInputs[i - 2] = input[i];
-        }
-        publicInputs[13] = input[0];
+        return StatementHash.compute(VK_ID, publicInputs);
     }
 }
