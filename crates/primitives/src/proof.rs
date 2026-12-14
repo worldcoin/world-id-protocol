@@ -13,7 +13,7 @@ use crate::{
     credential::{deserialize_public_key, serialize_public_key},
 };
 
-/// Encoded World ID Proof.
+/// Encoded Groth16 World ID Proof; see [`ProveKitNullifierProof`] for the ProveKit counterpart.
 ///
 /// Internally, the first 4 elements are a compressed Groth16 proof
 /// [a (G1), b (G2), b (G2), c (G1)]. Proofs also require the root hash of the Merkle tree
