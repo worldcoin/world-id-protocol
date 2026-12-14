@@ -41,6 +41,7 @@ fn load_world_id_config() -> Result<FullWorldOprfNodeConfig, config::ConfigError
             .separator("__")
             .list_separator(",")
             .with_list_parse_key("service.rpc.http_urls")
+            .with_list_parse_key("service.nodes")
             .try_parsing(true),
     );
 

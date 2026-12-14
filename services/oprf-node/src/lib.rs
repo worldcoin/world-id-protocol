@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use eyre::Context;
 use taceo_oprf::{
+    client::{Connector, to_oprf_uri_many},
     service::{OprfServiceBuilder, StartedServices, secret_manager::SecretManagerService},
     types::service::NodeInformation,
 };
@@ -73,7 +74,8 @@ pub mod metrics;
 ///     `ProveKit` requests (a Groth16 and a `ProveKit` query proof); `ProveKit` billing queries
 ///     have their own route
 ///   - Credential blinding factor OPRF request authentication, for Groth16 and `ProveKit` requests
-/// - Initializing the OPRF service and registering its modules
+/// - Initializing the OPRF service and registering its modules; the `ProveKit` modules also serve
+///   a delegate endpoint that runs the OPRF protocol with all nodes on behalf of a client
 /// - Constructing the Axum router for handling incoming HTTP requests
 ///
 /// # Arguments
@@ -164,38 +166,79 @@ pub fn start(
         ));
 
     tracing::info!("init oprf service..");
-    let router = OprfServiceBuilder::init(
+    let builder = OprfServiceBuilder::init(
         node_config,
         secret_manager,
         started_services,
         node_information,
         taceo_nodes_common::version_info!(),
-    )
-    .module(
-        &format!("/{}", OprfModule::NullifierProveKit),
-        Arc::new(NullifierRpModuleAuthProveKit(Arc::clone(&nullifier_auth))),
-    )
-    .module(
-        &format!("/{}", OprfModule::BillingProveKit),
-        Arc::new(BillingRpModuleAuthProveKit(Arc::clone(&nullifier_auth))),
-    )
-    .module(
-        &format!("/{}", OprfModule::CredentialBlindingFactorProveKit),
-        Arc::new(CredentialBlindingFactorModuleAuthProveKit(Arc::clone(
-            &credential_blinding_factor_oprf_req_auth_service,
-        ))),
-    )
-    .module(
-        &format!("/{}", OprfModule::SessionProveKit),
-        Arc::new(SessionRpModuleAuthProveKit(Arc::clone(&session_auth))),
-    )
-    .module(&format!("/{}", OprfModule::Nullifier), nullifier_auth)
-    .module(
-        &format!("/{}", OprfModule::CredentialBlindingFactor),
+    );
+    add_modules(
+        builder,
+        &config.nodes,
+        nullifier_auth,
+        session_auth,
         credential_blinding_factor_oprf_req_auth_service,
     )
-    .module(&format!("/{}", OprfModule::Session), session_auth)
-    .build();
+}
+
+/// Adds the OPRF modules and builds the router; the `ProveKit` modules delegate to `nodes`.
+fn add_modules(
+    builder: OprfServiceBuilder,
+    nodes: &[String],
+    nullifier_auth: Arc<RpModuleAuth>,
+    session_auth: Arc<RpModuleAuth>,
+    credential_blinding_factor_oprf_req_auth_service: Arc<CredentialBlindingFactorModuleAuth>,
+) -> eyre::Result<axum::Router> {
+    let connector = ws_connector();
+    let nodes = |module: OprfModule| {
+        to_oprf_uri_many(nodes, module)
+            .with_context(|| format!("while building the URIs of the nodes' {module} module"))
+    };
+    let router = builder
+        .module_with_delegate(
+            &format!("/{}", OprfModule::NullifierProveKit),
+            Arc::new(NullifierRpModuleAuthProveKit(Arc::clone(&nullifier_auth))),
+            nodes(OprfModule::NullifierProveKit)?,
+            connector.clone(),
+        )
+        .module_with_delegate(
+            &format!("/{}", OprfModule::BillingProveKit),
+            Arc::new(BillingRpModuleAuthProveKit(Arc::clone(&nullifier_auth))),
+            nodes(OprfModule::BillingProveKit)?,
+            connector.clone(),
+        )
+        .module_with_delegate(
+            &format!("/{}", OprfModule::CredentialBlindingFactorProveKit),
+            Arc::new(CredentialBlindingFactorModuleAuthProveKit(Arc::clone(
+                &credential_blinding_factor_oprf_req_auth_service,
+            ))),
+            nodes(OprfModule::CredentialBlindingFactorProveKit)?,
+            connector.clone(),
+        )
+        .module_with_delegate(
+            &format!("/{}", OprfModule::SessionProveKit),
+            Arc::new(SessionRpModuleAuthProveKit(Arc::clone(&session_auth))),
+            nodes(OprfModule::SessionProveKit)?,
+            connector,
+        )
+        .module(&format!("/{}", OprfModule::Nullifier), nullifier_auth)
+        .module(
+            &format!("/{}", OprfModule::CredentialBlindingFactor),
+            credential_blinding_factor_oprf_req_auth_service,
+        )
+        .module(&format!("/{}", OprfModule::Session), session_auth)
+        .build();
 
     Ok(router)
+}
+
+/// The connector for the WebSocket connections to the other nodes: TLS with the web PKI roots.
+fn ws_connector() -> Connector {
+    let mut root_store = rustls::RootCertStore::empty();
+    root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(root_store)
+        .with_no_client_auth();
+    Connector::Rustls(Arc::new(config))
 }

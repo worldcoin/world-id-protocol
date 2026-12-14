@@ -23,6 +23,12 @@ pub struct WorldOprfNodeConfig {
     /// The address of the `CredentialSchemaIssuerRegistry` smart contract
     pub credential_schema_issuer_registry_contract: Address,
 
+    /// The URLs of all OPRF nodes, this one included, as a client knows them
+    ///
+    /// The delegate endpoints of the `ProveKit` modules run the OPRF protocol with these nodes on
+    /// behalf of a client.
+    pub nodes: Vec<String>,
+
     /// The OPRF service config
     #[serde(rename = "oprf")]
     pub node_config: OprfNodeServiceConfig,
@@ -205,6 +211,7 @@ impl WorldOprfNodeConfig {
         environment: taceo_oprf::service::Environment,
         version_req: VersionReq,
         contracts: WorldIdNodeContracts,
+        nodes: Vec<String>,
         rpc_provider_config: web3::HttpRpcProviderConfig,
     ) -> Self {
         let WorldIdNodeContracts {
@@ -216,6 +223,7 @@ impl WorldOprfNodeConfig {
             world_id_registry_contract,
             rp_registry_contract,
             credential_schema_issuer_registry_contract,
+            nodes,
             rpc_provider_config,
             created_at_max_difference: Self::default_created_at_max_difference(),
             expires_at_max_difference: Self::default_expires_at_max_difference(),

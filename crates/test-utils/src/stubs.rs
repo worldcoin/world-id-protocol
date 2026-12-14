@@ -195,23 +195,21 @@ impl MutableIndexerStub {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Spawns a single node of spawn_oprf_nodes_with_billing"
+)]
 async fn spawn_orpf_node(
     anvil: &TestAnvil,
     secret_manager: taceo_oprf::service::secret_manager::SecretManagerService,
+    listener: TcpListener,
+    url: String,
+    nodes: Vec<String>,
     world_id_registry_contract: Address,
     rp_registry_contract: Address,
     credential_schema_issuer_registry_contract: Address,
     billing: Option<BillingContractConfig>,
 ) -> String {
-    // An OS-assigned port: tests spawning nodes run concurrently in separate processes.
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:0")
-        .await
-        .expect("Can bind listener");
-    let port = listener
-        .local_addr()
-        .expect("Can read listener address")
-        .port();
-    let url = format!("http://localhost:{port}");
     let contracts = WorldIdNodeContracts {
         world_id_registry_contract,
         rp_registry_contract,
@@ -221,6 +219,7 @@ async fn spawn_orpf_node(
         taceo_oprf::service::Environment::Dev,
         VersionReq::STAR,
         contracts,
+        nodes,
         HttpRpcProviderConfig::with_default_values([anvil.endpoint()])
             .expect("Can build http provider"),
     );
@@ -290,10 +289,30 @@ pub async fn spawn_oprf_nodes_with_billing(
         secret_manager3,
         secret_manager4,
     ] = secret_managers;
-    let spawn = |secret_manager| {
+    // OS-assigned ports: tests spawning nodes run concurrently in separate processes. Each node
+    // knows all nodes' URLs, so all ports are bound before any node starts.
+    let [listener0, listener1, listener2, listener3, listener4] = [
+        bind_any_port().await,
+        bind_any_port().await,
+        bind_any_port().await,
+        bind_any_port().await,
+        bind_any_port().await,
+    ];
+    let urls = [&listener0, &listener1, &listener2, &listener3, &listener4].map(|listener| {
+        let port = listener
+            .local_addr()
+            .expect("Can read listener address")
+            .port();
+        format!("http://localhost:{port}")
+    });
+    let [url0, url1, url2, url3, url4] = urls.clone();
+    let spawn = |secret_manager, listener, url| {
         spawn_orpf_node(
             anvil,
             secret_manager,
+            listener,
+            url,
+            urls.to_vec(),
             world_id_registry_contract,
             rp_registry_contract,
             credential_schema_issuer_registry_contract,
@@ -301,13 +320,19 @@ pub async fn spawn_oprf_nodes_with_billing(
         )
     };
     tokio::join!(
-        spawn(secret_manager0),
-        spawn(secret_manager1),
-        spawn(secret_manager2),
-        spawn(secret_manager3),
-        spawn(secret_manager4),
+        spawn(secret_manager0, listener0, url0),
+        spawn(secret_manager1, listener1, url1),
+        spawn(secret_manager2, listener2, url2),
+        spawn(secret_manager3, listener3, url3),
+        spawn(secret_manager4, listener4, url4),
     )
     .into()
+}
+
+async fn bind_any_port() -> TcpListener {
+    TcpListener::bind("0.0.0.0:0")
+        .await
+        .expect("Can bind listener")
 }
 
 const OPRF_KEY_GEN_IMAGE: &str = "ghcr.io/taceolabs/oprf-service/oprf-key-gen";

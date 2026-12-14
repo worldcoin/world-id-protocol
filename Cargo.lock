@@ -12588,6 +12588,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "webpki-roots 1.0.10",
  "world-id-primitives",
  "world-id-proof",
  "world-id-registries",
