@@ -2,34 +2,15 @@ name: Release OPRF Node
 
 on:
   push:
-    tags:
-      - "world-id-oprf-node-v*"
+    branches:
+      - fg/oprf-provekit-node-testing
 
 permissions:
   contents: read
 
 jobs:
-  prepare:
-    name: Prepare release metadata
-    runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.v.outputs.version }}
-      prerelease: ${{ steps.v.outputs.prerelease }}
-    steps:
-      - name: Resolve version
-        id: v
-        run: |
-          VERSION="${GITHUB_REF_NAME#world-id-oprf-node-}"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          fi
-
   build-docker:
     name: Build Docker
-    needs: prepare
     permissions:
       actions: write
       contents: read
@@ -39,56 +20,5 @@ jobs:
     uses: ./.github/workflows/build-docker.yml
     with:
       service: oprf-node
-      version: ${{ needs.prepare.outputs.version }}
+      version: ${{ github.sha }}
     secrets: inherit
-
-  github-release:
-    name: GitHub Release
-    needs: [prepare, build-docker]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 https://github.com/actions/checkout/releases/tag/v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-
-      - name: Generate release notes
-        id: notes
-        uses: orhun/git-cliff-action@f50e11560dce63f7c33227798f90b924471a88b5 # v4.8.0 https://github.com/orhun/git-cliff-action/releases/tag/v4.8.0
-        with:
-          config: services/oprf-node/cliff.toml
-          args: --include-path "services/oprf-node/**" --latest --strip all
-
-      - name: Create GitHub release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          PRERELEASE_FLAG=""
-          if [[ "${{ needs.prepare.outputs.prerelease }}" == "true" ]]; then
-            PRERELEASE_FLAG="--prerelease"
-          fi
-          gh release create "$GITHUB_REF_NAME" \
-            --title "world-id-oprf-node ${{ needs.prepare.outputs.version }}" \
-            --notes-file "${{ steps.notes.outputs.changelog }}" \
-            $PRERELEASE_FLAG
-
-  queue-release-signing:
-    name: Queue release signing
-    needs: github-release
-    if: github.repository == 'worldcoin/world-id-protocol' && vars.RELEASE_PQC_AUTO_START == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - name: Checkout the signing dispatcher
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: ./.github/actions/queue-release-signing
-        with:
-          tag: ${{ github.ref_name }}
