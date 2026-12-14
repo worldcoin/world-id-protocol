@@ -11,8 +11,9 @@ pub use embedding_similarity::{
 
 use crate::{
     FieldElement, Nullifier, OprfPrefix, OprfPrefixedFieldElement as _, POH_ISSUER_SCHEMA_ID,
-    PrimitiveError, SELFIE_CHECK_ISSUER_SCHEMA_ID, SessionId, SessionNullifier, SessionRef,
-    ZeroKnowledgeProof, authenticator_assertion::AatRequirements, rp::RpId,
+    PrimitiveError, ProveKitNullifierProof, SELFIE_CHECK_ISSUER_SCHEMA_ID, SessionId,
+    SessionNullifier, SessionRef, ZeroKnowledgeProof, authenticator_assertion::AatRequirements,
+    rp::RpId,
 };
 use serde::{Deserialize, Serialize, de::Error as _};
 use std::collections::HashSet;
@@ -463,9 +464,15 @@ pub struct ProofResponse {
 ///
 /// Exactly one of `nullifier` or `session_nullifier` should be present.
 ///
+/// # Proof
+///
+/// The proof is a [`ResponseProof`]. On the wire a Groth16 proof is `proof`, as it always was,
+/// and a ProveKit proof is `provekit_proof`; exactly one of the two is present.
+///
 /// Unknown JSON fields are ignored during deserialization; see
 /// [`ProofResponse`] for the forward-compatibility rationale.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "RawResponseItem")]
 pub struct ResponseItem {
     /// An RP-defined identifier for this request item used to match against constraints and responses.
     ///
@@ -475,8 +482,8 @@ pub struct ResponseItem {
     /// Unique identifier for the credential schema and issuer pair.
     pub issuer_schema_id: u64,
 
-    /// Encoded World ID Proof. See [`ZeroKnowledgeProof`] for more details.
-    pub proof: ZeroKnowledgeProof,
+    /// The World ID Proof, made with Groth16 or ProveKit.
+    pub proof: ResponseProof,
 
     /// A [`Nullifier`] for Uniqueness proofs.
     ///
@@ -515,17 +522,17 @@ impl ProofResponse {
 impl ResponseItem {
     /// Create a new response item for a Uniqueness proof.
     #[must_use]
-    pub const fn new_uniqueness(
+    pub fn new_uniqueness(
         identifier: String,
         issuer_schema_id: u64,
-        proof: ZeroKnowledgeProof,
+        proof: impl Into<ResponseProof>,
         nullifier: Nullifier,
         expires_at_min: u64,
     ) -> Self {
         Self {
             identifier,
             issuer_schema_id,
-            proof,
+            proof: proof.into(),
             nullifier: Some(nullifier),
             session_nullifier: None,
             expires_at_min,
@@ -534,17 +541,17 @@ impl ResponseItem {
 
     /// Create a new response item for a Session proof.
     #[must_use]
-    pub const fn new_session(
+    pub fn new_session(
         identifier: String,
         issuer_schema_id: u64,
-        proof: ZeroKnowledgeProof,
+        proof: impl Into<ResponseProof>,
         session_nullifier: SessionNullifier,
         expires_at_min: u64,
     ) -> Self {
         Self {
             identifier,
             issuer_schema_id,
-            proof,
+            proof: proof.into(),
             nullifier: None,
             session_nullifier: Some(session_nullifier),
             expires_at_min,
@@ -561,6 +568,128 @@ impl ResponseItem {
     #[must_use]
     pub const fn is_uniqueness(&self) -> bool {
         self.nullifier.is_some()
+    }
+}
+
+/// The proof of a [`ResponseItem`]: which proof system made it, and the proof.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResponseProof {
+    /// A Groth16 proof of the circom nullifier circuit, which `WorldIDVerifier` verifies on-chain.
+    Groth16(ZeroKnowledgeProof),
+    /// A ProveKit proof of the Noir OPRF Nullifier circuit, verified off-chain. UNAUDITED.
+    ProveKit(ProveKitNullifierProof),
+}
+
+impl ResponseProof {
+    /// Returns the Groth16 proof, or `None` for a ProveKit proof.
+    #[must_use]
+    pub const fn as_groth16(&self) -> Option<&ZeroKnowledgeProof> {
+        match self {
+            Self::Groth16(proof) => Some(proof),
+            Self::ProveKit(_) => None,
+        }
+    }
+
+    /// Returns the ProveKit proof, or `None` for a Groth16 proof.
+    #[must_use]
+    pub const fn as_provekit(&self) -> Option<&ProveKitNullifierProof> {
+        match self {
+            Self::Groth16(_) => None,
+            Self::ProveKit(proof) => Some(proof),
+        }
+    }
+}
+
+impl From<ZeroKnowledgeProof> for ResponseProof {
+    fn from(proof: ZeroKnowledgeProof) -> Self {
+        Self::Groth16(proof)
+    }
+}
+
+impl From<ProveKitNullifierProof> for ResponseProof {
+    fn from(proof: ProveKitNullifierProof) -> Self {
+        Self::ProveKit(proof)
+    }
+}
+
+// Written field by field rather than through `into = "RawResponseItem"`, which would clone a
+// ProveKit proof of several hundred KB on every serialization.
+impl Serialize for ResponseItem {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        RawResponseItemRef {
+            identifier: &self.identifier,
+            issuer_schema_id: self.issuer_schema_id,
+            proof: self.proof.as_groth16(),
+            provekit_proof: self.proof.as_provekit(),
+            nullifier: self.nullifier.as_ref(),
+            session_nullifier: self.session_nullifier.as_ref(),
+            expires_at_min: self.expires_at_min,
+        }
+        .serialize(serializer)
+    }
+}
+
+/// The wire form of a [`ResponseItem`], in field order, written from a borrowed item.
+#[derive(Serialize)]
+struct RawResponseItemRef<'a> {
+    identifier: &'a str,
+    issuer_schema_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proof: Option<&'a ZeroKnowledgeProof>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provekit_proof: Option<&'a ProveKitNullifierProof>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nullifier: Option<&'a Nullifier>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_nullifier: Option<&'a SessionNullifier>,
+    expires_at_min: u64,
+}
+
+/// The wire form of a [`ResponseItem`], as read.
+#[derive(Deserialize)]
+struct RawResponseItem {
+    identifier: String,
+    issuer_schema_id: u64,
+    #[serde(default)]
+    proof: Option<ZeroKnowledgeProof>,
+    #[serde(default)]
+    provekit_proof: Option<ProveKitNullifierProof>,
+    #[serde(default)]
+    nullifier: Option<Nullifier>,
+    #[serde(default)]
+    session_nullifier: Option<SessionNullifier>,
+    expires_at_min: u64,
+}
+
+impl TryFrom<RawResponseItem> for ResponseItem {
+    type Error = PrimitiveError;
+
+    fn try_from(raw: RawResponseItem) -> Result<Self, Self::Error> {
+        let proof = match (raw.proof, raw.provekit_proof) {
+            (Some(proof), None) => ResponseProof::Groth16(proof),
+            (None, Some(proof)) => ResponseProof::ProveKit(proof),
+            (None, None) => {
+                return Err(PrimitiveError::InvalidInput {
+                    attribute: "proof".to_string(),
+                    reason: "a response item needs `proof` or `provekit_proof`".to_string(),
+                });
+            }
+            (Some(_), Some(_)) => {
+                return Err(PrimitiveError::InvalidInput {
+                    attribute: "provekit_proof".to_string(),
+                    reason: "a response item takes only one of `proof` and `provekit_proof`"
+                        .to_string(),
+                });
+            }
+        };
+        Ok(Self {
+            identifier: raw.identifier,
+            issuer_schema_id: raw.issuer_schema_id,
+            proof,
+            nullifier: raw.nullifier,
+            session_nullifier: raw.session_nullifier,
+            expires_at_min: raw.expires_at_min,
+        })
     }
 }
 
@@ -3356,3 +3485,6 @@ mod tests {
 
 #[cfg(test)]
 mod embedding_similarity_tests;
+
+#[cfg(test)]
+mod response_proof_tests;

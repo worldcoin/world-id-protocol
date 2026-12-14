@@ -118,6 +118,18 @@ pub struct OwnershipProof {
     pub merkle_root: FieldElement,
 }
 
+/// A Uniqueness or Session proof made with the Noir OPRF Nullifier circuit and ProveKit.
+///
+/// Like [`ZeroKnowledgeProof`], it carries the `WorldIDRegistry` root it proves against. The
+/// verifier supplies every other public input from its request and the response item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProveKitNullifierProof {
+    /// The WHIR R1CS proof from ProveKit.
+    pub proof: provekit_common::WhirR1CSProof,
+    /// Merkle tree root used for inclusion within the circuit.
+    pub merkle_root: FieldElement,
+}
+
 /// A WIP-202 Proof of Embedding Similarity.
 ///
 /// The RP verifies it with its own `rp_id`, `nonce`, `challenge_hash`, `signal_hash`, Credential

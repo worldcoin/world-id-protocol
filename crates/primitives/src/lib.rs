@@ -81,7 +81,9 @@ pub use session::{SessionId, SessionNullifier, SessionRef};
 #[cfg(feature = "protocol")]
 pub mod proof;
 #[cfg(feature = "protocol")]
-pub use proof::{EmbeddingSimilarityProof, OwnershipProof, ZeroKnowledgeProof};
+pub use proof::{
+    EmbeddingSimilarityProof, OwnershipProof, ProveKitNullifierProof, ZeroKnowledgeProof,
+};
 
 /// Contains types specifically related to relying parties.
 pub mod rp;
@@ -101,7 +103,7 @@ pub mod request;
 pub use request::{
     ConstraintExpr, ConstraintKind, ConstraintNode, EmbeddingSimilarityParams,
     EmbeddingSimilarityResponseItem, MAX_CONSTRAINT_NODES, ProofRequest, ProofResponse, ProofType,
-    RequestItem, RequestVersion, ResponseItem, ValidationError,
+    RequestItem, RequestVersion, ResponseItem, ResponseProof, ValidationError,
 };
 
 pub use eddsa_babyjubjub::{EdDSAPrivateKey, EdDSAPublicKey, EdDSASignature};
