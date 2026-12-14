@@ -7,7 +7,7 @@ use clap::Parser;
 use eyre::Context as _;
 use rand::{CryptoRng, Rng, SeedableRng as _};
 use taceo_oprf::{
-    client::Connector,
+    client::{Connector, delegate_distributed_oprf, to_delegate_oprf_url},
     core::oprf::BlindingFactor,
     dev_client::{DevClient, DevClientConfig, StressTestItem, health_checks},
     types::{OprfKeyId, ShareEpoch, api::OprfRequest, async_trait, crypto::OprfPublicKey},
@@ -24,6 +24,7 @@ use world_id_primitives::{
         CredentialBlindingFactorOprfRequestAuthGroth16,
         CredentialBlindingFactorOprfRequestAuthProveKit, OprfModule,
     },
+    poseidon::ds,
 };
 use world_id_proof::{
     AuthenticatorProofInput, OprfEntrypoint, OprfQueryMode, artifacts::ZkArtifactSource as _,
@@ -136,14 +137,42 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
         Ok(share_epoch)
     }
 
+    /// Runs a credential blinding factor query through the delegate endpoint of
+    /// `delegate_service`, the first node by default. Only the `ProveKit` route has one, so the
+    /// query carries `ProveKit` query proofs whatever `--oprf-query-mode` says.
     async fn run_delegate_oprf(
         &self,
-        _config: &DevClientConfig,
-        _setup: Self::Setup,
-        _delegate_service: Option<String>,
-        _client: &reqwest::Client,
+        config: &DevClientConfig,
+        setup: Self::Setup,
+        delegate_service: Option<String>,
+        client: &reqwest::Client,
     ) -> eyre::Result<ShareEpoch> {
-        eyre::bail!("delegated OPRF is not supported by the World ID issuer dev client")
+        let delegate_service = match delegate_service {
+            Some(service) => service,
+            None => config
+                .nodes
+                .first()
+                .ok_or_else(|| eyre::eyre!("no nodes configured"))?
+                .clone(),
+        };
+        let mut rng = rand_chacha::ChaCha12Rng::from_rng(rand::thread_rng())?;
+        let mode = OprfQueryMode::ProveKit;
+        let query = self.prepare_query(&setup, mode, &mut rng)?;
+        let url = to_delegate_oprf_url(
+            &delegate_service,
+            mode.module(OprfModule::CredentialBlindingFactor),
+        )?;
+        let output = delegate_distributed_oprf(
+            &url,
+            query.query_hash,
+            query.blinding_factor,
+            *ds::OPRF_PROOF.as_field_element(),
+            query.auth,
+            client,
+        )
+        .await
+        .with_context(|| format!("while delegating a credential blinding factor query to {url}"))?;
+        Ok(output.epoch)
     }
 
     async fn prepare_stress_test_item<R: Rng + CryptoRng + Send>(
@@ -151,42 +180,22 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
         setup: &Self::Setup,
         rng: &mut R,
     ) -> eyre::Result<StressTestItem<Self::RequestAuth>> {
-        let leaf_index = self.components.authenticator.leaf_index();
+        let mode = self.components.oprf_query_mode;
+        let query = self.prepare_query(setup, mode, rng)?;
+
         let request_id = Uuid::new_v4();
-        let action = FieldElement::ZERO;
-        let nonce = FieldElement::random(rng);
-        let query_hash = world_id_primitives::authenticator::oprf_query_digest(
-            leaf_index,
-            action,
-            setup.issuer_schema_id.into(),
-        );
-        let oprf_blinding_factor = BlindingFactor::rand(rng);
-        let signature = self.components.authenticator_private_key.sign(*query_hash);
-
-        let oprf_request_auth = generate_oprf_auth_request(
-            setup,
-            action,
-            nonce,
-            oprf_blinding_factor,
-            signature,
-            &self.components,
-        )?;
-
         let blinded_query =
-            taceo_oprf::core::oprf::client::blind_query(*query_hash, oprf_blinding_factor);
-
+            taceo_oprf::core::oprf::client::blind_query(query.query_hash, query.blinding_factor);
         let init_request = OprfRequest {
             request_id,
             blinded_query: blinded_query.blinded_query(),
-            auth: oprf_request_auth,
+            auth: query.auth,
         };
         Ok(StressTestItem {
             request_id,
             blinded_query,
             init_request,
-            auth_module: self
-                .components
-                .oprf_query_mode
+            auth_module: mode
                 .module(OprfModule::CredentialBlindingFactor)
                 .to_string(),
         })
@@ -208,6 +217,39 @@ impl WorldIdIssuerSchemaDevClient {
             create_key: config.create_key,
             issuer_schema_registry_contract: config.issuer_schema_registry_contract,
             components,
+        })
+    }
+
+    /// Proves a credential blinding factor query in `mode`.
+    fn prepare_query<R: Rng + CryptoRng>(
+        &self,
+        setup: &WorldIdIssuerSchemaDevClientSetup,
+        mode: OprfQueryMode,
+        rng: &mut R,
+    ) -> eyre::Result<PreparedQuery> {
+        let action = FieldElement::ZERO;
+        let nonce = FieldElement::random(rng);
+        let query_hash = world_id_primitives::authenticator::oprf_query_digest(
+            self.components.authenticator.leaf_index(),
+            action,
+            setup.issuer_schema_id.into(),
+        );
+        let blinding_factor = BlindingFactor::rand(rng);
+        let signature = self.components.authenticator_private_key.sign(*query_hash);
+
+        let auth = generate_oprf_auth_request(
+            setup,
+            action,
+            nonce,
+            blinding_factor,
+            signature,
+            &self.components,
+            mode,
+        )?;
+        Ok(PreparedQuery {
+            query_hash: *query_hash,
+            blinding_factor,
+            auth,
         })
     }
 
@@ -254,6 +296,13 @@ impl WorldIdIssuerSchemaDevClient {
     }
 }
 
+/// A proven query, ready to be blinded and sent.
+struct PreparedQuery {
+    query_hash: ark_babyjubjub::Fq,
+    blinding_factor: BlindingFactor,
+    auth: CredentialBlindingFactorAuth,
+}
+
 fn generate_oprf_auth_request(
     setup: &WorldIdIssuerSchemaDevClientSetup,
     action: FieldElement,
@@ -261,6 +310,7 @@ fn generate_oprf_auth_request(
     blinding_factor: BlindingFactor,
     authenticator_signature: EdDSASignature,
     components: &SharedDevClientComponents,
+    mode: OprfQueryMode,
 ) -> eyre::Result<CredentialBlindingFactorAuth> {
     let proofs = world_id_oprf_dev_client::create_query_proofs(
         world_id_oprf_dev_client::CreateQueryProofArgs {
@@ -271,7 +321,7 @@ fn generate_oprf_auth_request(
             key_set: setup.key_set.clone(),
             key_index: setup.key_index,
             artifacts: &*components.artifacts,
-            mode: components.oprf_query_mode,
+            mode,
             nonce,
             rp_id: setup.issuer_schema_id,
         },

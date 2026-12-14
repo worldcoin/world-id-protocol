@@ -10,13 +10,15 @@ use clap::Parser;
 use eyre::Context as _;
 use rand::{CryptoRng, Rng, SeedableRng as _};
 use taceo_oprf::{
-    client::Connector,
+    client::{Connector, delegate_distributed_oprf, to_delegate_oprf_url},
     core::oprf::BlindingFactor,
     dev_client::{DevClient, DevClientConfig, StressTestItem, health_checks},
     types::{OprfKeyId, ShareEpoch, api::OprfRequest, async_trait, crypto::OprfPublicKey},
 };
 use uuid::Uuid;
-use world_id_core::{EdDSASignature, FieldElement, api_types::AccountInclusionProof};
+use world_id_core::{
+    EdDSASignature, FieldElement, OprfQueryMode, api_types::AccountInclusionProof,
+};
 use world_id_oprf_dev_client::{NullifierAuth, SharedDevClientComponents, WorldDevClientConfig};
 use world_id_primitives::{
     AuthenticatorPublicKeySet, OprfPrefix, OprfPrefixedFieldElement as _, ProofRequest, ProofType,
@@ -26,6 +28,7 @@ use world_id_primitives::{
         NullifierOprfRequestAuthGroth16, NullifierOprfRequestAuthProveKit, OprfModule, RpAuth,
         SessionOprfRequestAuthProveKit,
     },
+    poseidon::ds,
     rp::RpId,
 };
 use world_id_test_utils::anvil::RpRegistry;
@@ -160,14 +163,36 @@ impl DevClient for WorldIdRpDevClient {
         )))
     }
 
+    /// Runs a uniqueness and a session query through the delegate endpoints of
+    /// `delegate_service`, the first node by default. Only the `ProveKit` routes have one, so the
+    /// queries carry `ProveKit` query proofs whatever `--oprf-query-mode` says.
     async fn run_delegate_oprf(
         &self,
-        _config: &DevClientConfig,
-        _setup: Self::Setup,
-        _delegate_service: Option<String>,
-        _client: &reqwest::Client,
+        config: &DevClientConfig,
+        setup: Self::Setup,
+        delegate_service: Option<String>,
+        client: &reqwest::Client,
     ) -> eyre::Result<ShareEpoch> {
-        eyre::bail!("delegated OPRF is not supported by the World ID RP dev client")
+        let delegate_service = match delegate_service {
+            Some(service) => service,
+            None => config
+                .nodes
+                .first()
+                .ok_or_else(|| eyre::eyre!("no nodes configured"))?
+                .clone(),
+        };
+        let (uniqueness_epoch, session_epoch) = tokio::join!(
+            self.delegate_oprf(&setup, &delegate_service, OprfModule::Nullifier, client),
+            self.delegate_oprf(&setup, &delegate_service, OprfModule::Session, client),
+        );
+        let uniqueness_epoch = uniqueness_epoch.context("while computing uniqueness")?;
+        let session_epoch = session_epoch.context("while computing session")?;
+
+        // this is used to check whether we successfully transitioned to the next epoch so taking the max here is fine
+        Ok(ShareEpoch::from(u32::max(
+            uniqueness_epoch.into_inner(),
+            session_epoch.into_inner(),
+        )))
     }
 
     async fn prepare_stress_test_item<R: Rng + CryptoRng + Send>(
@@ -175,51 +200,27 @@ impl DevClient for WorldIdRpDevClient {
         setup: &Self::Setup,
         rng: &mut R,
     ) -> eyre::Result<StressTestItem<Self::RequestAuth>> {
-        let leaf_index = self.components.authenticator.leaf_index();
         let module = if rng.r#gen() {
             OprfModule::Nullifier
         } else {
             OprfModule::Session
         };
-
-        let proof_request = create_proof_request(setup, &self.components.signer, module, rng)
-            .context("while creating proof request")?;
+        let mode = self.components.oprf_query_mode;
+        let query = self.prepare_query(setup, module, mode, rng)?;
 
         let request_id = Uuid::new_v4();
-        let action = proof_request
-            .proof_type
-            .action()
-            .unwrap_or_else(|| FieldElement::random_with_prefix(rng, OprfPrefix::SessionAction));
-        let query_hash = world_id_primitives::authenticator::oprf_query_digest(
-            leaf_index,
-            action,
-            proof_request.rp_id.into(),
-        );
-        let oprf_blinding_factor = BlindingFactor::rand(rng);
-        let signature = self.components.authenticator_private_key.sign(*query_hash);
-
-        let oprf_request_auth = generate_oprf_auth_request(
-            setup,
-            &proof_request,
-            action,
-            oprf_blinding_factor,
-            signature,
-            &self.components,
-        )?;
-
         let blinded_query =
-            taceo_oprf::core::oprf::client::blind_query(*query_hash, oprf_blinding_factor);
-
+            taceo_oprf::core::oprf::client::blind_query(query.query_hash, query.blinding_factor);
         let init_request = OprfRequest {
             request_id,
             blinded_query: blinded_query.blinded_query(),
-            auth: oprf_request_auth,
+            auth: query.auth,
         };
         Ok(StressTestItem {
             request_id,
             blinded_query,
             init_request,
-            auth_module: self.components.oprf_query_mode.module(module).to_string(),
+            auth_module: mode.module(module).to_string(),
         })
     }
 
@@ -239,6 +240,71 @@ impl WorldIdRpDevClient {
             rp_id: config.rp_id,
             rp_registry_contract: config.rp_registry_contract,
             components,
+        })
+    }
+
+    /// Runs the OPRF protocol of a `module` query through the delegate endpoint of
+    /// `delegate_service`'s `ProveKit` route.
+    async fn delegate_oprf(
+        &self,
+        setup: &WorldIdRpDevClientSetup,
+        delegate_service: &str,
+        module: OprfModule,
+        client: &reqwest::Client,
+    ) -> eyre::Result<ShareEpoch> {
+        let mut rng = rand_chacha::ChaCha12Rng::from_rng(rand::thread_rng())?;
+        let mode = OprfQueryMode::ProveKit;
+        let query = self.prepare_query(setup, module, mode, &mut rng)?;
+        let url = to_delegate_oprf_url(delegate_service, mode.module(module))?;
+        let output = delegate_distributed_oprf(
+            &url,
+            query.query_hash,
+            query.blinding_factor,
+            *ds::OPRF_PROOF.as_field_element(),
+            query.auth,
+            client,
+        )
+        .await
+        .with_context(|| format!("while delegating a {module} query to {url}"))?;
+        Ok(output.epoch)
+    }
+
+    /// Proves a `module` query in `mode`.
+    fn prepare_query<R: Rng + CryptoRng>(
+        &self,
+        setup: &WorldIdRpDevClientSetup,
+        module: OprfModule,
+        mode: OprfQueryMode,
+        rng: &mut R,
+    ) -> eyre::Result<PreparedQuery> {
+        let proof_request = create_proof_request(setup, &self.components.signer, module, rng)
+            .context("while creating proof request")?;
+
+        let action = proof_request
+            .proof_type
+            .action()
+            .unwrap_or_else(|| FieldElement::random_with_prefix(rng, OprfPrefix::SessionAction));
+        let query_hash = world_id_primitives::authenticator::oprf_query_digest(
+            self.components.authenticator.leaf_index(),
+            action,
+            proof_request.rp_id.into(),
+        );
+        let blinding_factor = BlindingFactor::rand(rng);
+        let signature = self.components.authenticator_private_key.sign(*query_hash);
+
+        let auth = generate_oprf_auth_request(
+            setup,
+            &proof_request,
+            action,
+            blinding_factor,
+            signature,
+            &self.components,
+            mode,
+        )?;
+        Ok(PreparedQuery {
+            query_hash: *query_hash,
+            blinding_factor,
+            auth,
         })
     }
 
@@ -278,6 +344,13 @@ impl WorldIdRpDevClient {
         .await
         .context("while fetching public key from services")
     }
+}
+
+/// A proven query, ready to be blinded and sent.
+struct PreparedQuery {
+    query_hash: ark_babyjubjub::Fq,
+    blinding_factor: BlindingFactor,
+    auth: NullifierAuth,
 }
 
 fn create_proof_request<R: Rng + CryptoRng>(
@@ -356,6 +429,7 @@ fn generate_oprf_auth_request(
     blinding_factor: BlindingFactor,
     authenticator_signature: EdDSASignature,
     components: &SharedDevClientComponents,
+    mode: OprfQueryMode,
 ) -> eyre::Result<NullifierAuth> {
     let proofs = world_id_oprf_dev_client::create_query_proofs(
         world_id_oprf_dev_client::CreateQueryProofArgs {
@@ -366,7 +440,7 @@ fn generate_oprf_auth_request(
             key_set: setup.key_set.clone(),
             key_index: setup.key_index,
             artifacts: &*components.artifacts,
-            mode: components.oprf_query_mode,
+            mode,
             nonce: proof_request.nonce,
             rp_id: setup.rp_id.into_inner(),
         },
