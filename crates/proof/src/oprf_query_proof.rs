@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use taceo_oprf::{
     client::{Connector, VerifiableOprfOutput},
-    core::oprf::BlindingFactor,
+    core::oprf::{BlindedOprfRequest, BlindingFactor, client::blind_query},
     types::ShareEpoch,
 };
 
@@ -516,65 +516,50 @@ impl PreparedNullifierQuery {
         threshold: usize,
         connector: &Connector,
     ) -> Result<FullOprfOutput, ProofError> {
-        let Self {
-            query_proof_input,
-            query_hash,
-            blinding_factor,
-            auth,
-        } = self;
-        let module = auth.module();
-        let connector = connector.clone();
-        let verifiable_oprf_output = match auth {
-            NullifierQueryAuth::Nullifier(auth) | NullifierQueryAuth::Session(auth) => {
-                execute_distributed_oprf(
-                    services,
-                    threshold,
-                    query_hash,
-                    blinding_factor,
-                    auth,
-                    module,
-                    connector,
-                )
-                .await?
-            }
-            NullifierQueryAuth::NullifierV2(auth) => {
-                execute_distributed_oprf(
-                    services,
-                    threshold,
-                    query_hash,
-                    blinding_factor,
-                    auth,
-                    module,
-                    connector,
-                )
-                .await?
-            }
-            NullifierQueryAuth::SessionV2(auth) => {
-                execute_distributed_oprf(
-                    services,
-                    threshold,
-                    query_hash,
-                    blinding_factor,
-                    auth,
-                    module,
-                    connector,
-                )
-                .await?
-            }
-        };
+        let module = self.module();
+        let verifiable_oprf_output = execute_distributed_oprf(
+            services,
+            threshold,
+            self.query_hash,
+            self.blinding_factor,
+            self.auth,
+            module,
+            connector.clone(),
+        )
+        .await?;
 
         Ok(FullOprfOutput {
-            query_proof_input,
+            query_proof_input: self.query_proof_input,
             verifiable_oprf_output,
         })
     }
+
+    /// The OPRF module of the route this query goes to.
+    #[must_use]
+    pub const fn module(&self) -> OprfModule {
+        self.auth.module()
+    }
+
+    /// Splits this query into its blinded query and the auth for its route, for clients that run
+    /// the steps of the distributed OPRF protocol themselves instead of [`Self::send`].
+    #[must_use]
+    pub fn into_request_parts(self) -> (BlindedOprfRequest, NullifierQueryAuth) {
+        let blinded_query = blind_query(self.query_hash, self.blinding_factor);
+        (blinded_query, self.auth)
+    }
 }
 
-/// The auth of a nullifier or session query, one variant per route.
-enum NullifierQueryAuth {
+/// The auth of a nullifier or session query, one variant per route; serializes as the inner auth.
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+pub enum NullifierQueryAuth {
+    /// For [`OprfModule::Nullifier`].
     Nullifier(NullifierOprfRequestAuthV1),
+    /// For [`OprfModule::Session`].
     Session(NullifierOprfRequestAuthV1),
+    /// For [`OprfModule::NullifierV2`].
     NullifierV2(NullifierOprfRequestAuthV2),
+    /// For [`OprfModule::SessionV2`].
     SessionV2(SessionOprfRequestAuthV2),
 }
 

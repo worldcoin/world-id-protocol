@@ -14,9 +14,12 @@ clap = { workspace = true, features = ["derive", "env"] }
 eyre = { workspace = true }
 rand = { workspace = true }
 rustls = { workspace = true }
+taceo-oprf = { workspace = true, features = ["client", "core", "types"] }
 telemetry-batteries = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing = { workspace = true }
+uuid = { workspace = true, features = ["v4"] }
+webpki-roots = { workspace = true }
 world-id-core = { workspace = true, features = ["authenticator", "embed-zkeys"] }
 world-id-primitives = { workspace = true }
 # The ProveKit query prover needs `nargo` on PATH at build time.
