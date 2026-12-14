@@ -210,8 +210,7 @@ pub fn verify_oprf_nullifier_proof_with_verifier(
     )
 }
 
-/// The public inputs of the circuit's `main` in order, which is the order of the circom circuit's
-/// public signals and of the inputs `WorldIDVerifier` passes to the Groth16 verifier.
+/// The public inputs of the circuit's `main` in order.
 fn public_inputs(
     public: &NoirNullifierProofPublicInputs,
     nullifier: FieldElement,
@@ -291,7 +290,7 @@ impl NoirCircuitInput for NoirNullifierProofCircuitInput<TREE_DEPTH> {
     }
 }
 
-/// The depth of the `WorldIDRegistry` Merkle tree, the only value the circuit accepts for `depth`.
+/// The only `depth` the circuit accepts.
 fn tree_depth() -> FieldElement {
     FieldElement::from(TREE_DEPTH as u64)
 }

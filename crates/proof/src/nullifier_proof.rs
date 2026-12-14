@@ -319,11 +319,7 @@ pub fn check_nullifier_input_validity<const TREE_DEPTH: usize>(
     nullifier(inputs)
 }
 
-/// The nullifier the circuit derives from the query and the unblinded OPRF response. It does not
-/// check the other constraints of the circuit.
-///
-/// # Errors
-/// Returns a [`ProofInputError`] if the leaf index does not fit 64 bits.
+/// The nullifier of the query, without the circuit's other checks.
 pub(crate) fn nullifier<const MAX_DEPTH: usize>(
     inputs: &NullifierProofCircuitInput<MAX_DEPTH>,
 ) -> Result<FieldElement, ProofInputError> {

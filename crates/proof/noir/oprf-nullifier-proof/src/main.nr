@@ -12,9 +12,6 @@ use world_id_components::{
 /// Proves that `nullifier` is the nullifier of the World ID's query for `rp_id` and `action`,
 /// which an Authenticator key registered under `merkle_root` signed, for a Credential `cred_pk`
 /// issued to the World ID.
-///
-/// The public inputs are those of the circom circuit in the same order, so that one list of
-/// public inputs describes the statement of both proofs.
 fn main(
     nullifier: pub Field,
     issuer_schema_id: pub Field,
