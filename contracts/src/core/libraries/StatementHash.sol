@@ -4,8 +4,6 @@ pragma solidity ^0.8.28;
 /// @title StatementHash
 /// @author World Contributors
 /// @notice Computes the hash that identifies a proven statement in enclave attestations.
-/// @dev The enclave signs this hash and on-chain verifiers recompute it, so both sides must agree on it bit for bit.
-///  The hash names no chain and no contract: a statement is equally true wherever it is checked.
 library StatementHash {
     bytes32 internal constant DOMAIN_TAG = keccak256("WORLD-ID/WIP-115/STATEMENT");
 

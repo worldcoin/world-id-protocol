@@ -4,10 +4,7 @@ pragma solidity ^0.8.28;
 /// @title IProveKitTeeVerifier
 /// @author World Contributors
 /// @notice Records, for the duration of one transaction, which statements an enclave has attested.
-/// @dev A statement is a circuit and a list of public inputs, identified by the hash that `StatementHash` computes.
-///  The enclave signs a statement only after it has verified a ProveKit proof of it. Evidence is submitted with
-///  `attest` earlier in the same transaction as the call that relies on it, because the entry lives in transient
-///  storage and is gone when the transaction ends.
+/// @dev A statement is identified by the hash that `StatementHash` computes.
 interface IProveKitTeeVerifier {
     /// @notice Emitted when `attest` accepts evidence.
     /// @param statementHash The attested statement.

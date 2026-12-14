@@ -6,7 +6,6 @@ enum Mode {
     /// The Groth16 proof is required. The attestation verifier is not called.
     Groth16Only,
     /// The Groth16 proof is required. The attestation verifier is asked, but its answer does not matter.
-    /// A call to it that reverts still fails the verification.
     AttestationOptional,
     /// Both the Groth16 proof and an attestation are required.
     AttestationRequired,
@@ -16,11 +15,8 @@ enum Mode {
 
 /// @title IWorldIDTeeVerifierAdapter
 /// @author World Contributors
-/// @notice Stands in for the Groth16 verifier of `WorldIDVerifier` and adds a second, independent check next to
-///  the Groth16 proof: an enclave attestation of the same statement.
-/// @dev The attestation is not part of the call. Whoever verifies a proof first submits the enclave's evidence to
-///  the attestation verifier with `attest`, then calls `WorldIDVerifier` as before, in the same transaction.
-///  Of the Groth16 verifier's functions only `verifyCompressedProof`, the one `WorldIDVerifier` calls, is provided.
+/// @notice Groth16 verifier of `WorldIDVerifier` that can also require an enclave attestation of the statement.
+/// @dev The attestation is submitted to the attestation verifier with `attest` earlier in the same transaction.
 interface IWorldIDTeeVerifierAdapter {
     /// @notice The mode requires an attestation and the statement was not attested in this transaction.
     error AttestationMissing();
@@ -43,9 +39,7 @@ interface IWorldIDTeeVerifierAdapter {
     function setMode(Mode newMode) external;
 
     /// @notice Verifies a compressed Groth16 proof and, depending on the mode, requires an attestation of the
-    ///  statement it proves.
-    /// @dev Has the signature of the Groth16 verifier's function and, like it, returns nothing: the proof is
-    ///  accepted if the call does not revert. Groth16 failures revert with the Groth16 verifier's own errors.
+    ///  statement it proves. Reverts if the proof is not accepted.
     /// @param compressedProof The compressed Groth16 proof. Ignored in `Mode.AttestationOnly`.
     /// @param input The public inputs of the proof.
     function verifyCompressedProof(uint256[4] calldata compressedProof, uint256[15] calldata input) external view;

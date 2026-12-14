@@ -120,7 +120,7 @@ contract StatementHashTest is Test {
 }
 
 contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
-    bytes32 internal constant STATEMENT_HASH = 0x9ccca6501a2a39b1c6ccf855ef097ebac041f1bc48f40b05b513fee1efd66c16;
+    bytes32 internal constant STATEMENT_HASH = 0x41f4c8924743cf442213dd97062dba1bf6102d51a19bffccf5734a99869b1f65;
 
     uint256[4] internal proof = [
         0x4906f4e17b969ef2cfc44bd96520f01a3f5c32972bca2e10b70e05e03e3d9f13,
@@ -153,12 +153,24 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
         invalid[0] = 0x2a184f5930f2b6a0f367f649a80757e081b3fb28b76fffcfe325d82df87395b3;
     }
 
+    /// @dev The statement hash of the ProveKit circuit's public inputs for the Groth16 inputs `publicInputs`.
     function _hashOf(bytes32 vkId, uint256[15] memory publicInputs) internal pure returns (bytes32) {
-        uint256[] memory dynamicInputs = new uint256[](15);
-        for (uint256 i = 0; i < 15; i++) {
-            dynamicInputs[i] = publicInputs[i];
-        }
-        return StatementHash.compute(vkId, dynamicInputs);
+        uint256[] memory circuitInputs = new uint256[](14);
+        circuitInputs[0] = publicInputs[1];
+        circuitInputs[1] = publicInputs[2];
+        circuitInputs[2] = publicInputs[3];
+        circuitInputs[3] = publicInputs[4];
+        circuitInputs[4] = publicInputs[5];
+        circuitInputs[5] = publicInputs[6];
+        circuitInputs[6] = publicInputs[8];
+        circuitInputs[7] = publicInputs[9];
+        circuitInputs[8] = publicInputs[10];
+        circuitInputs[9] = publicInputs[11];
+        circuitInputs[10] = publicInputs[12];
+        circuitInputs[11] = publicInputs[13];
+        circuitInputs[12] = publicInputs[14];
+        circuitInputs[13] = publicInputs[0];
+        return StatementHash.compute(vkId, circuitInputs);
     }
 
     function _expectTeeVerifierCalls(uint64 count) internal {
@@ -171,6 +183,45 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
 
     function test_StatementHashOfFixture() public view {
         assertEq(_hashOf(VK_ID, input), STATEMENT_HASH);
+    }
+
+    function test_AttestationOnly_AcceptsStatementOfNoirFixtureProof() public {
+        bytes32 noirVkId = 0x9afa1eece9dae160219031e4ec24d7f056b085654ea43d7c9382ca1cf85bcd23;
+        adapter = new WorldIDTeeVerifierAdapter(owner, address(groth16Verifier), address(teeVerifier), noirVkId);
+        _setMode(Mode.AttestationOnly);
+        // The public inputs of `crates/proof/noir/oprf-nullifier-proof/Prover.toml` and its nullifier, in the
+        // Groth16 verifier's order.
+        uint256[15] memory noirInput = [
+            382023449302451689820058732184955704061094725219916843543873533324687804555,
+            4242,
+            19037598474602150174935475944965340829216795940473064039209388058233204431288,
+            3549932221586364715003722955756497910920276078443163728621283280434115857197,
+            1783446000,
+            1500000000,
+            14215929515479009984751917935014344082150835663566579083007945264825305524498,
+            30,
+            42,
+            7,
+            13110737332748686957213227532372331804841484462026817228789345888724719252100,
+            11316413608138461200472475322997510655221648250692048780718147382621096522287,
+            11259375,
+            1234567890,
+            6697484268586176009119486561889585674186999134622438745286630469585729473719
+        ];
+        assertTrue(_attest(ENCLAVE_KEY, 0xca6e0d93d844f1f922e5bc109a987afde361f689514d6c33bfdc323bc9ad5952));
+
+        adapter.verifyCompressedProof(proof, noirInput);
+    }
+
+    function test_AttestationOnly_RejectsOtherTreeDepthEvenIfAttested() public {
+        _setMode(Mode.AttestationOnly);
+        uint256[15] memory otherDepthInput = input;
+        otherDepthInput[7] = 29;
+        assertEq(_hashOf(VK_ID, otherDepthInput), STATEMENT_HASH);
+        assertTrue(_attest(ENCLAVE_KEY, STATEMENT_HASH));
+
+        vm.expectRevert(IWorldIDTeeVerifierAdapter.AttestationMissing.selector);
+        adapter.verifyCompressedProof(proof, otherDepthInput);
     }
 
     ////////////////////////////////////////////////////////////
@@ -501,9 +552,9 @@ contract WorldIDTeeVerifierAdapterTest is AdapterFixture {
 
 /// @dev The adapter swapped into `WorldIDVerifier` in place of its Groth16 verifier.
 contract WorldIDVerifierWithTeeAdapterTest is AdapterFixture {
-    bytes32 internal constant STATEMENT_HASH = 0xf514677014587eb0a5004c1ff15eb2c63c94db556f4f61d2d743018d8593e0a6;
+    bytes32 internal constant STATEMENT_HASH = 0xbed44fd579a22280f80beb688e85c0a81822f8a2aede0e9d9c5c9a6c9af2b58c;
     bytes32 internal constant SESSION_STATEMENT_HASH =
-        0xc23326c0db6edb287ab6abaabec24476ee52afaeff75db4c994ede95b0d2a3dc;
+        0x0190a89f21de945c731258abdada68cefc63539669dad5f124157529a4400ddc;
 
     WorldIDVerifier internal worldIDVerifier;
 

@@ -10,15 +10,16 @@ import {StatementHash} from "./libraries/StatementHash.sol";
 
 /// @title WorldIDTeeVerifierAdapter
 /// @author World Contributors
-/// @notice Sits at the address `WorldIDVerifier` uses as its Groth16 verifier. It forwards to the Groth16 verifier
-///  and, depending on its mode, also requires that an enclave attested the same statement in this transaction.
-/// @dev Not upgradeable: it holds only the mode, so it is replaced through `WorldIDVerifier.updateVerifier`.
-///  The mode starts as `Mode.Groth16Only`, in which `verifyCompressedProof` behaves exactly like the Groth16
-///  verifier's.
+/// @notice Groth16 verifier of `WorldIDVerifier` that, depending on its mode, also requires an enclave attestation
+///  of the same statement.
+/// @dev Not upgradeable. Replaced through `WorldIDVerifier.updateVerifier`.
 /// @custom:security-contact security@toolsforhumanity.com
 contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
     /// @dev The BN254 scalar field order.
     uint256 internal constant R = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001;
+
+    /// @dev The Merkle tree depth the ProveKit circuit is built for.
+    uint256 internal constant CIRCUIT_TREE_DEPTH = 30;
 
     /// @notice The Groth16 verifier this adapter forwards to.
     Verifier public immutable GROTH16_VERIFIER;
@@ -26,8 +27,7 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
     /// @notice The contract asked whether a statement was attested.
     IProveKitTeeVerifier public immutable TEE_VERIFIER;
 
-    /// @notice The ProveKit circuit that proves the same statement as `GROTH16_VERIFIER`, as the `sha256` of its
-    ///  verification key file.
+    /// @notice The `sha256` of the ProveKit circuit's verification key file.
     bytes32 public immutable VK_ID;
 
     /// @inheritdoc IWorldIDTeeVerifierAdapter
@@ -56,8 +56,7 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
 
         if (currentMode == Mode.Groth16Only) return;
 
-        bool attested = TEE_VERIFIER.isAttested(_statementHash(input));
-        if (!attested && currentMode != Mode.AttestationOptional) revert AttestationMissing();
+        if (!_isAttested(input) && currentMode != Mode.AttestationOptional) revert AttestationMissing();
     }
 
     /// @inheritdoc IWorldIDTeeVerifierAdapter
@@ -67,19 +66,27 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
         emit ModeUpdated(oldMode, newMode);
     }
 
-    /// @dev The Groth16 verifier rejects inputs outside the field. Without it, `x` and `x + R` would be the same
-    ///  statement to the circuit but two different values to a contract that stores the raw input.
+    /// @dev Without this, `x` and `x + R` would be one statement to the circuit and two values to a caller.
     function _requireInField(uint256[15] calldata input) internal pure {
         for (uint256 i = 0; i < input.length; i++) {
             if (input[i] >= R) revert PublicInputNotInField();
         }
     }
 
-    function _statementHash(uint256[15] calldata input) internal view returns (bytes32) {
-        uint256[] memory publicInputs = new uint256[](input.length);
-        for (uint256 i = 0; i < input.length; i++) {
-            publicInputs[i] = input[i];
+    function _isAttested(uint256[15] calldata input) internal view returns (bool) {
+        if (input[7] != CIRCUIT_TREE_DEPTH) return false;
+        return TEE_VERIFIER.isAttested(StatementHash.compute(VK_ID, _circuitPublicInputs(input)));
+    }
+
+    /// @dev The ProveKit circuit has no tree depth input and outputs the nullifier, which follows its inputs.
+    function _circuitPublicInputs(uint256[15] calldata input) internal pure returns (uint256[] memory publicInputs) {
+        publicInputs = new uint256[](14);
+        for (uint256 i = 1; i < 7; i++) {
+            publicInputs[i - 1] = input[i];
         }
-        return StatementHash.compute(VK_ID, publicInputs);
+        for (uint256 i = 8; i < 15; i++) {
+            publicInputs[i - 2] = input[i];
+        }
+        publicInputs[13] = input[0];
     }
 }
