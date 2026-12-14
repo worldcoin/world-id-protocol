@@ -466,7 +466,7 @@ pub struct ProofResponse {
 ///
 /// # Proof
 ///
-/// The proof is a [`ResponseProof`]. On the wire a Groth16 proof is `proof`, as it always was,
+/// The proof is a [`ProofPayload`]. On the wire a Groth16 proof is `proof`, as it always was,
 /// and a ProveKit proof is `provekit_proof`; exactly one of the two is present.
 ///
 /// Unknown JSON fields are ignored during deserialization; see
@@ -483,7 +483,7 @@ pub struct ResponseItem {
     pub issuer_schema_id: u64,
 
     /// The World ID Proof, made with Groth16 or ProveKit.
-    pub proof: ResponseProof,
+    pub proof: ProofPayload,
 
     /// A [`Nullifier`] for Uniqueness proofs.
     ///
@@ -525,7 +525,7 @@ impl ResponseItem {
     pub fn new_uniqueness(
         identifier: String,
         issuer_schema_id: u64,
-        proof: impl Into<ResponseProof>,
+        proof: impl Into<ProofPayload>,
         nullifier: Nullifier,
         expires_at_min: u64,
     ) -> Self {
@@ -544,7 +544,7 @@ impl ResponseItem {
     pub fn new_session(
         identifier: String,
         issuer_schema_id: u64,
-        proof: impl Into<ResponseProof>,
+        proof: impl Into<ProofPayload>,
         session_nullifier: SessionNullifier,
         expires_at_min: u64,
     ) -> Self {
@@ -573,14 +573,14 @@ impl ResponseItem {
 
 /// The proof of a [`ResponseItem`]: which proof system made it, and the proof.
 #[derive(Debug, Clone, PartialEq)]
-pub enum ResponseProof {
+pub enum ProofPayload {
     /// A Groth16 proof of the circom nullifier circuit, which `WorldIDVerifier` verifies on-chain.
     Groth16(ZeroKnowledgeProof),
     /// A ProveKit proof of the Noir OPRF Nullifier circuit, verified off-chain. UNAUDITED.
     ProveKit(ProveKitNullifierProof),
 }
 
-impl ResponseProof {
+impl ProofPayload {
     /// Returns the Groth16 proof, or `None` for a ProveKit proof.
     #[must_use]
     pub const fn as_groth16(&self) -> Option<&ZeroKnowledgeProof> {
@@ -600,13 +600,13 @@ impl ResponseProof {
     }
 }
 
-impl From<ZeroKnowledgeProof> for ResponseProof {
+impl From<ZeroKnowledgeProof> for ProofPayload {
     fn from(proof: ZeroKnowledgeProof) -> Self {
         Self::Groth16(proof)
     }
 }
 
-impl From<ProveKitNullifierProof> for ResponseProof {
+impl From<ProveKitNullifierProof> for ProofPayload {
     fn from(proof: ProveKitNullifierProof) -> Self {
         Self::ProveKit(proof)
     }
@@ -666,8 +666,8 @@ impl TryFrom<RawResponseItem> for ResponseItem {
 
     fn try_from(raw: RawResponseItem) -> Result<Self, Self::Error> {
         let proof = match (raw.proof, raw.provekit_proof) {
-            (Some(proof), None) => ResponseProof::Groth16(proof),
-            (None, Some(proof)) => ResponseProof::ProveKit(proof),
+            (Some(proof), None) => ProofPayload::Groth16(proof),
+            (None, Some(proof)) => ProofPayload::ProveKit(proof),
             (None, None) => {
                 return Err(PrimitiveError::InvalidInput {
                     attribute: "proof".to_string(),
@@ -3487,4 +3487,4 @@ mod tests {
 mod embedding_similarity_tests;
 
 #[cfg(test)]
-mod response_proof_tests;
+mod proof_payload_tests;

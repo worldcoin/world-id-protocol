@@ -60,7 +60,7 @@ fn groth16_item_keeps_its_wire_form() {
 
     assert_eq!(
         item.proof,
-        ResponseProof::Groth16(ZeroKnowledgeProof::default())
+        ProofPayload::Groth16(ZeroKnowledgeProof::default())
     );
     assert_eq!(serde_json::to_string(&item).unwrap(), json);
 }
