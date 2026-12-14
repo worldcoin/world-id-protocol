@@ -27,10 +27,13 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
     /// @notice The `sha256` of the ProveKit circuit's verification key file.
     bytes32 public immutable VK_ID;
 
+    /// @notice The Merkle tree depth the ProveKit circuit is built for.
+    uint256 public immutable TREE_DEPTH;
+
     /// @inheritdoc IWorldIDTeeVerifierAdapter
     Mode public mode;
 
-    constructor(address initialOwner, address groth16Verifier, address teeVerifier, bytes32 vkId)
+    constructor(address initialOwner, address groth16Verifier, address teeVerifier, bytes32 vkId, uint256 treeDepth)
         Ownable(initialOwner)
     {
         if (groth16Verifier == address(0)) revert ZeroAddress();
@@ -39,6 +42,7 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
         GROTH16_VERIFIER = Verifier(groth16Verifier);
         TEE_VERIFIER = IProveKitTeeVerifier(teeVerifier);
         VK_ID = vkId;
+        TREE_DEPTH = treeDepth;
     }
 
     /// @inheritdoc IWorldIDTeeVerifierAdapter
@@ -71,11 +75,18 @@ contract WorldIDTeeVerifierAdapter is Ownable2Step, IWorldIDTeeVerifierAdapter {
         }
     }
 
+    /// @dev The ProveKit circuit takes the Groth16 inputs without the tree depth and with the nullifier last.
     function _statementHash(uint256[15] calldata input) internal view returns (bytes32) {
-        uint256[] memory publicInputs = new uint256[](input.length);
-        for (uint256 i = 0; i < input.length; i++) {
-            publicInputs[i] = input[i];
+        if (input[7] != TREE_DEPTH) revert UnsupportedTreeDepth();
+
+        uint256[] memory publicInputs = new uint256[](14);
+        for (uint256 i = 1; i < 7; i++) {
+            publicInputs[i - 1] = input[i];
         }
+        for (uint256 i = 8; i < 15; i++) {
+            publicInputs[i - 2] = input[i];
+        }
+        publicInputs[13] = input[0];
         return StatementHash.compute(VK_ID, publicInputs);
     }
 }

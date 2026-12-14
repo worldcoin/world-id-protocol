@@ -25,6 +25,9 @@ interface IWorldIDTeeVerifierAdapter {
     /// @dev The same error the Groth16 verifier reverts with.
     error PublicInputNotInField();
 
+    /// @notice The proof is for a tree depth other than the one the ProveKit circuit is built for.
+    error UnsupportedTreeDepth();
+
     /// @notice Thrown when a constructor address is the zero address.
     error ZeroAddress();
 

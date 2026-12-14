@@ -424,7 +424,7 @@ mod tests {
     use super::*;
     use crate::{
         artifacts::embedded::EmbeddedZkArtifacts,
-        oprf_fixtures::{oprf_noir_nullifier_fixture, pinned_nullifier},
+        oprf_fixtures::{oprf_noir_nullifier_fixture, pinned_nullifier, statement_public_inputs},
     };
 
     #[test]
@@ -523,6 +523,25 @@ mod tests {
         let mut verifier = EmbeddedZkArtifacts.oprf_nullifier_verifier().unwrap();
         provekit::verify(&mut verifier, &expected, &noir_proof.whir_r1cs_proof)
             .expect("the wasm32 proof verifies");
+    }
+
+    #[test]
+    fn test_proof_public_inputs_match_the_statement_fixture() {
+        let prover = EmbeddedZkArtifacts.oprf_nullifier_prover().unwrap();
+        let witness = oprf_noir_nullifier_fixture(true).into_witness().unwrap();
+
+        let noir_proof = provekit::prove_with_public_inputs(prover, witness).unwrap();
+
+        let public_inputs: Vec<String> = noir_proof
+            .public_inputs
+            .0
+            .into_iter()
+            .map(|input| FieldElement::from(input).to_string())
+            .collect();
+        assert_eq!(
+            public_inputs,
+            statement_public_inputs("provekit_public_inputs")
+        );
     }
 
     #[test]
