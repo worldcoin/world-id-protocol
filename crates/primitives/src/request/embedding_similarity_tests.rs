@@ -420,8 +420,8 @@ fn response_wire_encoding() {
     let value = serde_json::to_value(response(Some(es_item()))).unwrap();
     assert_eq!(value["responses"], json!([]));
     let item = &value["embedding_similarity"];
-    // The ProveKit proof is one base64 string of its length-prefixed bytes.
-    assert_eq!(item["proof"]["proof"], "AwAAAAECAwQF");
+    // The ProveKit proof is one prefixed base64 string of its versioned, length-prefixed bytes.
+    assert_eq!(item["proof"]["proof"], "prvk1_AQMAAAABAgMEBQ==");
     assert_eq!(item["signing_key_attestation"], "0xdead");
     assert_eq!(item["proof"]["now"], 1_735_689_650);
     assert_eq!(item["issuer_schema_id"], POH_ISSUER_SCHEMA_ID);

@@ -1,8 +1,8 @@
 //! The wire encoding of a ProveKit [`WhirR1CSProof`], for `#[serde(with = "...")]`.
 //!
-//! [`to_bytes`] writes `narg_string length (u32, little-endian) || narg_string || hints`. Serde
-//! writes those bytes as one standard base64 string in human-readable formats such as JSON, and
-//! as a byte string in binary formats such as CBOR. It also reads the previous encoding, an object
+//! [`to_bytes`] writes `version (0x01) || narg_string length (u32, little-endian) || narg_string ||
+//! hints`. Serde writes those bytes as one `prvk1_`-prefixed standard base64 string in
+//! human-readable formats such as JSON, and as a byte string in binary formats such as CBOR. It also reads the previous encoding, an object
 //! with a `narg_string` and a `hints` field, so that verifiers can upgrade before provers.
 //! Decoding needs a self-describing format.
 
@@ -18,25 +18,35 @@ use serde::{
     },
 };
 
-const LEN_PREFIX: usize = size_of::<u32>();
+/// The version byte that starts [`to_bytes`].
+const ENCODING_VERSION: u8 = 1;
+/// The prefix of the base64 string that human-readable formats carry.
+const JSON_PREFIX: &str = "prvk1_";
+
+/// The version byte and the narg string length.
+const HEADER: usize = 1 + size_of::<u32>();
 
 /// Bytes that are not a proof encoded by [`to_bytes`].
 #[derive(thiserror::Error, Debug, PartialEq, Eq)]
 pub enum ProveKitProofDecodeError {
-    /// The input is shorter than the length prefix.
-    #[error("the encoded proof is {0} bytes, shorter than its {LEN_PREFIX}-byte length prefix")]
-    MissingLength(usize),
+    /// The input is shorter than the header.
+    #[error("the encoded proof is {0} bytes, shorter than its {HEADER}-byte header")]
+    MissingHeader(usize),
+    /// The version byte is not 1.
+    #[error("unsupported proof encoding version {0}, expected {ENCODING_VERSION}")]
+    UnsupportedVersion(u8),
     /// The length prefix declares more bytes than follow it.
     #[error("the encoded proof declares a {declared}-byte narg string but has {available} bytes")]
     NargStringTooLong {
         /// The narg string length in the prefix.
         declared: usize,
-        /// The bytes after the prefix.
+        /// The bytes after the header.
         available: usize,
     },
 }
 
-/// Encodes a proof as `narg_string length (u32, little-endian) || narg_string || hints`.
+/// Encodes a proof as
+/// `version (0x01) || narg_string length (u32, little-endian) || narg_string || hints`.
 ///
 /// # Panics
 ///
@@ -47,7 +57,8 @@ pub fn to_bytes(proof: &WhirR1CSProof) -> Vec<u8> {
         narg_string, hints, ..
     } = proof;
     let narg_len = u32::try_from(narg_string.len()).expect("narg string shorter than 4 GiB");
-    let mut bytes = Vec::with_capacity(LEN_PREFIX + narg_string.len() + hints.len());
+    let mut bytes = Vec::with_capacity(HEADER + narg_string.len() + hints.len());
+    bytes.push(ENCODING_VERSION);
     bytes.extend_from_slice(&narg_len.to_le_bytes());
     bytes.extend_from_slice(narg_string);
     bytes.extend_from_slice(hints);
@@ -58,13 +69,16 @@ pub fn to_bytes(proof: &WhirR1CSProof) -> Vec<u8> {
 ///
 /// # Errors
 ///
-/// Returns a [`ProveKitProofDecodeError`] if the bytes are shorter than the length prefix, or than
-/// the narg string length it declares.
+/// Returns a [`ProveKitProofDecodeError`] if the bytes are shorter than the header, have another
+/// version, or are shorter than the narg string length they declare.
 pub fn from_bytes(bytes: &[u8]) -> Result<WhirR1CSProof, ProveKitProofDecodeError> {
-    let (prefix, rest) = bytes
-        .split_first_chunk::<LEN_PREFIX>()
-        .ok_or(ProveKitProofDecodeError::MissingLength(bytes.len()))?;
-    let declared = u32::from_le_bytes(*prefix) as usize;
+    let ([version, len @ ..], rest) = bytes
+        .split_first_chunk::<HEADER>()
+        .ok_or(ProveKitProofDecodeError::MissingHeader(bytes.len()))?;
+    if *version != ENCODING_VERSION {
+        return Err(ProveKitProofDecodeError::UnsupportedVersion(*version));
+    }
+    let declared = u32::from_le_bytes(*len) as usize;
     if declared > rest.len() {
         return Err(ProveKitProofDecodeError::NargStringTooLong {
             declared,
@@ -87,7 +101,7 @@ fn whir_proof(narg_string: Vec<u8>, hints: Vec<u8>) -> WhirR1CSProof {
     proof
 }
 
-/// Serializes a proof as [`to_bytes`], in base64 for human-readable formats.
+/// Serializes a proof as [`to_bytes`], in `prvk1_`-prefixed base64 for human-readable formats.
 ///
 /// # Errors
 ///
@@ -95,7 +109,9 @@ fn whir_proof(narg_string: Vec<u8>, hints: Vec<u8>) -> WhirR1CSProof {
 pub fn serialize<S: Serializer>(proof: &WhirR1CSProof, serializer: S) -> Result<S::Ok, S::Error> {
     let bytes = to_bytes(proof);
     if serializer.is_human_readable() {
-        serializer.serialize_str(&STANDARD.encode(bytes))
+        let mut encoded = String::from(JSON_PREFIX);
+        STANDARD.encode_string(bytes, &mut encoded);
+        serializer.serialize_str(&encoded)
     } else {
         serializer.serialize_bytes(&bytes)
     }
@@ -116,11 +132,17 @@ impl<'de> Visitor<'de> for ProofVisitor {
     type Value = WhirR1CSProof;
 
     fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        formatter.write_str("a ProveKit proof as base64, bytes or a narg_string and hints object")
+        write!(
+            formatter,
+            "a ProveKit proof as a {JSON_PREFIX} string, bytes or a narg_string and hints object"
+        )
     }
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<WhirR1CSProof, E> {
-        let bytes = STANDARD.decode(value).map_err(E::custom)?;
+        let encoded = value.strip_prefix(JSON_PREFIX).ok_or_else(|| {
+            E::custom(format_args!("the proof does not start with {JSON_PREFIX}"))
+        })?;
+        let bytes = STANDARD.decode(encoded).map_err(E::custom)?;
         from_bytes(&bytes).map_err(E::custom)
     }
 
@@ -159,7 +181,7 @@ mod tests {
     #[test]
     fn test_bytes_round_trip() {
         let bytes = to_bytes(&proof(&[1, 2, 3], &[4, 5]));
-        assert_eq!(bytes, [3, 0, 0, 0, 1, 2, 3, 4, 5]);
+        assert_eq!(bytes, [1, 3, 0, 0, 0, 1, 2, 3, 4, 5]);
         for (narg_string, hints) in [(&[][..], &[][..]), (&[1], &[]), (&[], &[2, 3])] {
             let decoded = from_bytes(&to_bytes(&proof(narg_string, hints))).unwrap();
             assert_eq!(parts(&decoded), (narg_string, hints));
@@ -170,7 +192,7 @@ mod tests {
     fn test_json_is_one_base64_string() {
         let original = proof(&[1, 2, 3], &[0xff; 4]);
         let json = serde_json::to_string(&Wrapper(original.clone())).unwrap();
-        assert_eq!(json, r#""AwAAAAECA/////8=""#);
+        assert_eq!(json, r#""prvk1_AQMAAAABAgP/////""#);
         // Some JSON encoders escape `/`, which then reaches the visitor as an owned string.
         for json in [json.clone(), json.replace('/', "\\/")] {
             let Wrapper(decoded) = serde_json::from_str(&json).unwrap();
@@ -204,19 +226,26 @@ mod tests {
     #[test]
     fn test_rejects_malformed_input() {
         assert_eq!(
-            from_bytes(&[3, 0, 0]).unwrap_err(),
-            ProveKitProofDecodeError::MissingLength(3)
+            from_bytes(&[1, 3, 0, 0]).unwrap_err(),
+            ProveKitProofDecodeError::MissingHeader(4)
         );
         assert_eq!(
-            from_bytes(&[3, 0, 0, 0, 1, 2]).unwrap_err(),
+            from_bytes(&[2, 0, 0, 0, 0]).unwrap_err(),
+            ProveKitProofDecodeError::UnsupportedVersion(2)
+        );
+        assert_eq!(
+            from_bytes(&[1, 3, 0, 0, 0, 1, 2]).unwrap_err(),
             ProveKitProofDecodeError::NargStringTooLong {
                 declared: 3,
                 available: 2
             }
         );
         for json in [
-            r#""not base64!""#,
-            r#""AwAA""#,
+            // The bytes of a valid proof, without the prefix or under another one.
+            r#""AQMAAAABAgMEBQ==""#,
+            r#""prvk2_AQMAAAABAgMEBQ==""#,
+            r#""prvk1_not base64!""#,
+            r#""prvk1_AQMAAA==""#,
             r#"{"narg_string":"AQID"}"#,
             "null",
             "[1, 2]",
