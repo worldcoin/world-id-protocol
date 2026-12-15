@@ -45,6 +45,60 @@ pub enum ProveKitProofDecodeError {
     },
 }
 
+/// Serializes a proof as [`to_bytes`], in `prvk1_`-prefixed base64 for human-readable formats.
+///
+/// # Errors
+///
+/// Returns the serializer's error.
+pub fn serialize<S: Serializer>(proof: &WhirR1CSProof, serializer: S) -> Result<S::Ok, S::Error> {
+    let bytes = to_bytes(proof);
+    if serializer.is_human_readable() {
+        let mut encoded = String::from(JSON_PREFIX);
+        STANDARD.encode_string(bytes, &mut encoded);
+        serializer.serialize_str(&encoded)
+    } else {
+        serializer.serialize_bytes(&bytes)
+    }
+}
+
+/// Deserializes a proof written by [`serialize`] or in the previous object encoding.
+///
+/// # Errors
+///
+/// Returns an error for anything else, including malformed base64 or bytes.
+pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<WhirR1CSProof, D::Error> {
+    deserializer.deserialize_any(ProofVisitor)
+}
+
+struct ProofVisitor;
+
+impl<'de> Visitor<'de> for ProofVisitor {
+    type Value = WhirR1CSProof;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            formatter,
+            "a ProveKit proof as a {JSON_PREFIX} string, bytes or a narg_string and hints object"
+        )
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<WhirR1CSProof, E> {
+        let encoded = value.strip_prefix(JSON_PREFIX).ok_or_else(|| {
+            E::custom(format_args!("the proof does not start with {JSON_PREFIX}"))
+        })?;
+        let bytes = STANDARD.decode(encoded).map_err(E::custom)?;
+        from_bytes(&bytes).map_err(E::custom)
+    }
+
+    fn visit_bytes<E: de::Error>(self, value: &[u8]) -> Result<WhirR1CSProof, E> {
+        from_bytes(value).map_err(E::custom)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WhirR1CSProof, A::Error> {
+        WhirR1CSProof::deserialize(MapAccessDeserializer::new(map))
+    }
+}
+
 /// Encodes a proof as
 /// `version (0x01) || narg_string length (u32, little-endian) || narg_string || hints`.
 ///
@@ -99,60 +153,6 @@ fn whir_proof(narg_string: Vec<u8>, hints: Vec<u8>) -> WhirR1CSProof {
     proof.narg_string = narg_string;
     proof.hints = hints;
     proof
-}
-
-/// Serializes a proof as [`to_bytes`], in `prvk1_`-prefixed base64 for human-readable formats.
-///
-/// # Errors
-///
-/// Returns the serializer's error.
-pub fn serialize<S: Serializer>(proof: &WhirR1CSProof, serializer: S) -> Result<S::Ok, S::Error> {
-    let bytes = to_bytes(proof);
-    if serializer.is_human_readable() {
-        let mut encoded = String::from(JSON_PREFIX);
-        STANDARD.encode_string(bytes, &mut encoded);
-        serializer.serialize_str(&encoded)
-    } else {
-        serializer.serialize_bytes(&bytes)
-    }
-}
-
-/// Deserializes a proof written by [`serialize`] or in the previous object encoding.
-///
-/// # Errors
-///
-/// Returns an error for anything else, including malformed base64 or bytes.
-pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<WhirR1CSProof, D::Error> {
-    deserializer.deserialize_any(ProofVisitor)
-}
-
-struct ProofVisitor;
-
-impl<'de> Visitor<'de> for ProofVisitor {
-    type Value = WhirR1CSProof;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            formatter,
-            "a ProveKit proof as a {JSON_PREFIX} string, bytes or a narg_string and hints object"
-        )
-    }
-
-    fn visit_str<E: de::Error>(self, value: &str) -> Result<WhirR1CSProof, E> {
-        let encoded = value.strip_prefix(JSON_PREFIX).ok_or_else(|| {
-            E::custom(format_args!("the proof does not start with {JSON_PREFIX}"))
-        })?;
-        let bytes = STANDARD.decode(encoded).map_err(E::custom)?;
-        from_bytes(&bytes).map_err(E::custom)
-    }
-
-    fn visit_bytes<E: de::Error>(self, value: &[u8]) -> Result<WhirR1CSProof, E> {
-        from_bytes(value).map_err(E::custom)
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<WhirR1CSProof, A::Error> {
-        WhirR1CSProof::deserialize(MapAccessDeserializer::new(map))
-    }
 }
 
 #[cfg(test)]
