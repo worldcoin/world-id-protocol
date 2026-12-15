@@ -13,16 +13,21 @@ use taceo_oprf::{
     types::{OprfKeyId, ShareEpoch, api::OprfRequest, async_trait, crypto::OprfPublicKey},
 };
 use uuid::Uuid;
-use world_id_core::{
-    EdDSAPrivateKey, EdDSASignature, FieldElement, nullifier_proof::CircomGroth16Material,
+use world_id_core::{EdDSAPrivateKey, EdDSASignature, FieldElement};
+use world_id_oprf_dev_client::{
+    CredentialBlindingFactorAuth, SharedDevClientComponents, WorldDevClientConfig,
 };
-use world_id_oprf_dev_client::{SharedDevClientComponents, WorldDevClientConfig};
 use world_id_primitives::{
     AuthenticatorPublicKeySet, TREE_DEPTH,
     merkle::MerkleInclusionProof,
-    oprf::{CredentialBlindingFactorOprfRequestAuthV1, OprfModule},
+    oprf::{
+        CredentialBlindingFactorOprfRequestAuthV1, CredentialBlindingFactorOprfRequestAuthV2,
+        OprfModule,
+    },
 };
-use world_id_proof::{AuthenticatorProofInput, OprfEntrypoint};
+use world_id_proof::{
+    AuthenticatorProofInput, OprfEntrypoint, OprfQueryMode, artifacts::ZkArtifactSource as _,
+};
 use world_id_test_utils::anvil::{CredentialSchemaIssuerRegistry, ICredentialSchemaIssuerRegistry};
 
 #[derive(Parser, Debug)]
@@ -63,7 +68,7 @@ struct WorldIdIssuerSchemaDevClientSetup {
 #[async_trait::async_trait]
 impl DevClient for WorldIdIssuerSchemaDevClient {
     type Setup = WorldIdIssuerSchemaDevClientSetup;
-    type RequestAuth = CredentialBlindingFactorOprfRequestAuthV1;
+    type RequestAuth = CredentialBlindingFactorAuth;
 
     async fn setup_oprf_test(
         &self,
@@ -110,13 +115,19 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
             setup.key_index,
         );
 
+        let query_material = self.components.artifacts.query_material()?;
         let oprf_entry_point = OprfEntrypoint::new(
             &config.nodes,
             config.threshold,
-            &self.components.query_material,
+            &query_material,
             authenticator_input,
             &connector,
         );
+        let oprf_entry_point = match self.components.oprf_query_mode {
+            OprfQueryMode::V1 => oprf_entry_point,
+            OprfQueryMode::V2 => oprf_entry_point
+                .with_v2_query_proofs(self.components.artifacts.oprf_query_prover()?),
+        };
 
         let (_blinding_factor, share_epoch) = oprf_entry_point
             .gen_credential_blinding_factor(&mut rng, setup.issuer_schema_id)
@@ -158,7 +169,7 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
             nonce,
             oprf_blinding_factor,
             signature,
-            &self.components.query_material,
+            &self.components,
         )?;
 
         let blinded_query =
@@ -173,7 +184,11 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
             request_id,
             blinded_query,
             init_request,
-            auth_module: OprfModule::CredentialBlindingFactor.to_string(),
+            auth_module: self
+                .components
+                .oprf_query_mode
+                .module(OprfModule::CredentialBlindingFactor)
+                .to_string(),
         })
     }
 
@@ -245,9 +260,9 @@ fn generate_oprf_auth_request(
     nonce: FieldElement,
     blinding_factor: BlindingFactor,
     authenticator_signature: EdDSASignature,
-    query_material: &CircomGroth16Material,
-) -> eyre::Result<CredentialBlindingFactorOprfRequestAuthV1> {
-    let proof = world_id_oprf_dev_client::create_query_proof(
+    components: &SharedDevClientComponents,
+) -> eyre::Result<CredentialBlindingFactorAuth> {
+    let proofs = world_id_oprf_dev_client::create_query_proofs(
         world_id_oprf_dev_client::CreateQueryProofArgs {
             authenticator_signature,
             action,
@@ -255,17 +270,31 @@ fn generate_oprf_auth_request(
             inclusion_proof: setup.inclusion_proof.clone(),
             key_set: setup.key_set.clone(),
             key_index: setup.key_index,
-            query_material,
+            artifacts: &*components.artifacts,
+            mode: components.oprf_query_mode,
             nonce,
             rp_id: setup.issuer_schema_id,
         },
     )?;
-    let auth = CredentialBlindingFactorOprfRequestAuthV1 {
-        proof: proof.into(),
-        action: *action,
-        nonce: *nonce,
-        merkle_root: *setup.inclusion_proof.root,
-        issuer_schema_id: setup.issuer_schema_id,
+    let merkle_root = *setup.inclusion_proof.root;
+    let auth = match proofs.provekit_proof {
+        None => CredentialBlindingFactorAuth::V1(CredentialBlindingFactorOprfRequestAuthV1 {
+            proof: proofs.groth16_proof.into(),
+            action: *action,
+            nonce: *nonce,
+            merkle_root,
+            issuer_schema_id: setup.issuer_schema_id,
+        }),
+        Some(provekit_proof) => {
+            CredentialBlindingFactorAuth::V2(CredentialBlindingFactorOprfRequestAuthV2 {
+                groth16_proof: proofs.groth16_proof.into(),
+                provekit_proof,
+                action: *action,
+                nonce: *nonce,
+                merkle_root,
+                issuer_schema_id: setup.issuer_schema_id,
+            })
+        }
     };
 
     Ok(auth)

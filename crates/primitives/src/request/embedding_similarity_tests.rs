@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     EdDSAPrivateKey, EdDSAPublicKey, EmbeddingSimilarityProof, POH_ISSUER_SCHEMA_ID,
+    SELFIE_CHECK_ISSUER_SCHEMA_ID,
     authenticator_assertion::{AatPublicValues, AatRequirements},
 };
 use alloy::{
@@ -69,6 +70,7 @@ fn public_key(seed: u8) -> EdDSAPublicKey {
 fn es_item() -> EmbeddingSimilarityResponseItem {
     EmbeddingSimilarityResponseItem {
         identifier: "poh".into(),
+        issuer_schema_id: POH_ISSUER_SCHEMA_ID,
         proof: EmbeddingSimilarityProof {
             proof: provekit_common::WhirR1CSProof {
                 narg_string: vec![1, 2, 3],
@@ -224,6 +226,75 @@ fn validate_proof_type_accepts_a_request_without_a_challenge() {
 }
 
 #[test]
+fn validate_proof_type_accepts_the_selfie_check_credential() {
+    let mut selfie = es_request();
+    selfie.requests[0].issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+    selfie.validate_proof_type().unwrap();
+}
+
+/// A request that accepts the PoH Credential, then the Selfie Check Credential.
+fn either_credential_request() -> ProofRequest {
+    let mut either = es_request();
+    either.requests.push(RequestItem::new(
+        "selfie".into(),
+        SELFIE_CHECK_ISSUER_SCHEMA_ID,
+        None,
+        None,
+        None,
+    ));
+    either
+}
+
+#[test]
+fn a_request_may_accept_both_credentials_and_is_answered_for_one() {
+    let either = either_credential_request();
+    either.validate_proof_type().unwrap();
+    assert_eq!(
+        ProofRequest::from_json(&either.to_json().unwrap()).unwrap(),
+        either
+    );
+
+    either
+        .validate_response(&response(Some(es_item())))
+        .unwrap();
+    let selfie_item = EmbeddingSimilarityResponseItem {
+        identifier: "selfie".into(),
+        issuer_schema_id: SELFIE_CHECK_ISSUER_SCHEMA_ID,
+        ..es_item()
+    };
+    either
+        .validate_response(&response(Some(selfie_item.clone())))
+        .unwrap();
+
+    // The result names the Credential of the item it answers.
+    let crossed = EmbeddingSimilarityResponseItem {
+        issuer_schema_id: POH_ISSUER_SCHEMA_ID,
+        ..selfie_item
+    };
+    assert_eq!(
+        either
+            .validate_response(&response(Some(crossed)))
+            .unwrap_err(),
+        ValidationError::IssuerSchemaIdMismatch {
+            expected: SELFIE_CHECK_ISSUER_SCHEMA_ID,
+            got: POH_ISSUER_SCHEMA_ID,
+        }
+    );
+    // A request for the PoH Credential alone is not answered by a Selfie Check result.
+    let selfie_answer = EmbeddingSimilarityResponseItem {
+        identifier: "selfie".into(),
+        issuer_schema_id: SELFIE_CHECK_ISSUER_SCHEMA_ID,
+        ..es_item()
+    };
+    assert_eq!(
+        es_request()
+            .validate_response(&response(Some(selfie_answer)))
+            .unwrap_err(),
+        ValidationError::UnexpectedCredential("selfie".into())
+    );
+}
+
+#[test]
 fn validate_proof_type_accepts_no_or_existing_session() {
     es_request().validate_proof_type().unwrap();
     let session_id =
@@ -276,11 +347,42 @@ fn validate_proof_type_is_strict_for_embedding_similarity() {
         "session_id",
     );
 
-    let mut two_items = es_request();
-    two_items
-        .requests
-        .push(RequestItem::new("other".into(), 2, None, None, None));
-    invalid(two_items, "proof_requests");
+    let selfie = || {
+        RequestItem::new(
+            "selfie".into(),
+            SELFIE_CHECK_ISSUER_SCHEMA_ID,
+            None,
+            None,
+            None,
+        )
+    };
+    let mut three_items = es_request();
+    three_items.requests.extend([selfie(), selfie()]);
+    invalid(three_items, "proof_requests");
+    let mut same_credential = es_request();
+    same_credential.requests.push(RequestItem::new(
+        "other".into(),
+        POH_ISSUER_SCHEMA_ID,
+        None,
+        None,
+        None,
+    ));
+    invalid(same_credential, "proof_requests");
+    let mut same_identifier = es_request();
+    same_identifier.requests.push(RequestItem {
+        identifier: "poh".into(),
+        ..selfie()
+    });
+    invalid(same_identifier, "proof_requests");
+    let mut second_of_another_credential = es_request();
+    second_of_another_credential.requests.push(RequestItem::new(
+        "other".into(),
+        2,
+        None,
+        None,
+        None,
+    ));
+    invalid(second_of_another_credential, "issuer_schema_id");
     let mut no_items = es_request();
     no_items.requests.clear();
     invalid(no_items, "proof_requests");
@@ -322,6 +424,7 @@ fn response_wire_encoding() {
     assert_eq!(item["proof"]["proof"]["narg_string"], "AQID");
     assert_eq!(item["signing_key_attestation"], "0xdead");
     assert_eq!(item["proof"]["now"], 1_735_689_650);
+    assert_eq!(item["issuer_schema_id"], POH_ISSUER_SCHEMA_ID);
     assert_eq!(item["proof"]["aat"]["platform"], 2);
 
     let decoded: ProofResponse = serde_json::from_value(value).unwrap();
@@ -449,6 +552,32 @@ fn validate_response_requires_exactly_the_embedding_similarity_result() {
             .validate_response(&response(Some(item)))
             .unwrap_err(),
         ValidationError::UnexpectedCredential("other".into())
+    );
+
+    let mut item = es_item();
+    item.issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+    assert_eq!(
+        es_request()
+            .validate_response(&response(Some(item)))
+            .unwrap_err(),
+        ValidationError::IssuerSchemaIdMismatch {
+            expected: POH_ISSUER_SCHEMA_ID,
+            got: SELFIE_CHECK_ISSUER_SCHEMA_ID,
+        }
+    );
+}
+
+#[test]
+fn a_selfie_check_result_reports_the_selfie_check_credential() {
+    let mut selfie = es_request();
+    selfie.requests[0].issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+    let mut item = es_item();
+    item.issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+    let response = response(Some(item));
+    selfie.validate_response(&response).unwrap();
+    assert_eq!(
+        response.successful_credentials(),
+        vec![SELFIE_CHECK_ISSUER_SCHEMA_ID]
     );
 }
 

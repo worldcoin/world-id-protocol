@@ -11,8 +11,8 @@ pub use embedding_similarity::{
 
 use crate::{
     FieldElement, Nullifier, OprfPrefix, OprfPrefixedFieldElement as _, POH_ISSUER_SCHEMA_ID,
-    PrimitiveError, SessionId, SessionNullifier, SessionRef, ZeroKnowledgeProof,
-    authenticator_assertion::AatRequirements, rp::RpId,
+    PrimitiveError, SELFIE_CHECK_ISSUER_SCHEMA_ID, SessionId, SessionNullifier, SessionRef,
+    ZeroKnowledgeProof, authenticator_assertion::AatRequirements, rp::RpId,
 };
 use serde::{Deserialize, Serialize, de::Error as _};
 use std::collections::HashSet;
@@ -78,8 +78,9 @@ pub enum ProofType {
     Session,
     /// A WIP-202 Proof of Embedding Similarity.
     ///
-    /// The request has exactly one [`RequestItem`], for the PoH Credential, and no constraints.
-    /// `session_id` may be absent or an existing session; minting one is not supported.
+    /// The request has one [`RequestItem`] per Credential the RP accepts, in order of preference:
+    /// the PoH Credential, the Selfie Check Credential or both, and no constraints. The proof
+    /// answers exactly one of them. `session_id` may be absent or an existing session; minting one is not supported.
     EmbeddingSimilarity(EmbeddingSimilarityParams),
 }
 
@@ -656,8 +657,9 @@ impl ProofRequest {
     /// Which parameters a flow carries is enforced by [`ProofType`] itself. A uniqueness
     /// `action` must also carry [`OprfPrefix::Uniqueness`], so that an action from another
     /// domain is rejected here rather than by the OPRF nodes after a round trip. An embedding
-    /// similarity request must pass [`EmbeddingSimilarityParams::validate`], carry exactly one
-    /// request item, for the PoH Credential, and no constraints, and not ask to mint a session.
+    /// similarity request must pass [`EmbeddingSimilarityParams::validate`], carry one
+    /// request item per accepted Credential (the PoH Credential, the Selfie Check Credential or
+    /// both), and no constraints, and not ask to mint a session.
     ///
     /// # Errors
     /// Returns [`PrimitiveError::InvalidInput`] when the request has an invalid
@@ -691,10 +693,10 @@ impl ProofRequest {
             }
             (ProofType::EmbeddingSimilarity(params), _) => {
                 params.validate()?;
-                if self.requests.len() != 1 {
+                if !(1..=2).contains(&self.requests.len()) {
                     return Err(PrimitiveError::InvalidInput {
                         attribute: "proof_requests".to_string(),
-                        reason: "must have exactly one entry for embedding similarity proofs"
+                        reason: "must have one or two entries for embedding similarity proofs"
                             .to_string(),
                     });
                 }
@@ -704,13 +706,29 @@ impl ProofRequest {
                         reason: "must be omitted for embedding similarity proofs".to_string(),
                     });
                 }
-                if self.requests[0].issuer_schema_id != POH_ISSUER_SCHEMA_ID {
+                if self.requests.iter().any(|item| {
+                    ![POH_ISSUER_SCHEMA_ID, SELFIE_CHECK_ISSUER_SCHEMA_ID]
+                        .contains(&item.issuer_schema_id)
+                }) {
                     return Err(PrimitiveError::InvalidInput {
                         attribute: "issuer_schema_id".to_string(),
                         reason: format!(
-                            "must be the PoH Credential's {POH_ISSUER_SCHEMA_ID} for embedding \
+                            "must be the PoH Credential's {POH_ISSUER_SCHEMA_ID} or the Selfie \
+                             Check Credential's {SELFIE_CHECK_ISSUER_SCHEMA_ID} for embedding \
                              similarity proofs"
                         ),
+                    });
+                }
+                // The proof answers one item, which its Credential and its identifier each select.
+                if let [first, second] = self.requests.as_slice()
+                    && (first.issuer_schema_id == second.issuer_schema_id
+                        || first.identifier == second.identifier)
+                {
+                    return Err(PrimitiveError::InvalidInput {
+                        attribute: "proof_requests".to_string(),
+                        reason: "must name each Credential and each identifier once for \
+                                 embedding similarity proofs"
+                            .to_string(),
                     });
                 }
                 Ok(())
@@ -906,7 +924,7 @@ impl ProofRequest {
     }
 
     /// Checks the result of an embedding similarity request: one
-    /// [`ProofResponse::embedding_similarity`] item for the request's single item, and no
+    /// [`ProofResponse::embedding_similarity`] item for one of the request's items, and no
     /// Groth16 items.
     fn validate_embedding_similarity_result(
         &self,
@@ -917,16 +935,26 @@ impl ProofRequest {
                 item.identifier.clone(),
             ));
         }
-        // `validate_proof_type` guarantees exactly one request item.
-        let requested = &self.requests[0].identifier;
-        let item = response
-            .embedding_similarity
-            .as_ref()
-            .ok_or_else(|| ValidationError::MissingCredential(requested.clone()))?;
-        if &item.identifier != requested {
-            return Err(ValidationError::UnexpectedCredential(
-                item.identifier.clone(),
-            ));
+        let item = response.embedding_similarity.as_ref().ok_or_else(|| {
+            ValidationError::MissingCredential(
+                self.requests
+                    .first()
+                    .map(|requested| requested.identifier.clone())
+                    .unwrap_or_default(),
+            )
+        })?;
+        // `validate_proof_type` guarantees the identifiers are distinct.
+        let requested = self
+            .requests
+            .iter()
+            .find(|requested| requested.identifier == item.identifier)
+            .ok_or_else(|| ValidationError::UnexpectedCredential(item.identifier.clone()))?;
+        let expected = requested.issuer_schema_id;
+        if item.issuer_schema_id != expected {
+            return Err(ValidationError::IssuerSchemaIdMismatch {
+                expected,
+                got: item.issuer_schema_id,
+            });
         }
         Ok(())
     }
@@ -995,11 +1023,10 @@ impl ProofResponse {
         self.responses
             .iter()
             .map(|item| item.issuer_schema_id)
-            // A Proof of Embedding Similarity always proves the PoH Credential.
             .chain(
                 self.embedding_similarity
                     .iter()
-                    .map(|_| POH_ISSUER_SCHEMA_ID),
+                    .map(|item| item.issuer_schema_id),
             )
             .collect()
     }
@@ -1068,6 +1095,14 @@ pub enum ValidationError {
     /// Nullifier missing for credential in uniqueness proof
     #[error("Nullifier missing for credential: {0}")]
     MissingNullifier(String),
+    /// An embedding similarity result names another Credential than the request
+    #[error("Embedding similarity result for issuer_schema_id {got}, expected {expected}")]
+    IssuerSchemaIdMismatch {
+        /// The request item's `issuer_schema_id`.
+        expected: u64,
+        /// The response item's `issuer_schema_id`.
+        got: u64,
+    },
     /// An embedding similarity result answers a request of another proof type
     #[error("Embedding similarity result in a response to another proof type")]
     UnexpectedEmbeddingSimilarity,

@@ -116,7 +116,7 @@ where
         body.live_capture.as_ref().map(AsRef::as_ref),
         &state.policy,
         |root| state.registries.is_valid_root(root),
-        |key| state.registries.is_trusted_issuer(key),
+        |issuer_schema_id, key| state.registries.is_trusted_issuer(issuer_schema_id, key),
     )
     .await?;
     let started = std::time::Instant::now();
@@ -206,8 +206,8 @@ mod tests {
     use world_id_primitives::{
         EdDSAPrivateKey, EdDSAPublicKey, EmbeddingSimilarityParams, EmbeddingSimilarityProof,
         EmbeddingSimilarityResponseItem, FieldElement, OprfKeyId, OprfPrefix,
-        OprfPrefixedFieldElement as _, ProofRequest, ProofResponse, ProofType, RequestItem,
-        RequestVersion, SessionRef, rp::RpId,
+        OprfPrefixedFieldElement as _, POH_ISSUER_SCHEMA_ID, ProofRequest, ProofResponse,
+        ProofType, RequestItem, RequestVersion, SessionRef, rp::RpId,
     };
     use world_id_proof::artifacts::embedded::EmbeddedZkArtifacts;
     use world_id_rp::embedding_similarity::{AatPolicy, EmbeddingSimilarityPolicy};
@@ -242,7 +242,11 @@ mod tests {
             self.answer().await
         }
 
-        async fn is_trusted_issuer(&self, _key: EdDSAPublicKey) -> Result<bool, RegistryError> {
+        async fn is_trusted_issuer(
+            &self,
+            _issuer_schema_id: u64,
+            _key: EdDSAPublicKey,
+        ) -> Result<bool, RegistryError> {
             self.answer().await
         }
     }
@@ -336,6 +340,7 @@ mod tests {
             responses: vec![],
             embedding_similarity: Some(EmbeddingSimilarityResponseItem {
                 identifier: "poh".into(),
+                issuer_schema_id: POH_ISSUER_SCHEMA_ID,
                 proof: EmbeddingSimilarityProof {
                     proof: provekit_common::WhirR1CSProof {
                         narg_string: vec![1, 2, 3],

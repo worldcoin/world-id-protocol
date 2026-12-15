@@ -1,15 +1,23 @@
 //! WIP-202 Proof of Embedding Similarity.
 //!
 //! Proves that a WIP-201 Flamingo Verifier matched a live capture, and an optional challenge,
-//! to the image committed in the prover's PoH Credential, and that the World ID account
+//! to the image committed in the prover's Credential, and that the World ID account
 //! holding the Credential authorized the result.
+//!
+//! Two Credentials are supported, selected by the Issuer-signed `issuer_schema_id`: the PoH
+//! Credential, whose claim commits to `hashes.json`, and, temporarily, the Selfie Check
+//! Credential, whose `associated_data_hash` commits to the face PCP.
 pub(crate) mod constants;
+pub(crate) mod face_binding;
 pub(crate) mod hashes_json;
 pub(crate) mod types;
 mod test_fixtures;
 mod tests;
 
-use constants::{CLAIM_INDEX, DS_WIP_202_AUTH, DS_WIP_202_NONCE, PIPELINE_TYPE};
+use constants::{
+    CLAIM_INDEX, DS_WIP_202_AUTH, DS_WIP_202_NONCE, FACE_PIPELINE_TYPE, FACE_SCHEMA_ID,
+    PIPELINE_TYPE, POH_SCHEMA_ID,
+};
 use flamingo_token::{FlamingoTokenClaims, FlamingoTokenPublic};
 use poseidon2::bn254::permutation;
 use types::PrivateInputs;
@@ -51,8 +59,22 @@ fn main(
     expires_at_min: pub Field,
     inputs: PrivateInputs,
 ) {
-    // 3.2 The thumbnail digest is the Credential image the token must have compared.
-    let credential_digest = hashes_json::thumbnail_digest(inputs.hashes_json);
+    // The Credential's schema selects its binding and pipeline type. The Issuer signs
+    // `issuer_schema_id`, so the prover cannot pick the branch. The inputs of the other branch are
+    // unconstrained; every check over them stays inside its branch, where Noir drops it.
+    let is_face = issuer_schema_id == FACE_SCHEMA_ID;
+    // Any other schema would take the PoH branch with another Issuer's claim.
+    assert(
+        (issuer_schema_id == POH_SCHEMA_ID) | is_face,
+        "issuer_schema_id is not a Credential WIP-202 proves",
+    );
+    let mut credential_digest = inputs.credential_image_hash;
+    let mut pipeline_type = FACE_PIPELINE_TYPE;
+    if !is_face {
+        // 3a.2 The thumbnail digest is the Credential image the token must have compared.
+        credential_digest = hashes_json::thumbnail_digest(inputs.hashes_json);
+        pipeline_type = PIPELINE_TYPE;
+    }
 
     // 1.1 The token's nonce is fresh per Flamingo request and bound to the RP's `nonce`.
     let flamingo_nonce = permutation::t3([DS_WIP_202_NONCE, nonce, inputs.token.nonce_salt])[1];
@@ -77,7 +99,7 @@ fn main(
     let billing_nullifier = inputs.token.billing_nullifier;
     let token_claims = FlamingoTokenClaims {
         entry_hashes: [credential_digest, inputs.token.live_capture_hash, challenge_hash, 0],
-        pipeline_type: PIPELINE_TYPE,
+        pipeline_type,
         strictness: strictness as Field,
         billing_nullifier,
     };
@@ -107,7 +129,7 @@ fn main(
     // 5. Session commitment.
     session::verify(session_id, leaf_index, inputs.session_id_r);
 
-    // 6. Credential verification. The PoH `issuer_version` stays private.
+    // 6. Credential verification. The `issuer_version` stays private.
     let claims = credential::verify(
         CredentialPublic { cred_pk, issuer_schema_id, genesis_issued_at_min },
         inputs.issuer_version,
@@ -143,9 +165,18 @@ fn main(
         "billing nullifier is not this World ID's",
     );
 
-    // 3.1 `hashes.json` is what the Issuer committed to.
-    assert(
-        hashes_json::claims_hash_v1(inputs.hashes_json) == claims[CLAIM_INDEX],
-        "hashes.json does not match the credential claim",
-    );
+    if is_face {
+        // 3b. The face PCP, with the compared image, is what the Issuer committed to.
+        assert(
+            face_binding::associated_data_hash(inputs.face_values, inputs.credential_image_hash)
+                == inputs.credential.associated_data_hash,
+            "face values do not match the credential associated data",
+        );
+    } else {
+        // 3a.1 `hashes.json` is what the Issuer committed to.
+        assert(
+            hashes_json::claims_hash_v1(inputs.hashes_json) == claims[CLAIM_INDEX],
+            "hashes.json does not match the credential claim",
+        );
+    }
 }

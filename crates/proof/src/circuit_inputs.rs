@@ -8,6 +8,7 @@ use eddsa_babyjubjub::{EdDSAPublicKey, EdDSASignature};
 use groth16_material::circom::ProofInput;
 use ruint::aliases::U256;
 
+use crate::face_binding::FaceAssociatedData;
 use world_id_primitives::{
     AuthenticatorPublicKeySet, Credential, FieldElement, MAX_AUTHENTICATOR_KEYS,
     authenticator_assertion::AatPublicValues, merkle::MerkleInclusionProof,
@@ -228,6 +229,64 @@ impl<const MAX_DEPTH: usize> ProofInput for NullifierProofCircuitInput<MAX_DEPTH
     }
 }
 
+/// The input for the Noir OPRF Nullifier Proof circuit (UNAUDITED): the circom input plus the
+/// Credential's raw claims, which the Noir circuit hashes itself.
+#[derive(Debug, Clone)]
+pub struct NoirNullifierProofCircuitInput<const MAX_DEPTH: usize> {
+    /// The circom circuit input. `cred_hashes[0]` must be the hash of [`Self::claims`].
+    pub circuit_input: NullifierProofCircuitInput<MAX_DEPTH>,
+    /// The `claims` of the `Credential`, unused slots zero.
+    pub claims: [FieldElement; Credential::MAX_CLAIMS],
+}
+
+/// The public inputs of the Noir OPRF Nullifier Proof circuit (UNAUDITED) the verifier supplies,
+/// in circuit order; the nullifier is the proof's output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoirNullifierProofPublicInputs {
+    /// The `issuer_schema_id` of the `Credential`.
+    pub issuer_schema_id: FieldElement,
+    /// The public key of the `Credential` issuer.
+    pub cred_pk: Affine,
+    /// The time the `Credential` must not have expired at, `< 2^32`.
+    pub current_timestamp: FieldElement,
+    /// The minimum `genesis_issued_at` of the `Credential`.
+    pub cred_genesis_issued_at_min: FieldElement,
+    /// The root of the Merkle tree of the `WorldIDRegistry` contract.
+    pub merkle_root: FieldElement,
+    /// The ID of the RP requesting the proof.
+    pub rp_id: FieldElement,
+    /// The action for the proof request.
+    pub action: FieldElement,
+    /// The OPRF public key for the RP.
+    pub oprf_pk: Affine,
+    /// The hashed signal of the proof request.
+    pub signal_hash: FieldElement,
+    /// The nonce of the proof request.
+    pub nonce: FieldElement,
+    /// The session commitment, or `0` for no session.
+    pub id_commitment: FieldElement,
+}
+
+impl<const MAX_DEPTH: usize> From<&NullifierProofCircuitInput<MAX_DEPTH>>
+    for NoirNullifierProofPublicInputs
+{
+    fn from(input: &NullifierProofCircuitInput<MAX_DEPTH>) -> Self {
+        Self {
+            issuer_schema_id: input.issuer_schema_id.into(),
+            cred_pk: input.cred_pk,
+            current_timestamp: input.current_timestamp.into(),
+            cred_genesis_issued_at_min: input.cred_genesis_issued_at_min.into(),
+            merkle_root: input.query_input.merkle_root.into(),
+            rp_id: input.query_input.rp_id.into(),
+            action: input.query_input.action.into(),
+            oprf_pk: input.oprf_pk,
+            signal_hash: input.signal_hash.into(),
+            nonce: input.query_input.nonce.into(),
+            id_commitment: input.id_commitment.into(),
+        }
+    }
+}
+
 /// Inputs for the "Proof of Ownership" (WIP-103) circuit.
 #[derive(Debug, Clone)]
 pub struct OwnershipProofCircuitInput<const MAX_DEPTH: usize> {
@@ -269,12 +328,38 @@ pub struct EmbeddingSimilarityRequestInputs {
     pub signal_hash: FieldElement,
     /// The session commitment, or `0` for no session.
     pub session_id: FieldElement,
-    /// The PoH Credential's issuer schema.
+    /// The Credential's issuer schema: the PoH or the Selfie Check Credential.
     pub issuer_schema_id: u64,
     /// The RP's minimum Credential `genesis_issued_at`.
     pub genesis_issued_at_min: u64,
     /// The RP's minimum Credential `expires_at`, exclusive.
     pub expires_at_min: u64,
+}
+
+/// How a Credential commits to the image the Flamingo Token compared (WIP-202 constraint 3).
+#[derive(Clone, PartialEq, Eq)]
+pub enum CredentialBinding {
+    /// The PoH Credential: its claim 0 commits to the PCP `hashes.json`, which lists the thumbnail.
+    Orb {
+        /// The raw PCP `hashes.json` bytes.
+        hashes_json: Vec<u8>,
+    },
+    /// The Selfie Check Credential: its `associated_data_hash` commits to the face PCP, which
+    /// holds the face image.
+    SelfieCheck(FaceAssociatedData),
+}
+
+/// Manual so `Debug` output does not carry the PCP's `hashes.json`.
+impl std::fmt::Debug for CredentialBinding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Orb { hashes_json } => f
+                .debug_struct("Orb")
+                .field("hashes_json_len", &hashes_json.len())
+                .finish(),
+            Self::SelfieCheck(face) => f.debug_tuple("SelfieCheck").field(face).finish(),
+        }
+    }
 }
 
 /// Inputs for the "Proof of Embedding Similarity" (WIP-202) circuit.
@@ -292,7 +377,7 @@ pub struct EmbeddingSimilarityCircuitInput<const MAX_DEPTH: usize> {
     pub strictness: u8,
     /// **Public input** the proof carries. The AAT values, if the Flamingo Verifier verified an AAT.
     pub aat: Option<AatPublicValues>,
-    /// **Public input** the proof carries. The PoH Credential's issuer key.
+    /// **Public input** the proof carries. The Credential's issuer key.
     pub cred_pk: EdDSAPublicKey,
     /// Whether the proof discloses [`Self::live_capture_hash`] (WIP-202 §4.5); the public input
     /// the proof carries is the hash if so, and `0` otherwise.
@@ -313,24 +398,26 @@ pub struct EmbeddingSimilarityCircuitInput<const MAX_DEPTH: usize> {
     pub inclusion_proof: MerkleInclusionProof<MAX_DEPTH>,
     /// Private input. The authenticator's signature over the WIP-202 authorization message.
     pub signature: EdDSASignature,
-    /// Private input. The PoH Credential's claims; `claims[0]` commits to [`Self::hashes_json`].
+    /// Private input. The Credential's claims; for the PoH Credential, `claims[0]` commits to
+    /// its `hashes.json`.
     pub claims: [FieldElement; Credential::MAX_CLAIMS],
-    /// Private input. The PoH Credential's associated data hash.
+    /// Private input. The Credential's associated data hash; for the Selfie Check Credential, it
+    /// commits to its face associated data.
     pub associated_data_hash: FieldElement,
-    /// Private input. The PoH Credential's `genesis_issued_at`.
+    /// Private input. The Credential's `genesis_issued_at`.
     pub genesis_issued_at: u64,
-    /// Private input. The PoH Credential's `expires_at`.
+    /// Private input. The Credential's `expires_at`.
     pub expires_at: u64,
-    /// Private input. The blinding factor of the PoH Credential's `sub`.
+    /// Private input. The blinding factor of the Credential's `sub`.
     pub sub_blinding_factor: FieldElement,
-    /// Private input. The PoH Credential's issuer-scoped `id`.
+    /// Private input. The Credential's issuer-scoped `id`.
     pub credential_id: u64,
-    /// Private input. The PoH Credential's `issuer_version`.
+    /// Private input. The Credential's `issuer_version`.
     pub issuer_version: u8,
-    /// Private input. The issuer's signature over the PoH Credential.
+    /// Private input. The issuer's signature over the Credential.
     pub credential_signature: EdDSASignature,
-    /// Private input. The raw PCP `hashes.json` bytes the Credential claim commits to.
-    pub hashes_json: Vec<u8>,
+    /// Private input. What binds the compared Credential image to the Credential.
+    pub binding: CredentialBinding,
     /// Private input. The blinding factor of the session commitment.
     pub session_id_r: FieldElement,
     /// Private input. The WIP-107 `billingAction` the billing nullifier is registered under.

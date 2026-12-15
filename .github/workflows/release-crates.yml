@@ -15,6 +15,9 @@ jobs:
   release-crates:
     name: Release Crates
     runs-on: ubuntu-latest
+    outputs:
+      releases: ${{ steps.release-plz.outputs.releases }}
+      releases_created: ${{ steps.release-plz.outputs.releases_created }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 https://github.com/actions/checkout/releases/tag/v7.0.1
@@ -35,8 +38,33 @@ jobs:
           toolchain: v1.0.0-beta.26
 
       - name: Run release-plz
+        id: release-plz
         uses: release-plz/action@66b324fd6c72d05d2a08568492ecdd62bfb8a62b # v0.5.139 (https://github.com/release-plz/action/releases/tag/v0.5.139)
         env:
           # Override rust-toolchain.toml, including in release-plz's temporary workspaces.
           RUSTUP_TOOLCHAIN: stable
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  queue-release-signing:
+    name: Queue release signing
+    needs: release-crates
+    if: github.repository == 'worldcoin/world-id-protocol' && vars.RELEASE_PQC_AUTO_START == 'true' && github.ref == 'refs/heads/main' && needs.release-crates.outputs.releases_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        release: ${{ fromJSON(needs.release-crates.outputs.releases) }}
+    steps:
+      - name: Checkout the signing dispatcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/queue-release-signing
+        with:
+          tag: ${{ matrix.release.tag }}
