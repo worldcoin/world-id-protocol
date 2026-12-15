@@ -1048,6 +1048,24 @@ mod tests {
 
     #[test]
     fn auth_v2_roundtrips_in_json_and_cbor() {
+        // The ProveKit proof is one base64 string in JSON and one byte string in CBOR.
+        fn assert_provekit_wire<T: Serialize>(auth: &T) {
+            assert!(serde_json::to_value(auth).unwrap()["provekit_proof"].is_string());
+            let ciborium::Value::Map(fields) =
+                ciborium::from_reader(cbor(auth).as_slice()).unwrap()
+            else {
+                panic!("the auth is not a CBOR map");
+            };
+            let proof = fields
+                .iter()
+                .find(|(key, _)| key.as_text() == Some("provekit_proof"))
+                .map(|(_, value)| value);
+            assert!(matches!(proof, Some(ciborium::Value::Bytes(_))));
+        }
+        assert_provekit_wire(&test_auth_v2());
+        assert_provekit_wire(&test_session_auth_v2());
+        assert_provekit_wire(&test_blinding_auth_v2());
+
         let auth = test_auth_v2();
         let json: NullifierOprfRequestAuthV2 =
             serde_json::from_str(&serde_json::to_string(&auth).unwrap()).unwrap();

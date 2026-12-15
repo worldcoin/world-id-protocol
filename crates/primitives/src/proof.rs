@@ -237,7 +237,10 @@ mod tests {
             merkle_root: crate::FieldElement::from(999u64),
         };
         let json = serde_json::to_string(&proof).unwrap();
-        assert!(json.contains("proof"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["proof"],
+            "AwAAAAECAwQF"
+        );
         assert!(json.contains("merkle_root"));
         let decoded: OwnershipProof = serde_json::from_str(&json).unwrap();
         assert_eq!(proof, decoded);

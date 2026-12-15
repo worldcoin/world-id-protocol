@@ -195,6 +195,8 @@ mod tests {
         let Wrapper(decoded) = serde_json::from_value(json).unwrap();
         assert_eq!(decoded, original);
 
+        // Old clients send each field as a CBOR byte string of the full proof size.
+        let original = proof(&[7; 17_024], &[8; 268_360]);
         let Wrapper(decoded) = ciborium::from_reader(cbor(&original).as_slice()).unwrap();
         assert_eq!(decoded, original);
     }
