@@ -1,0 +1,28 @@
+name: Dependabot auto-merge
+on: pull_request
+
+permissions: {}
+
+jobs:
+  auto-merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on:
+      group: arc-public-medium-amd64-runner
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write  # Create the label if missing.
+      vulnerability-alerts: read  # Classify security versus version updates.
+    steps:
+      - name: Dependabot auto-merge
+        uses: worldcoin/gh-actions/security/dependabot-auto-merge@8f83c0df9aeb10e2c3f548cd041ce67d36536b73 # security-v0.8.1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          rules: |
+            - update-categories: [security]
+              update-types: [version-update:semver-minor, version-update:semver-patch]
+              min-compatibility-score: 61  # Inclusive minimum: above 60%.
+            - groups: [internal-actions]
+            - groups: [public-actions-patch]
+              update-types: [version-update:semver-patch]
