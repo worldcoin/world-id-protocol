@@ -225,6 +225,7 @@ pub struct NullifierOprfRequestAuthV2 {
     /// The Groth16 query proof.
     pub groth16_proof: Proof<Bn254>,
     /// The ProveKit (Noir) query proof.
+    #[serde(with = "crate::proof::provekit_encoding")]
     pub provekit_proof: provekit_common::WhirR1CSProof,
     /// The action
     #[serde(with = "ark_serde_compat::field")]
@@ -254,6 +255,7 @@ pub struct SessionOprfRequestAuthV2 {
     /// The Groth16 query proof.
     pub groth16_proof: Proof<Bn254>,
     /// The ProveKit (Noir) query proof.
+    #[serde(with = "crate::proof::provekit_encoding")]
     pub provekit_proof: provekit_common::WhirR1CSProof,
     /// The session action or session seed.
     #[serde(with = "ark_serde_compat::field")]
@@ -319,6 +321,7 @@ pub struct CredentialBlindingFactorOprfRequestAuthV2 {
     /// The Groth16 query proof.
     pub groth16_proof: Proof<Bn254>,
     /// The ProveKit (Noir) query proof.
+    #[serde(with = "crate::proof::provekit_encoding")]
     pub provekit_proof: provekit_common::WhirR1CSProof,
     /// The action
     #[serde(with = "ark_serde_compat::field")]
