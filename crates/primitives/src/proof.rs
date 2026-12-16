@@ -121,7 +121,7 @@ pub struct OwnershipProof {
 /// A WIP-202 Proof of Embedding Similarity.
 ///
 /// The RP verifies it with its own `rp_id`, `nonce`, `challenge_hash`, `signal_hash`, Credential
-/// policy and session (WIP-202 §4.8), and any live capture it received against
+/// policy and session (WIP-202 §4.9), and any live capture it received against
 /// [`Self::disclosed_live_capture_hash`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingSimilarityProof {
@@ -137,6 +137,8 @@ pub struct EmbeddingSimilarityProof {
     pub flamingo_verifier_key: EdDSAPublicKey,
     /// The Engine configuration that ran.
     pub engine_config_hash: FieldElement,
+    /// The strictness level the pipeline ran at, which the RP checks is the one it requested.
+    pub strictness: u8,
     /// The AAT values, if the Flamingo Verifier verified an AAT.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub aat: Option<AatPublicValues>,

@@ -188,16 +188,21 @@ pub enum AuthenticatorError {
     #[error("session binding requires a cached `session_id_r_seed`")]
     SessionSeedRequired,
 
-    /// The attested Flamingo release has no pipeline WIP-202 can use: one whose inputs have the
-    /// live captures' roles, in order, and at most 8 response slots (WIP-202 §4.4.1).
-    #[error("the Flamingo release has no pipeline for the live captures")]
-    NoFlamingoPipeline,
+    /// The chosen Flamingo pipeline cannot be used for WIP-202: it is missing from the release,
+    /// has another type, or lists more than 8 response slots (WIP-201 §4.7).
+    #[error("Flamingo pipeline {pipeline_id} is not usable: {reason}")]
+    InvalidFlamingoPipeline {
+        /// The `pipeline_id` requested.
+        pipeline_id: u16,
+        /// Why the pipeline cannot be used.
+        reason: &'static str,
+    },
 
-    /// The attested Flamingo release does not list the requested `match_strictness`.
-    #[error("the Flamingo release does not offer match strictness {0}")]
-    MatchStrictnessNotOffered(u8),
+    /// The chosen Flamingo pipeline does not list the requested strictness.
+    #[error("the Flamingo pipeline does not offer strictness {0}")]
+    StrictnessNotOffered(u8),
 
-    /// The Flamingo request is out of the bounds of WIP-201 §4.4.1, e.g. already expired.
+    /// The Flamingo request is out of the bounds of WIP-201 §4.5.1, e.g. already expired.
     #[error(transparent)]
     FlamingoRequest(#[from] world_id_flamingo::RequestError),
 
@@ -206,7 +211,7 @@ pub enum AuthenticatorError {
     FlamingoToken(#[from] world_id_flamingo::TokenError),
 
     /// The Flamingo Token does not answer the Proof of Embedding Similarity request (WIP-202
-    /// §4.3): the named claim differs from what the request requires.
+    /// §4.5 step 5): the named claim differs from what the request requires.
     #[error("the Flamingo Token does not answer the proof request: {0}")]
     FlamingoTokenMismatch(&'static str),
 

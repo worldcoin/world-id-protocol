@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   dispatch:
-    uses: worldcoin/mobile-bench-rs/.github/workflows/reusable-pr-command.yml@a05a80c68be8384e8d4c3d4406348e78b113de6a # main https://github.com/worldcoin/mobile-bench-rs/commit/a05a80c68be8384e8d4c3d4406348e78b113de6a
+    uses: worldcoin/mobile-bench-rs/.github/workflows/reusable-pr-command.yml@95cdb72a5a1d65772d37995e09db4cd9d2477c9b # main https://github.com/worldcoin/mobile-bench-rs/commit/a05a80c68be8384e8d4c3d4406348e78b113de6a
     with:
       benchmark_workflow: .github/workflows/mobile-bench.yml
       crate_path: ./crates/zk-mobile-bench

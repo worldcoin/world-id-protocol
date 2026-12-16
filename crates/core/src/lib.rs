@@ -12,8 +12,8 @@ pub use eddsa_babyjubjub::{EdDSAPrivateKey, EdDSAPublicKey, EdDSASignature};
 pub use world_id_authenticator::{
     AccountAuthenticators, Authenticator, AuthenticatorError, CredentialInput,
     EmbeddingSimilarityImages, FlamingoAttempt, FlamingoResult, InitializingAuthenticator,
-    LiveCapture, OhttpClientConfig, OnchainKeyRepresentable, ProofResult, flamingo_request,
-    registration,
+    LabeledInput, OhttpClientConfig, OnchainKeyRepresentable, ProofResult, ROLE_LIVE_CAPTURE,
+    ROLE_LIVE_CAPTURE_EVIDENCE, flamingo_pipelines, flamingo_request, registration,
 };
 
 /// Re-export registry contract bindings for convenience
@@ -30,7 +30,13 @@ pub use world_id_issuer::Issuer;
 pub use world_id_primitives::Signer;
 
 #[cfg(feature = "authenticator")]
-pub use world_id_proof::{nullifier_proof, oprf_query_proof};
+pub use world_id_proof::{
+    circuit_inputs::CredentialBinding, face_binding, nullifier_proof, oprf_query_proof,
+};
+
+/// Which OPRF routes an [`Authenticator`] queries, set with `with_oprf_query_mode`.
+#[cfg(feature = "authenticator")]
+pub use world_id_proof::OprfQueryMode;
 
 #[cfg(any(feature = "authenticator", feature = "rp"))]
 pub use world_id_proof::{artifacts, error};

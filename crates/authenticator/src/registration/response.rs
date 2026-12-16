@@ -10,7 +10,7 @@ use world_id_primitives::{
 };
 use zeroize::Zeroizing;
 
-use super::{MAX_RESPONSE_SIZE, reject_tags};
+use super::MAX_RESPONSE_SIZE;
 
 /// The largest registration transfer: 15 MiB for [`Vault::data`] and every [`Attachment::data`]
 /// together (WIP-109 §3.6.2).
@@ -280,52 +280,23 @@ impl RegistrationErrorReason {
 
 /// The registration response as sent over the bridge.
 ///
-/// Decode it with [`decode_response`], which also rejects the CBOR tags in a `result` that
-/// deserializing the message directly would skip.
+/// Decode it with [`decode_response`], which also enforces the size limit.
 pub type RegisterResponseMessage = Response<RegistrationResult, RegistrationErrorData>;
 
 /// Decodes a registration response from the plaintext of
 /// [`TransportKey::decrypt_response`](super::TransportKey::decrypt_response).
 ///
 /// The plaintext must hold a single WIP-105 response of at most 15 MiB plus 4 KiB (WIP-109
-/// §3.5). Its `result` must be a [`RegistrationResult`] without CBOR tags at any depth. An
-/// error's `data` is read as [`RegistrationErrorData`], which rejects duplicate `detail` keys.
-/// Matching the `id`
-/// against the request is up to the caller.
+/// §3.5). Its `result` must be a [`RegistrationResult`]. An error's `data` is read as
+/// [`RegistrationErrorData`], which rejects duplicate `detail` keys. Matching the `id` against
+/// the request is up to the caller.
 ///
 /// # Errors
 ///
 /// Returns a [`MessageError`] if the plaintext is too large, is not a single CBOR value, or does
 /// not match the response schema.
 pub fn decode_response(plaintext: &[u8]) -> Result<RegisterResponseMessage, MessageError> {
-    let response: RegisterResponseMessage =
-        RegisterResponseMessage::decode(plaintext, MAX_RESPONSE_SIZE)?;
-    if matches!(response, Response::Error { .. }) {
-        return Ok(response);
-    }
-    // Neither pass suffices alone: typed decoding skips tags, and a `Value` turns bignums into
-    // plain integers, which only the typed `deserialize_unsigned` rejects. The `Value` copy may
-    // hold the vault and attachments, so it is wiped before the tag check can return.
-    let mut raw: Response<Value, Value> = Response::decode(plaintext, MAX_RESPONSE_SIZE)?;
-    if let Response::Success { result, .. } = &mut raw {
-        wipe_byte_strings(result);
-        reject_tags(result)?;
-    }
-    Ok(response)
-}
-
-/// Wipes every byte string in `value`, which may hold a copy of the vault and attachments.
-fn wipe_byte_strings(value: &mut Value) {
-    match value {
-        Value::Bytes(bytes) => zeroize::Zeroize::zeroize(bytes),
-        Value::Tag(_, value) => wipe_byte_strings(value),
-        Value::Array(values) => values.iter_mut().for_each(wipe_byte_strings),
-        Value::Map(entries) => entries.iter_mut().for_each(|(key, value)| {
-            wipe_byte_strings(key);
-            wipe_byte_strings(value);
-        }),
-        _ => {}
-    }
+    RegisterResponseMessage::decode(plaintext, MAX_RESPONSE_SIZE)
 }
 
 /// Account indices run from 1 to 2^30 − 1; index 0 is reserved (WIP-100 §3.8, §5.1).
@@ -524,6 +495,17 @@ mod tests {
         };
         entries.push(("attachments".into(), Value::Array(vec![attachment])));
         Value::Map(entries)
+    }
+
+    /// A CBOR `result` that names one known authenticator called `name`.
+    fn result_with_known_name(name: Value) -> Value {
+        result_with(
+            "authenticators",
+            Value::Array(vec![Value::Map(vec![
+                ("pubkey_id".into(), 0.into()),
+                ("name".into(), name),
+            ])]),
+        )
     }
 
     /// A CBOR `result` that also names one known authenticator at `known_pubkey_id`.
@@ -751,14 +733,14 @@ mod tests {
         assert_eq!(result.authenticators[0].name, name);
     }
 
-    #[test_case(Value::Tag(0, result_with_indexes(42.into(), 1.into()).into()),
-                "must not contain CBOR tags"; "tagged result")]
     #[test_case(result_with_indexes("0x2a".into(), 1.into()),
                 "expected a CBOR unsigned integer"; "text leaf index")]
     #[test_case(result_with_indexes((-1).into(), 1.into()),
                 "expected a CBOR unsigned integer"; "negative leaf index")]
     #[test_case(result_with_indexes(Value::Tag(2, Box::new(Value::Bytes(vec![42]))), 1.into()),
                 "expected a CBOR unsigned integer"; "bignum leaf index")]
+    #[test_case(result_with_indexes(42.into(), Value::Tag(2, Box::new(Value::Bytes(vec![1])))),
+                "expected a CBOR unsigned integer"; "bignum pubkey id")]
     #[test_case(result_with_indexes(42.into(), Value::Float(1.0)),
                 "expected a CBOR unsigned integer"; "float pubkey id")]
     #[test_case(result_with_indexes(42.into(), Value::Tag(0, Box::new(1.into()))),
@@ -766,10 +748,10 @@ mod tests {
     #[test_case(result_with_indexes(42.into(), (u64::from(u32::MAX) + 1).into()),
                 "exceeds the field width"; "pubkey id wider than u32")]
     #[test_case(result_with("authenticators", Value::Array(vec![Value::Map(vec![
-                    ("pubkey_id".into(), 0.into()),
-                    ("name".into(), Value::Tag(0, Box::new("phone".into()))),
+                    ("pubkey_id".into(), Value::Tag(2, Box::new(Value::Bytes(vec![1])))),
+                    ("name".into(), "phone".into()),
                 ])])),
-                "must not contain CBOR tags"; "tagged known name")]
+                "expected a CBOR unsigned integer"; "bignum known pubkey id")]
     #[test_case(result_with("authenticators", Value::Null),
                 "invalid type: null"; "null authenticators")]
     #[test_case(result_with("vault", Value::Null), "invalid type: null"; "null vault")]
@@ -782,15 +764,10 @@ mod tests {
     #[test_case(result_with_vault_format(Value::Bytes(FORMAT.as_bytes().to_vec())),
                 "invalid type: bytes"; "vault format as bytes")]
     #[test_case(result_with_vault_format(1.into()), "invalid type: integer"; "integer vault format")]
-    #[test_case(result_with_vault_format(Value::Tag(0, Box::new(FORMAT.into()))),
-                "must not contain CBOR tags"; "tagged vault format")]
     #[test_case(result_with("attachments", Value::Null),
                 "invalid type: null"; "null attachments")]
     #[test_case(result_with_attachment(attachment(1.into(), Value::Bytes(vec![1]))),
                 "invalid type: integer"; "integer attachment kind")]
-    #[test_case(result_with_attachment(attachment(
-                    Value::Tag(0, Box::new(KIND.into())), Value::Bytes(vec![1]))),
-                "must not contain CBOR tags"; "tagged attachment kind")]
     #[test_case(result_with_attachment(attachment(KIND.into(), "UENQ".into())),
                 "expected a CBOR byte string"; "text attachment data")]
     #[test_case(result_with_attachment(Value::Map(vec![
@@ -804,9 +781,26 @@ mod tests {
                 ])),
                 "unknown field `issuer_schema_id`"; "attachment with an unknown member")]
     #[test_case(result_with("unknown", true.into()), "unknown field `unknown`"; "unknown field")]
-    fn result_rejects_other_cbor_types_and_tags(result: Value, error: &str) {
+    fn result_rejects_other_cbor_types(result: Value, error: &str) {
         let rejection = decode_result(result).unwrap_err().to_string();
         assert!(rejection.contains(error), "{rejection}");
+    }
+
+    #[test_case(Value::Tag(0, result_with_indexes(42.into(), 1.into()).into()),
+                result_with_indexes(42.into(), 1.into()); "tagged result")]
+    #[test_case(result_with_known_name(Value::Tag(0, Box::new("phone".into()))),
+                result_with_known_name("phone".into()); "tagged known name")]
+    #[test_case(result_with_vault_format(Value::Tag(0, Box::new(FORMAT.into()))),
+                result_with_vault_format(FORMAT.into()); "tagged vault format")]
+    #[test_case(result_with_attachment(attachment(
+                    Value::Tag(0, Box::new(KIND.into())), Value::Bytes(vec![1]))),
+                result_with_attachment(attachment(KIND.into(), Value::Bytes(vec![1])));
+                "tagged attachment kind")]
+    fn result_accepts_tags_around_text_and_maps(tagged: Value, plain: Value) {
+        assert_eq!(
+            decode_result(tagged).unwrap(),
+            decode_result(plain).unwrap()
+        );
     }
 
     #[test_case(MAX_TRANSFER_SIZE, &[]; "vault alone")]

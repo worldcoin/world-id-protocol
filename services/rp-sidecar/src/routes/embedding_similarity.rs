@@ -40,11 +40,11 @@ pub(super) struct VerifyRequest {
     live_capture: Option<Bytes>,
 }
 
-/// Verifies a Proof of Embedding Similarity under WIP-202 §4.8 and answers `200` only if it is
+/// Verifies a Proof of Embedding Similarity under WIP-202 §4.9 and answers `200` only if it is
 /// accepted.
 ///
 /// The caller MUST send the request from its own store, and consume the stored request on `200`
-/// so that it accepts at most one proof (WIP-201 §4.7 check 4).
+/// so that it accepts at most one proof (WIP-201 §4.8 check 4).
 pub(super) async fn verify<A, R>(
     State(state): State<Arc<AppState<A, R>>>,
     body: Result<Json<VerifyRequest>, JsonRejection>,
@@ -116,7 +116,7 @@ where
         body.live_capture.as_ref().map(AsRef::as_ref),
         &state.policy,
         |root| state.registries.is_valid_root(root),
-        |key| state.registries.is_trusted_issuer(key),
+        |issuer_schema_id, key| state.registries.is_trusted_issuer(issuer_schema_id, key),
     )
     .await?;
     let started = std::time::Instant::now();
@@ -206,8 +206,8 @@ mod tests {
     use world_id_primitives::{
         EdDSAPrivateKey, EdDSAPublicKey, EmbeddingSimilarityParams, EmbeddingSimilarityProof,
         EmbeddingSimilarityResponseItem, FieldElement, OprfKeyId, OprfPrefix,
-        OprfPrefixedFieldElement as _, ProofRequest, ProofResponse, ProofType, RequestItem,
-        RequestVersion, SessionRef, rp::RpId,
+        OprfPrefixedFieldElement as _, POH_ISSUER_SCHEMA_ID, ProofRequest, ProofResponse,
+        ProofType, RequestItem, RequestVersion, SessionRef, rp::RpId,
     };
     use world_id_proof::artifacts::embedded::EmbeddedZkArtifacts;
     use world_id_rp::embedding_similarity::{AatPolicy, EmbeddingSimilarityPolicy};
@@ -242,7 +242,11 @@ mod tests {
             self.answer().await
         }
 
-        async fn is_trusted_issuer(&self, _key: EdDSAPublicKey) -> Result<bool, RegistryError> {
+        async fn is_trusted_issuer(
+            &self,
+            _issuer_schema_id: u64,
+            _key: EdDSAPublicKey,
+        ) -> Result<bool, RegistryError> {
             self.answer().await
         }
     }
@@ -309,6 +313,7 @@ mod tests {
             proof_type: ProofType::EmbeddingSimilarity(EmbeddingSimilarityParams {
                 action: FieldElement::random_with_prefix(&mut rng, OprfPrefix::EmbeddingSimilarity),
                 challenge_hash: Some(FieldElement::from(0x00c0_ffee_u64)),
+                strictness: 2,
                 return_live_capture: false,
                 aat: None,
             }),
@@ -335,6 +340,7 @@ mod tests {
             responses: vec![],
             embedding_similarity: Some(EmbeddingSimilarityResponseItem {
                 identifier: "poh".into(),
+                issuer_schema_id: POH_ISSUER_SCHEMA_ID,
                 proof: EmbeddingSimilarityProof {
                     proof: provekit_common::WhirR1CSProof {
                         narg_string: vec![1, 2, 3],
@@ -346,6 +352,7 @@ mod tests {
                     disclosed_live_capture_hash: FieldElement::ZERO,
                     flamingo_verifier_key: verifier_key.clone(),
                     engine_config_hash: FieldElement::from(ENGINE_CONFIG_HASH),
+                    strictness: 2,
                     aat: None,
                     merkle_root: FieldElement::from(11u64),
                     cred_pk: EdDSAPrivateKey::random(&mut rng).public(),
@@ -395,6 +402,23 @@ mod tests {
         };
     }
 
+    fn ask_for_another_level(fixture: &mut Fixture) {
+        let ProofType::EmbeddingSimilarity(params) = &mut fixture.request.proof_type else {
+            unreachable!("the fixture requests a Proof of Embedding Similarity");
+        };
+        params.strictness = 3;
+    }
+
+    fn use_an_unlisted_engine(fixture: &mut Fixture) {
+        fixture
+            .response
+            .embedding_similarity
+            .as_mut()
+            .unwrap()
+            .proof
+            .engine_config_hash = FieldElement::from(ENGINE_CONFIG_HASH + 1);
+    }
+
     fn clear_challenge(fixture: &mut Fixture) {
         let ProofType::EmbeddingSimilarity(params) = &mut fixture.request.proof_type else {
             unreachable!("the fixture requests a Proof of Embedding Similarity");
@@ -437,6 +461,8 @@ mod tests {
     #[test_case(expire, FixedRegistries::Trusting, StatusCode::UNPROCESSABLE_ENTITY, "request_expired" ; "an expired request is rejected")]
     #[test_case(keep, FixedRegistries::Distrusting, StatusCode::UNPROCESSABLE_ENTITY, "invalid_root" ; "an untrusted root is rejected")]
     #[test_case(ask_for_uniqueness, FixedRegistries::Trusting, StatusCode::BAD_REQUEST, "not_embedding_similarity" ; "a request for another proof type is invalid")]
+    #[test_case(ask_for_another_level, FixedRegistries::Trusting, StatusCode::UNPROCESSABLE_ENTITY, "strictness_mismatch" ; "a proof at another level than requested is rejected")]
+    #[test_case(use_an_unlisted_engine, FixedRegistries::Trusting, StatusCode::UNPROCESSABLE_ENTITY, "engine_not_accepted" ; "an unlisted engine configuration is rejected")]
     #[test_case(clear_challenge, FixedRegistries::Trusting, StatusCode::BAD_REQUEST, "invalid_request" ; "a malformed stored request is invalid, not a rejected proof")]
     #[test_case(ask_for_live_capture, FixedRegistries::Trusting, StatusCode::BAD_REQUEST, "live_capture_missing" ; "a requested live capture that is absent is invalid")]
     #[test_case(disclose_unrequested_live_capture, FixedRegistries::Trusting, StatusCode::UNPROCESSABLE_ENTITY, "live_capture_disclosed_unrequested" ; "an unrequested disclosed live capture is rejected")]

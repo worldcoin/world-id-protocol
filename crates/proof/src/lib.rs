@@ -27,11 +27,15 @@ mod fixtures;
 #[cfg(test)]
 mod embedding_similarity_fixtures;
 
+/// Fixtures for the Noir OPRF circuits, cross-checked against circom.
+#[cfg(test)]
+mod oprf_fixtures;
+
 pub mod compress;
 pub use compress::ProofCompression;
 pub mod oprf_query_proof;
 pub use oprf_query_proof::{
-    FullOprfOutput, OprfEntrypoint, QUERY_GRAPH_FINGERPRINT, QUERY_ZKEY_FINGERPRINT,
+    FullOprfOutput, OprfEntrypoint, OprfQueryMode, QUERY_GRAPH_FINGERPRINT, QUERY_ZKEY_FINGERPRINT,
     load_query_material_from_paths, load_query_material_from_reader,
 };
 
@@ -54,6 +58,12 @@ pub mod ownership_proof;
 
 pub mod embedding_similarity_proof;
 
+pub mod face_binding;
+
+pub mod noir_oprf_query_proof;
+
+pub mod noir_oprf_nullifier_proof;
+
 mod noir_components;
 
 mod provekit;
@@ -62,7 +72,9 @@ mod groth16;
 
 pub use provekit_common::{
     NoirProof, Prover as OwnershipProver, Prover as EmbeddingSimilarityProver,
-    Verifier as OwnershipVerifier, Verifier as EmbeddingSimilarityVerifier, WhirR1CSProof,
+    Prover as OprfQueryProver, Prover as OprfNullifierProver, Verifier as OwnershipVerifier,
+    Verifier as EmbeddingSimilarityVerifier, Verifier as OprfQueryVerifier,
+    Verifier as OprfNullifierVerifier, WhirR1CSProof,
 };
 
 pub trait NoirCircuitInput {

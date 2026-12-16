@@ -1,7 +1,7 @@
 //! Fixture generator for the WIP-202 Proof of Embedding Similarity circuit
 //! (`noir/embedding-similarity`): one coherent witness spanning the WIP-201 Flamingo Token,
 //! the account, the PCP `hashes.json` and the PoH Credential, plus the signed variants the
-//! Noir tests need.
+//! Noir tests need, including a Selfie Check Credential over a test face PCP.
 //!
 //! The Flamingo Token digest comes from `world-id-flamingo` over the WIP-201 test vectors, and the
 //! billing nullifier from a real OPRF evaluation with `taceo-oprf`, so neither is re-implemented here.
@@ -25,11 +25,11 @@ use taceo_oprf::{
     core::oprf::{BlindedOprfResponse, BlindingFactor, client},
     types::OprfKeyId,
 };
-use world_id_flamingo::{DS_SIGN, FlamingoAatClaims, FlamingoClaims};
+use world_id_flamingo::{DS_TOKEN, FlamingoAatClaims, FlamingoClaims, pipeline_type_hash};
 use world_id_primitives::{
     AuthenticatorPublicKeySet, Credential, EmbeddingSimilarityParams, FieldElement, OprfPrefix,
-    POH_ISSUER_SCHEMA_ID, ProofRequest, ProofType, RequestItem, RequestVersion, SessionId,
-    SessionRef, TREE_DEPTH,
+    POH_ISSUER_SCHEMA_ID, ProofRequest, ProofType, RequestItem, RequestVersion,
+    SELFIE_CHECK_ISSUER_SCHEMA_ID, SessionId, SessionRef, TREE_DEPTH,
     authenticator::oprf_query_digest,
     authenticator_assertion::AatPublicValues,
     merkle::MerkleInclusionProof,
@@ -40,11 +40,14 @@ use world_id_test_utils::merkle::first_leaf_merkle_path;
 
 use crate::{
     NoirCircuitInput as _,
-    circuit_inputs::{EmbeddingSimilarityCircuitInput, EmbeddingSimilarityRequestInputs},
-    embedding_similarity_proof::{
-        CHUNK_BYTES, CHUNK_SLOTS, CLAIM_INDEX, COMPARE_SOURCES, DIGEST_HEX_LEN,
-        MAX_HASHES_JSON_BYTES, MIN_HASHES_JSON_BYTES, THUMBNAIL_KEY, flamingo_nonce,
+    circuit_inputs::{
+        CredentialBinding, EmbeddingSimilarityCircuitInput, EmbeddingSimilarityRequestInputs,
     },
+    embedding_similarity_proof::{
+        CHUNK_BYTES, CHUNK_SLOTS, CLAIM_INDEX, DIGEST_HEX_LEN, FACE_PIPELINE_TYPE,
+        MAX_HASHES_JSON_BYTES, MIN_HASHES_JSON_BYTES, PIPELINE_TYPE, THUMBNAIL_KEY, flamingo_nonce,
+    },
+    face_binding::{IMAGE_INDEX, tests::test_face},
     fixtures::toml_types::{PublicKey, Signature},
 };
 
@@ -105,13 +108,11 @@ const SEC_LEVEL: u8 = 1;
 const SEC_META: u8 = 3;
 /// `user_presence` 2 with provider bits `0b01`.
 const AUTHENTICATOR_META: u8 = 10;
-const ENGINE_CONFIG_HASH: &str = "2f0bcb30b9051ec78ed6ac1bb206c612546c6ad9872ad0463e55984e2c78ad1d";
+const ENGINE_CONFIG_HASH: &str = "2b49b93c935ad8a73f73791c5dd98c685131d306ec61d7903fc046a5745bd448";
 const TRUST_ANCHOR_KEY_HASH: &str =
     "14b904063236db16ecda3a3fa9aaa42b3f605706baa2fdb25afeab8df8f252d8";
-const DIGEST_WITH_AAT: &str = "24a02c43c27878dc6623224138ec390efe9044be4271c8a2f82bb5a78910bc4f";
-const DIGEST_WITHOUT_AAT: &str = "045442bd20ef9bbcf96e1d5534508467891d17532204659aa56e80c8a5ff0b06";
-/// WIP-201 Appendix A1 "Billed RP": the AAT vector with `billing_nullifier = 7`.
-const DIGEST_BILLED_7: &str = "247f7f653466f20e24fbac90c9c36055c7036d2c8d26c100907164723c7bb118";
+/// The strictness the fixture token's pipeline ran at.
+const STRICTNESS: u8 = 2;
 const CREDENTIAL_IMAGE: &[u8] = b"credential image";
 const LIVE_IMAGE: &[u8] = b"live image";
 const CHALLENGE_IMAGE: &[u8] = b"challenge image";
@@ -196,8 +197,28 @@ fn token_nonce() -> FieldElement {
     flamingo_nonce(NONCE.into(), NONCE_SALT.into())
 }
 
-/// The WIP-201 signed digest of a Flamingo Token over the fixture request, signed at `now`.
+/// The WIP-201 signed digest of a Flamingo Token of [`PIPELINE_TYPE`] over the fixture request,
+/// signed at `now`.
 fn token_digest(
+    has_aat: bool,
+    now: u32,
+    compared: [FieldElement; 4],
+    nonce: FieldElement,
+    billing_nullifier: FieldElement,
+) -> FieldElement {
+    typed_token_digest(
+        PIPELINE_TYPE,
+        has_aat,
+        now,
+        compared,
+        nonce,
+        billing_nullifier,
+    )
+}
+
+/// [`token_digest`] of a token of `pipeline_type`.
+fn typed_token_digest(
+    pipeline_type: &str,
     has_aat: bool,
     now: u32,
     compared: [FieldElement; 4],
@@ -206,15 +227,16 @@ fn token_digest(
 ) -> FieldElement {
     FlamingoClaims {
         now,
-        compared_entry_hashes: compared,
+        entry_hashes: compared,
         aud: FieldElement::from(RP_ID),
         nonce,
         aat: has_aat.then(|| FlamingoAatClaims {
             trust_anchor_key_hash: from_hex(TRUST_ANCHOR_KEY_HASH),
             aat_flags: aat_flags(),
         }),
-        compare_sources: COMPARE_SOURCES,
         engine_config_hash: from_hex(ENGINE_CONFIG_HASH),
+        pipeline_type: pipeline_type_hash(pipeline_type),
+        strictness: STRICTNESS,
         billing_nullifier,
     }
     .digest()
@@ -317,6 +339,7 @@ struct ProverToml {
     sec_meta: String,
     authenticator_meta: String,
     engine_config_hash: String,
+    strictness: String,
     disclosed_live_capture_hash: String,
     challenge_hash: String,
     signal_hash: String,
@@ -336,6 +359,8 @@ struct PrivateInputs {
     session_id_r: String,
     billing_action: String,
     billing_oprf_output: Vec<String>,
+    face_values: Vec<String>,
+    credential_image_hash: String,
     token: TokenInputs,
     account: AccountInputs,
     credential: CredentialInputs,
@@ -494,6 +519,55 @@ fn render() -> Rendered {
         .signature
         .unwrap();
 
+    // The Selfie Check Credential over the test face PCP, and its tokens of either type.
+    let face = test_face();
+    let mut face_values = face.fold_values().unwrap().to_vec();
+    let credential_image_hash = face_values.remove(IMAGE_INDEX);
+    let face_credential =
+        selfie_credential(sub_blinding_factor, face.associated_data_hash().unwrap());
+    let face_cred_sig = face_credential.signature.as_ref().unwrap();
+    let mut face_compared = compared;
+    face_compared[0] = credential_image_hash;
+    let face_digest = typed_token_digest(FACE_PIPELINE_TYPE, true, NOW, face_compared, nonce, zero);
+    let face_digest_orb_type = token_digest(true, NOW, face_compared, nonce, zero);
+    // Signed over an image the Credential does not commit to.
+    let mut other_image = face_compared;
+    other_image[0] = FieldElement::from(*other_image[0] + *FieldElement::ONE);
+    let face_digest_other_image =
+        typed_token_digest(FACE_PIPELINE_TYPE, true, NOW, other_image, nonce, zero);
+    let face_token_other_image = verifier_sk.sign(*face_digest_other_image);
+    let face_auth_other_image = authenticator_sk.sign(*authorization_message(
+        face_digest_other_image,
+        &verifier_key,
+        signal_hash,
+    ));
+    let face_digest_billed = typed_token_digest(
+        FACE_PIPELINE_TYPE,
+        true,
+        NOW,
+        face_compared,
+        nonce,
+        billing_nullifier_own,
+    );
+    let face_token_billed = verifier_sk.sign(*face_digest_billed);
+    let face_auth_billed = authenticator_sk.sign(*authorization_message(
+        face_digest_billed,
+        &verifier_key,
+        signal_hash,
+    ));
+    let face_token = verifier_sk.sign(*face_digest);
+    let face_token_orb_type = verifier_sk.sign(*face_digest_orb_type);
+    let face_auth = authenticator_sk.sign(*authorization_message(
+        face_digest,
+        &verifier_key,
+        signal_hash,
+    ));
+    let face_auth_orb_type = authenticator_sk.sign(*authorization_message(
+        face_digest_orb_type,
+        &verifier_key,
+        signal_hash,
+    ));
+
     let session_id_r = FieldElement::from(555_u64);
     let session_id = poseidon::hash(
         ds::SESSION_COMMITMENT,
@@ -531,6 +605,7 @@ fn render() -> Rendered {
         ("SESSION_ID", "Field", dec(*session_id)),
         // Flamingo Token witness
         ("LIVE_CAPTURE_HASH", "Field", dec(*compared[1])),
+        ("STRICTNESS", "u8", STRICTNESS.to_string()),
         ("NONCE_SALT", "Field", NONCE_SALT.to_string()),
         ("TOKEN_SIG", "Signature", noir_sig(&token)),
         // Account witness
@@ -572,6 +647,20 @@ fn render() -> Rendered {
         ("BILLING_NULLIFIER_OTHER_RP", "Field", dec(*billing_nullifier_other_rp)),
         ("TOKEN_SIG_BILLED_OTHER_RP", "Signature", noir_sig(&token_billed_other_rp)),
         ("AUTH_SIG_BILLED_OTHER_RP", "Signature", noir_sig(&auth_billed_other_rp)),
+        // Selfie Check Credential witness and its signed variants
+        ("FACE_SCHEMA_ID", "Field", SELFIE_CHECK_ISSUER_SCHEMA_ID.to_string()),
+        ("FACE_VALUES", "[Field; 8]", list(face_values.iter().map(|v| dec(**v)))),
+        ("CREDENTIAL_IMAGE_HASH", "Field", dec(*credential_image_hash)),
+        ("FACE_ASSOCIATED_DATA_HASH", "Field", dec(*face_credential.associated_data_commitment)),
+        ("FACE_CRED_SIG", "Signature", noir_sig(face_cred_sig)),
+        ("FACE_TOKEN_SIG", "Signature", noir_sig(&face_token)),
+        ("FACE_AUTH_SIG", "Signature", noir_sig(&face_auth)),
+        ("FACE_TOKEN_SIG_ORB_TYPE", "Signature", noir_sig(&face_token_orb_type)),
+        ("FACE_AUTH_SIG_ORB_TYPE", "Signature", noir_sig(&face_auth_orb_type)),
+        ("FACE_TOKEN_SIG_OTHER_IMAGE", "Signature", noir_sig(&face_token_other_image)),
+        ("FACE_AUTH_SIG_OTHER_IMAGE", "Signature", noir_sig(&face_auth_other_image)),
+        ("FACE_TOKEN_SIG_BILLED", "Signature", noir_sig(&face_token_billed)),
+        ("FACE_AUTH_SIG_BILLED", "Signature", noir_sig(&face_auth_billed)),
     ];
 
     let noir = format!(
@@ -603,6 +692,7 @@ fn render() -> Rendered {
         sec_meta: SEC_META.to_string(),
         authenticator_meta: AUTHENTICATOR_META.to_string(),
         engine_config_hash,
+        strictness: STRICTNESS.to_string(),
         disclosed_live_capture_hash: "0".into(),
         challenge_hash: dec(*compared[2]),
         signal_hash: dec(*signal_hash),
@@ -618,6 +708,8 @@ fn render() -> Rendered {
             session_id_r: dec(*session_id_r),
             billing_action: "0".into(),
             billing_oprf_output: vec!["0".into(), "0".into()],
+            face_values: vec!["0".into(); face_values.len()],
+            credential_image_hash: "0".into(),
             token: TokenInputs {
                 live_capture_hash: dec(*compared[1]),
                 billing_nullifier: "0".into(),
@@ -710,7 +802,9 @@ fn hashes_json_bounds_match_the_spec() {
         .map(|v| v.trim().trim_matches('`').parse().unwrap())
         .collect();
     assert_eq!(values[1], MAX_HASHES_JSON_BYTES);
-    assert!(spec.contains("| `hashes_json` | [Field element; ⌈`MAX_HASHES_JSON_BYTES` / 31⌉] |"));
+    assert!(spec.contains(
+        r"| `hashes_json` | [Field element; $\lceil$`MAX_HASHES_JSON_BYTES` / 31$\rceil$] |"
+    ));
     assert_eq!(CHUNK_SLOTS, MAX_HASHES_JSON_BYTES.div_ceil(31));
 }
 
@@ -732,7 +826,6 @@ fn circuit_constants_match_the_noir_constants() {
     };
     assert_eq!(global("MIN_HASHES_JSON_BYTES"), MIN_HASHES_JSON_BYTES);
     assert_eq!(global("MAX_HASHES_JSON_BYTES"), MAX_HASHES_JSON_BYTES);
-    assert_eq!(global("COMPARE_SOURCES"), COMPARE_SOURCES as usize);
     assert_eq!(global("CLAIM_INDEX"), CLAIM_INDEX);
     assert_eq!(global("DIGEST_HEX_LEN"), DIGEST_HEX_LEN);
     // A Noir string literal escapes quotes like Rust's `Debug` of a `str`.
@@ -741,37 +834,38 @@ fn circuit_constants_match_the_noir_constants() {
         "pub global THUMBNAIL_KEY: [u8; {}] = {thumbnail_key:?}.as_bytes();",
         THUMBNAIL_KEY.len()
     )));
+    // `nargo fmt` may wrap the value onto its own line.
+    let unwrapped = constants.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(unwrapped.contains(&format!(
+        "pub global PIPELINE_TYPE: Field = 0x{};",
+        hex::encode(pipeline_type_hash(PIPELINE_TYPE).to_be_bytes())
+    )));
+    assert!(unwrapped.contains(&format!(
+        "pub global FACE_PIPELINE_TYPE: Field = 0x{};",
+        hex::encode(pipeline_type_hash(FACE_PIPELINE_TYPE).to_be_bytes())
+    )));
+    assert!(constants.contains(&format!(
+        "pub global FACE_SCHEMA_ID: Field = {SELFIE_CHECK_ISSUER_SCHEMA_ID};"
+    )));
+    let face_binding = include_str!("../noir/embedding-similarity/src/face_binding.nr");
+    assert!(face_binding.contains(&format!(
+        "pub global NUM_FACE_VALUES: u32 = {};",
+        crate::face_binding::NUM_FOLD_VALUES - 1
+    )));
+    assert!(face_binding.contains(&format!("global IMAGE_INDEX: u32 = {IMAGE_INDEX};")));
     let var_hash = include_str!("../noir/world-id-components/src/var_hash.nr");
     assert!(var_hash.contains(&format!("pub global CHUNK_BYTES: u32 = {CHUNK_BYTES};")));
 }
 
-/// Over the RP's nonce, the fixture's token digests are the WIP-201 Appendix A1 test vectors.
-#[test]
-fn token_digests_match_the_wip_201_vectors() {
-    let (zero, nonce) = (FieldElement::ZERO, FieldElement::from(NONCE));
-    assert_eq!(
-        token_digest(true, NOW, compared(), nonce, zero),
-        from_hex(DIGEST_WITH_AAT)
-    );
-    assert_eq!(
-        token_digest(false, NOW, compared(), nonce, zero),
-        from_hex(DIGEST_WITHOUT_AAT)
-    );
-    assert_eq!(
-        token_digest(true, NOW, compared(), nonce, FieldElement::from(7_u64)),
-        from_hex(DIGEST_BILLED_7)
-    );
-    assert_eq!(aat_flags(), 0x00a3_0000_0000_0102);
-}
-
-/// Pins the domain separators to the integers hardcoded in the Noir package.
+/// Pins the domain separators to the integers hardcoded in the Noir packages.
 #[test]
 fn domain_separators_match_the_noir_constants() {
     let as_int = |tag: &[u8]| dec(ark_babyjubjub::Fq::from_be_bytes_mod_order(tag));
-    assert_eq!(
-        dec(*DS_SIGN.as_field_element()),
-        "127603488023523044162070750169730750022280897185614"
-    );
+    let token = include_str!("../noir/flamingo-token/src/lib.nr");
+    assert!(token.contains(&format!(
+        "pub global DS_WIP_201: Field = {};",
+        dec(*DS_TOKEN.as_field_element())
+    )));
     assert_eq!(
         as_int(b"World ID Query"),
         "1773399373884719043551600379785849"
@@ -832,6 +926,21 @@ fn flamingo_nonce_matches_the_wip_202_vector() {
     assert_eq!(vector("flamingo_nonce"), dec(*token_nonce()));
 }
 
+/// Pins [`PIPELINE_TYPE`] and its hash to the WIP-202 §4.3 constants and the Appendix A1 vector.
+#[test]
+fn pipeline_type_matches_the_wip_202_spec() {
+    let spec = include_str!("../../../docs/WIPs/wip-202.md");
+    let hash = dec(*pipeline_type_hash(PIPELINE_TYPE));
+    assert!(spec.contains(&format!("| `WIP202_TYPE` | `{PIPELINE_TYPE}` |")));
+    assert!(spec.contains(&format!("| `WIP202_PIPELINE_TYPE` | `{hash}` |")));
+    assert!(
+        spec.lines()
+            .any(|line| line == format!("pipeline_type = {hash}"))
+    );
+    let levels = world_id_primitives::request::STRICTNESS_LEVELS;
+    assert!(PIPELINE_TYPE.contains(&format!("/V1<{levels}>(")));
+}
+
 // Deterministic test keys, not real key material. The Verifier key is WIP-201's.
 fn authenticator_sk() -> EdDSAPrivateKey {
     EdDSAPrivateKey::from_bytes([42_u8; 32])
@@ -867,6 +976,7 @@ pub(crate) fn embedding_similarity_request(session_id_r: FieldElement) -> ProofR
         proof_type: ProofType::EmbeddingSimilarity(EmbeddingSimilarityParams {
             action: prefixed(OprfPrefix::EmbeddingSimilarity, 1),
             challenge_hash: Some(sha256_field(CHALLENGE_IMAGE)),
+            strictness: 2,
             return_live_capture: false,
             aat: None,
         }),
@@ -911,9 +1021,10 @@ pub(crate) fn embedding_similarity_fixture() -> EmbeddingSimilarityCircuitInput<
     let session_id_r = FieldElement::from(555_u64);
 
     let mut input = EmbeddingSimilarityCircuitInput {
-        request: EmbeddingSimilarityRequestInputs::from_request(&embedding_similarity_request(
-            session_id_r,
-        ))
+        request: EmbeddingSimilarityRequestInputs::from_request(
+            &embedding_similarity_request(session_id_r),
+            POH_ISSUER_SCHEMA_ID,
+        )
         .unwrap(),
         now: NOW,
         flamingo_verifier_key: verifier_sk().public(),
@@ -928,6 +1039,7 @@ pub(crate) fn embedding_similarity_fixture() -> EmbeddingSimilarityCircuitInput<
         cred_pk: credential.issuer.clone(),
         disclose_live_capture: false,
         live_capture_hash: compared[1],
+        strictness: STRICTNESS,
         billing_nullifier: FieldElement::ZERO,
         nonce_salt: NONCE_SALT.into(),
         token_signature: credential.signature.clone().unwrap(),
@@ -943,11 +1055,42 @@ pub(crate) fn embedding_similarity_fixture() -> EmbeddingSimilarityCircuitInput<
         credential_id: CRED_ID,
         issuer_version: ISSUER_VERSION,
         credential_signature: credential.signature.clone().unwrap(),
-        hashes_json,
+        binding: CredentialBinding::Orb { hashes_json },
         session_id_r,
         billing_action: FieldElement::ZERO,
         billing_oprf_output: [FieldElement::ZERO; 2],
     };
+    resign(&mut input);
+    input
+}
+
+/// The Selfie Check Credential of the fixture World ID, committing to `associated_data_hash`.
+fn selfie_credential(
+    sub_blinding_factor: FieldElement,
+    associated_data_hash: FieldElement,
+) -> Credential {
+    Credential {
+        associated_data_commitment: associated_data_hash,
+        ..Credential::new()
+            .id(CRED_ID)
+            .issuer_version(ISSUER_VERSION)
+            .issuer_schema_id(SELFIE_CHECK_ISSUER_SCHEMA_ID)
+            .subject(Credential::compute_sub(LEAF_INDEX, sub_blinding_factor))
+            .genesis_issued_at(GENESIS_ISSUED_AT)
+            .expires_at(u64::from(EXPIRES_AT))
+    }
+    .sign(&issuer_sk())
+    .unwrap()
+}
+
+/// [`embedding_similarity_fixture`] for the Selfie Check Credential over the test face PCP.
+pub(crate) fn embedding_similarity_selfie_fixture() -> EmbeddingSimilarityCircuitInput<TREE_DEPTH> {
+    let mut input = embedding_similarity_fixture();
+    let face = test_face();
+    input.request.issuer_schema_id = SELFIE_CHECK_ISSUER_SCHEMA_ID;
+    input.claims = [FieldElement::ZERO; Credential::MAX_CLAIMS];
+    input.associated_data_hash = face.associated_data_hash().unwrap();
+    input.binding = CredentialBinding::SelfieCheck(face);
     resign(&mut input);
     input
 }
@@ -986,15 +1129,27 @@ pub(crate) fn resign(input: &mut EmbeddingSimilarityCircuitInput<TREE_DEPTH>) {
     input.credential_signature = credential.signature.unwrap();
     input.cred_pk = credential.issuer;
 
-    let (_, digest_offset) = hashes_json();
-    let thumbnail = std::str::from_utf8(&input.hashes_json[digest_offset..digest_offset + 64])
-        .map(from_hex)
-        .unwrap_or(FieldElement::ZERO);
+    // The token compares the Credential image, or nothing if a test broke the binding.
+    let (credential_image_hash, pipeline_type) = match &input.binding {
+        CredentialBinding::Orb { hashes_json: json } => {
+            let (_, offset) = hashes_json();
+            let thumbnail = json
+                .get(offset..offset + DIGEST_HEX_LEN)
+                .and_then(|hex| std::str::from_utf8(hex).ok())
+                .map_or(FieldElement::ZERO, from_hex);
+            (thumbnail, PIPELINE_TYPE)
+        }
+        CredentialBinding::SelfieCheck(face) => (
+            face.fold_values()
+                .map_or(FieldElement::ZERO, |values| values[IMAGE_INDEX]),
+            FACE_PIPELINE_TYPE,
+        ),
+    };
     let request = &input.request;
     let digest = FlamingoClaims {
         now: input.now,
-        compared_entry_hashes: [
-            thumbnail,
+        entry_hashes: [
+            credential_image_hash,
             input.live_capture_hash,
             request.challenge_hash,
             FieldElement::ZERO,
@@ -1008,8 +1163,9 @@ pub(crate) fn resign(input: &mut EmbeddingSimilarityCircuitInput<TREE_DEPTH>) {
                 + (u64::from(aat.sec_meta) << 48)
                 + (u64::from(aat.authenticator_meta) << 52),
         }),
-        compare_sources: COMPARE_SOURCES,
         engine_config_hash: input.engine_config_hash,
+        pipeline_type: pipeline_type_hash(pipeline_type),
+        strictness: input.strictness,
         billing_nullifier: input.billing_nullifier,
     }
     .digest();

@@ -3,8 +3,21 @@
 // Domain separators are the ASCII bytes of the quoted tag read as a big-endian
 // integer (all tags are shorter than 31 bytes, so no reduction occurs).
 
-/// `compare_sources` WIP-202 fixes: compared entry 1 is pipeline input 0, the others are references.
-pub global COMPARE_SOURCES: u32 = 256;
+/// The WIP-201 `pipeline_type` WIP-202 requires: the hash of
+/// `WORLD-ID/WIP-202/FLAMINGO-TYPE/V1<3>(credential_thumbnail#sha256,live_capture#sha256,challenge#sha256?,live_capture_evidence*)` (WIP-202 §4.3).
+pub global PIPELINE_TYPE: Field =
+    0x0004b6a9270b5e3d99d8d138d65b2e67058bf65660fe62c42d2dde77a775f2c5;
+
+/// The WIP-201 `pipeline_type` of a Selfie Check Credential proof: the hash of
+/// `WORLD-ID/WIP-202/FLAMINGO-FACE-TYPE/V1<3>(credential_image#hvar,live_capture#sha256,challenge#sha256?,live_capture_evidence*)`.
+pub global FACE_PIPELINE_TYPE: Field =
+    0x187e74625bc2dfb4b0822837594d8659679581d9eac9c4ea11208909f4bf6a66;
+
+/// `issuer_schema_id` of the PoH Credential.
+pub global POH_SCHEMA_ID: Field = 1;
+
+/// `issuer_schema_id` of the Selfie Check Credential, the temporary second Credential WIP-202 proves.
+pub global FACE_SCHEMA_ID: Field = 11;
 
 /// Credential claim holding the PCP `hashes.json` commitment.
 pub global CLAIM_INDEX: u32 = 0;
@@ -29,7 +42,7 @@ pub global NUM_CHUNKS: u32 = (MAX_HASHES_JSON_BYTES + CHUNK_BYTES - 1) / CHUNK_B
 /// Chunks spanned by the 83-byte thumbnail window (delimiter, key, digest, quote).
 pub global WINDOW_CHUNKS: u32 = 4;
 
-/// Chunk slots of `hashes_json`, `⌈MAX_HASHES_JSON_BYTES / 31⌉` as WIP-202 §4.5 specifies. The
+/// Chunk slots of `hashes_json`, `⌈MAX_HASHES_JSON_BYTES / 31⌉` as WIP-202 §4.6 specifies. The
 /// thumbnail window needs no slack: `digest_offset + 64 < len` keeps its last chunk below
 /// `NUM_CHUNKS`.
 pub global CHUNK_SLOTS: u32 = NUM_CHUNKS;

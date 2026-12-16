@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.29.0...world-id-primitives-v0.30.0) - 2026-12-10
+
+### Added
+
+- [**breaking**] let a WIP-202 request accept the PoH or the Selfie Check Credential ([#1354](https://github.com/worldcoin/world-id-protocol/pull/1354))
+
+## [0.29.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.28.0...world-id-primitives-v0.29.0) - 2026-12-10
+
+### Added
+
+- send Groth16 and ProveKit query proofs to V2 OPRF routes ([#1349](https://github.com/worldcoin/world-id-protocol/pull/1349))
+- prove and verify the Noir OPRF circuits with ProveKit ([#1346](https://github.com/worldcoin/world-id-protocol/pull/1346))
+- add the OPRF Query and OPRF Nullifier Noir components ([#1342](https://github.com/worldcoin/world-id-protocol/pull/1342))
+- prove embedding similarity over the Selfie Check Credential ([#1336](https://github.com/worldcoin/world-id-protocol/pull/1336))
+- [**breaking**] hash WIP-201 entries by their #sha256 or #hvar rule ([#1331](https://github.com/worldcoin/world-id-protocol/pull/1331))
+- add the Noir OPRF Nullifier Proof circuit ([#1344](https://github.com/worldcoin/world-id-protocol/pull/1344))
+- add the Noir OPRF Query Proof circuit ([#1343](https://github.com/worldcoin/world-id-protocol/pull/1343))
+- add a Noir helper that keeps unused public inputs ([#1347](https://github.com/worldcoin/world-id-protocol/pull/1347))
+- [**breaking**] name the entry hash of each committed WIP-201 role ([#1330](https://github.com/worldcoin/world-id-protocol/pull/1330))
+
+## [0.28.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.27.0...world-id-primitives-v0.28.0) - 2026-12-04
+
+### Added
+
+- add WIP-201 Response wire format and padding ([#1327](https://github.com/worldcoin/world-id-protocol/pull/1327))
+- [**breaking**] add sign-free release manifest tooling to world-id-flamingo ([#1329](https://github.com/worldcoin/world-id-protocol/pull/1329))
+
+## [0.27.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.26.0...world-id-primitives-v0.27.0) - 2026-12-02
+
+### Added
+
+- [**breaking**] let the RP request a strictness and check it per engine config ([#1322](https://github.com/worldcoin/world-id-protocol/pull/1322))
+- [**breaking**] implement typed WIP-201 pipelines and the WIP-202 type ([#1318](https://github.com/worldcoin/world-id-protocol/pull/1318))
+- [**breaking**] drop strictness from engine_config_hash and clean up token ([#1325](https://github.com/worldcoin/world-id-protocol/pull/1325))
+
+### Fixed
+
+- stop linking public authenticator docs to a private const ([#1324](https://github.com/worldcoin/world-id-protocol/pull/1324))
+- failing unit test (embedding_similarity_fixtures) ([#1320](https://github.com/worldcoin/world-id-protocol/pull/1320))
+
+### Other
+
+- *(authenticator)* decode WIP-109 registration messages in one typed pass ([#1284](https://github.com/worldcoin/world-id-protocol/pull/1284))
+
 ## [0.26.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.25.0...world-id-primitives-v0.26.0) - 2026-12-01
 
 ### Added
