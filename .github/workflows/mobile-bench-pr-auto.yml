@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   dispatch:
-    uses: worldcoin/mobile-bench-rs/.github/workflows/reusable-pr-auto.yml@536566a8ebb17fa2a4a3edb382eeca2bea6d7123 # main https://github.com/worldcoin/mobile-bench-rs/commit/536566a8ebb17fa2a4a3edb382eeca2bea6d7123
+    uses: worldcoin/mobile-bench-rs/.github/workflows/reusable-pr-auto.yml@95cdb72a5a1d65772d37995e09db4cd9d2477c9b # main https://github.com/worldcoin/mobile-bench-rs/commit/536566a8ebb17fa2a4a3edb382eeca2bea6d7123
     with:
       benchmark_workflow: .github/workflows/mobile-bench.yml
       compile_gate_workflow_name: "Tests (stable)"

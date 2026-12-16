@@ -27,9 +27,13 @@ pub enum CredentialVersion {
     V1 = 1,
 }
 
-/// The `issuer_schema_id` of the Proof of Human (PoH) Credential, the one Credential a Proof of
-/// Embedding Similarity (WIP-202) proves.
+/// The `issuer_schema_id` of the Proof of Human (PoH) Credential, which a Proof of Embedding
+/// Similarity (WIP-202) proves.
 pub const POH_ISSUER_SCHEMA_ID: u64 = 1;
+
+/// The `issuer_schema_id` of the Selfie Check Credential, which a Proof of Embedding Similarity
+/// (WIP-202) temporarily also proves.
+pub const SELFIE_CHECK_ISSUER_SCHEMA_ID: u64 = 11;
 
 /// Base representation of a `Credential` in the World ID Protocol.
 ///
@@ -344,11 +348,19 @@ impl Credential {
     /// # Errors
     /// - Returns [`PrimitiveError::OutOfBounds`] if the credential has more claims than the maximum allowed.
     pub fn claims_hash(&self) -> Result<FieldElement, PrimitiveError> {
-        if self.claims.len() > Self::MAX_CLAIMS {
+        Self::hash_claims(&self.claims)
+    }
+
+    /// Get the claims hash of a credential with `claims`.
+    ///
+    /// # Errors
+    /// - Returns [`PrimitiveError::OutOfBounds`] if there are more claims than the maximum allowed.
+    pub fn hash_claims(claims: &[FieldElement]) -> Result<FieldElement, PrimitiveError> {
+        if claims.len() > Self::MAX_CLAIMS {
             return Err(PrimitiveError::OutOfBounds);
         }
         let mut input = [*FieldElement::ZERO; Self::MAX_CLAIMS + 1]; // +1 is the capacity value
-        for (i, claim) in self.claims.iter().enumerate() {
+        for (i, claim) in claims.iter().enumerate() {
             input[i] = **claim;
         }
 

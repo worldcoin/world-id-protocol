@@ -4,11 +4,16 @@ use std::{
 };
 
 use crate::{
-    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OwnershipProver, OwnershipVerifier,
+    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OprfNullifierProver,
+    OprfNullifierVerifier, OprfQueryProver, OprfQueryVerifier, OwnershipProver, OwnershipVerifier,
     artifacts::{ZkArtifactError, ZkArtifactKind, ZkArtifactSource},
     embedding_similarity_proof::{
         load_embedding_similarity_prover_from_path, load_embedding_similarity_verifier_from_path,
     },
+    noir_oprf_nullifier_proof::{
+        load_oprf_nullifier_prover_from_path, load_oprf_nullifier_verifier_from_path,
+    },
+    noir_oprf_query_proof::{load_oprf_query_prover_from_path, load_oprf_query_verifier_from_path},
     nullifier_proof::{CircomGroth16Material, load_nullifier_material_from_paths},
     oprf_query_proof::load_query_material_from_paths,
 };
@@ -26,6 +31,10 @@ pub struct FileSystemZkArtifacts {
     ownership_verifier_path: Option<PathBuf>,
     embedding_similarity_prover_path: Option<PathBuf>,
     embedding_similarity_verifier_path: Option<PathBuf>,
+    oprf_query_prover_path: Option<PathBuf>,
+    oprf_query_verifier_path: Option<PathBuf>,
+    oprf_nullifier_prover_path: Option<PathBuf>,
+    oprf_nullifier_verifier_path: Option<PathBuf>,
 }
 
 impl FileSystemZkArtifacts {
@@ -85,6 +94,30 @@ impl FileSystemZkArtifacts {
         self
     }
 
+    /// Sets the Noir OPRF query proof prover and verifier paths.
+    #[must_use]
+    pub fn with_oprf_query_paths(
+        mut self,
+        prover_path: impl Into<PathBuf>,
+        verifier_path: impl Into<PathBuf>,
+    ) -> Self {
+        self.oprf_query_prover_path = Some(prover_path.into());
+        self.oprf_query_verifier_path = Some(verifier_path.into());
+        self
+    }
+
+    /// Sets the Noir OPRF nullifier proof prover and verifier paths.
+    #[must_use]
+    pub fn with_oprf_nullifier_paths(
+        mut self,
+        prover_path: impl Into<PathBuf>,
+        verifier_path: impl Into<PathBuf>,
+    ) -> Self {
+        self.oprf_nullifier_prover_path = Some(prover_path.into());
+        self.oprf_nullifier_verifier_path = Some(verifier_path.into());
+        self
+    }
+
     /// Sets the query proof zkey path.
     #[must_use]
     pub fn with_query_zkey_path(mut self, path: impl Into<PathBuf>) -> Self {
@@ -138,6 +171,34 @@ impl FileSystemZkArtifacts {
     #[must_use]
     pub fn with_embedding_similarity_verifier_path(mut self, path: impl Into<PathBuf>) -> Self {
         self.embedding_similarity_verifier_path = Some(path.into());
+        self
+    }
+
+    /// Sets the Noir OPRF query proof prover path.
+    #[must_use]
+    pub fn with_oprf_query_prover_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.oprf_query_prover_path = Some(path.into());
+        self
+    }
+
+    /// Sets the Noir OPRF query proof verifier path.
+    #[must_use]
+    pub fn with_oprf_query_verifier_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.oprf_query_verifier_path = Some(path.into());
+        self
+    }
+
+    /// Sets the Noir OPRF nullifier proof prover path.
+    #[must_use]
+    pub fn with_oprf_nullifier_prover_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.oprf_nullifier_prover_path = Some(path.into());
+        self
+    }
+
+    /// Sets the Noir OPRF nullifier proof verifier path.
+    #[must_use]
+    pub fn with_oprf_nullifier_verifier_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.oprf_nullifier_verifier_path = Some(path.into());
         self
     }
 }
@@ -213,6 +274,46 @@ impl ZkArtifactSource for FileSystemZkArtifacts {
             &self.embedding_similarity_verifier_path,
             kind,
             "embedding similarity verifier path not set",
+        )?)
+        .map_err(|e| ZkArtifactError::load(kind, e))
+    }
+
+    fn oprf_query_prover(&self) -> Result<OprfQueryProver, ZkArtifactError> {
+        let kind = ZkArtifactKind::OprfQueryProver;
+        load_oprf_query_prover_from_path(required_path(
+            &self.oprf_query_prover_path,
+            kind,
+            "Noir OPRF query prover path not set",
+        )?)
+        .map_err(|e| ZkArtifactError::load(kind, e))
+    }
+
+    fn oprf_query_verifier(&self) -> Result<OprfQueryVerifier, ZkArtifactError> {
+        let kind = ZkArtifactKind::OprfQueryVerifier;
+        load_oprf_query_verifier_from_path(required_path(
+            &self.oprf_query_verifier_path,
+            kind,
+            "Noir OPRF query verifier path not set",
+        )?)
+        .map_err(|e| ZkArtifactError::load(kind, e))
+    }
+
+    fn oprf_nullifier_prover(&self) -> Result<OprfNullifierProver, ZkArtifactError> {
+        let kind = ZkArtifactKind::OprfNullifierProver;
+        load_oprf_nullifier_prover_from_path(required_path(
+            &self.oprf_nullifier_prover_path,
+            kind,
+            "Noir OPRF nullifier prover path not set",
+        )?)
+        .map_err(|e| ZkArtifactError::load(kind, e))
+    }
+
+    fn oprf_nullifier_verifier(&self) -> Result<OprfNullifierVerifier, ZkArtifactError> {
+        let kind = ZkArtifactKind::OprfNullifierVerifier;
+        load_oprf_nullifier_verifier_from_path(required_path(
+            &self.oprf_nullifier_verifier_path,
+            kind,
+            "Noir OPRF nullifier verifier path not set",
         )?)
         .map_err(|e| ZkArtifactError::load(kind, e))
     }

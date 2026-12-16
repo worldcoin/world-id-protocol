@@ -75,6 +75,9 @@ pub mod ds {
     /// Separates the hash of a credential's associated data.
     pub const ASSOCIATED_DATA_V1: VariableLengthDomainSeparator =
         VariableLengthDomainSeparator::new(b"ASSOCIATED_DATA_HASH_V1");
+    /// Separates each step of the fold behind a Selfie Check Credential's associated data hash.
+    pub const FACE_SHARE_HASH_V1: VariableLengthDomainSeparator =
+        VariableLengthDomainSeparator::new(b"FACE_SHARE_HASH_V1");
 }
 
 /// Validates a raw domain separator tag, returning it unchanged.
@@ -246,7 +249,7 @@ mod tests {
 
     /// The raw tag of every constant in [`ds`], across both separator types, to keep
     /// the collision and length checks exhaustive.
-    const ALL_TAGS: [&[u8]; 14] = [
+    const ALL_TAGS: [&[u8]; 15] = [
         ds::CREDENTIAL_V1.as_bytes(),
         ds::CREDENTIAL_SUB.as_bytes(),
         ds::SESSION_COMMITMENT.as_bytes(),
@@ -261,6 +264,7 @@ mod tests {
         ds::AUTHENTICATOR_REGISTRATION.as_bytes(),
         ds::CLAIMS_HASH_V1.as_bytes(),
         ds::ASSOCIATED_DATA_V1.as_bytes(),
+        ds::FACE_SHARE_HASH_V1.as_bytes(),
     ];
 
     #[test]

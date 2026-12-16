@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OwnershipProver, OwnershipVerifier,
+    EmbeddingSimilarityProver, EmbeddingSimilarityVerifier, OprfNullifierProver,
+    OprfNullifierVerifier, OprfQueryProver, OprfQueryVerifier, OwnershipProver, OwnershipVerifier,
     artifacts::{ZkArtifactError, ZkArtifactKind, ZkArtifactSource},
     nullifier_proof::CircomGroth16Material,
 };
@@ -119,6 +120,74 @@ impl ZkArtifactSource for EmbeddedZkArtifacts {
             Err(ZkArtifactError::Unavailable {
                 kind: ZkArtifactKind::EmbeddingSimilarityVerifier,
                 reason: "enable `embed-embedding-similarity-verifier` on a native target",
+            })
+        }
+    }
+
+    fn oprf_query_prover(&self) -> Result<OprfQueryProver, ZkArtifactError> {
+        #[cfg(feature = "embed-oprf-query-prover")]
+        {
+            noir::load_embedded_oprf_query_prover()
+                .map_err(|e| ZkArtifactError::load(ZkArtifactKind::OprfQueryProver, e))
+        }
+
+        #[cfg(not(feature = "embed-oprf-query-prover"))]
+        {
+            Err(ZkArtifactError::Unavailable {
+                kind: ZkArtifactKind::OprfQueryProver,
+                reason: "enable `embed-oprf-query-prover`",
+            })
+        }
+    }
+
+    fn oprf_query_verifier(&self) -> Result<OprfQueryVerifier, ZkArtifactError> {
+        // NOTE: Verification is native-only, as for the ownership verifier.
+
+        #[cfg(all(not(target_arch = "wasm32"), feature = "embed-oprf-query-verifier"))]
+        {
+            noir::load_embedded_oprf_query_verifier()
+                .map_err(|e| ZkArtifactError::load(ZkArtifactKind::OprfQueryVerifier, e))
+        }
+
+        #[cfg(any(target_arch = "wasm32", not(feature = "embed-oprf-query-verifier")))]
+        {
+            Err(ZkArtifactError::Unavailable {
+                kind: ZkArtifactKind::OprfQueryVerifier,
+                reason: "enable `embed-oprf-query-verifier` on a native target",
+            })
+        }
+    }
+
+    fn oprf_nullifier_prover(&self) -> Result<OprfNullifierProver, ZkArtifactError> {
+        #[cfg(feature = "embed-oprf-nullifier-prover")]
+        {
+            noir::load_embedded_oprf_nullifier_prover()
+                .map_err(|e| ZkArtifactError::load(ZkArtifactKind::OprfNullifierProver, e))
+        }
+
+        #[cfg(not(feature = "embed-oprf-nullifier-prover"))]
+        {
+            Err(ZkArtifactError::Unavailable {
+                kind: ZkArtifactKind::OprfNullifierProver,
+                reason: "enable `embed-oprf-nullifier-prover`",
+            })
+        }
+    }
+
+    fn oprf_nullifier_verifier(&self) -> Result<OprfNullifierVerifier, ZkArtifactError> {
+        // NOTE: Verification is native-only, as for the ownership verifier.
+
+        #[cfg(all(not(target_arch = "wasm32"), feature = "embed-oprf-nullifier-verifier"))]
+        {
+            noir::load_embedded_oprf_nullifier_verifier()
+                .map_err(|e| ZkArtifactError::load(ZkArtifactKind::OprfNullifierVerifier, e))
+        }
+
+        #[cfg(any(target_arch = "wasm32", not(feature = "embed-oprf-nullifier-verifier")))]
+        {
+            Err(ZkArtifactError::Unavailable {
+                kind: ZkArtifactKind::OprfNullifierVerifier,
+                reason: "enable `embed-oprf-nullifier-verifier` on a native target",
             })
         }
     }
@@ -290,7 +359,11 @@ pub mod zkeys {
     all(
         not(target_arch = "wasm32"),
         feature = "embed-embedding-similarity-verifier"
-    )
+    ),
+    feature = "embed-oprf-query-prover",
+    all(not(target_arch = "wasm32"), feature = "embed-oprf-query-verifier"),
+    feature = "embed-oprf-nullifier-prover",
+    all(not(target_arch = "wasm32"), feature = "embed-oprf-nullifier-verifier")
 ))]
 pub mod noir {
     #[cfg(all(feature = "embed-ownership-prover", not(docsrs)))]
@@ -377,6 +450,90 @@ pub mod noir {
     -> eyre::Result<crate::EmbeddingSimilarityVerifier> {
         crate::embedding_similarity_proof::load_embedding_similarity_verifier_from_reader(
             EMBEDDING_SIMILARITY_PKV_BYTES,
+        )
+    }
+
+    #[cfg(all(feature = "embed-oprf-query-prover", not(docsrs)))]
+    const OPRF_QUERY_PKP_BYTES: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/oprf_query_proof.pkp"));
+
+    #[cfg(all(feature = "embed-oprf-query-prover", docsrs))]
+    const OPRF_QUERY_PKP_BYTES: &[u8] = &[];
+
+    /// Loads the embedded Noir OPRF query proof prover.
+    ///
+    /// # Errors
+    /// Returns an error if embedded Noir artifacts are missing or invalid.
+    #[cfg(feature = "embed-oprf-query-prover")]
+    pub fn load_embedded_oprf_query_prover() -> eyre::Result<crate::OprfQueryProver> {
+        crate::noir_oprf_query_proof::load_oprf_query_prover_from_reader(OPRF_QUERY_PKP_BYTES)
+    }
+
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        feature = "embed-oprf-query-verifier",
+        not(docsrs)
+    ))]
+    const OPRF_QUERY_PKV_BYTES: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/oprf_query_proof.pkv"));
+
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        feature = "embed-oprf-query-verifier",
+        docsrs
+    ))]
+    const OPRF_QUERY_PKV_BYTES: &[u8] = &[];
+
+    /// Loads the embedded Noir OPRF query proof verifier.
+    ///
+    /// # Errors
+    /// Returns an error if embedded Noir artifacts are missing or invalid.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "embed-oprf-query-verifier"))]
+    pub fn load_embedded_oprf_query_verifier() -> eyre::Result<crate::OprfQueryVerifier> {
+        crate::noir_oprf_query_proof::load_oprf_query_verifier_from_reader(OPRF_QUERY_PKV_BYTES)
+    }
+
+    #[cfg(all(feature = "embed-oprf-nullifier-prover", not(docsrs)))]
+    const OPRF_NULLIFIER_PKP_BYTES: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/oprf_nullifier_proof.pkp"));
+
+    #[cfg(all(feature = "embed-oprf-nullifier-prover", docsrs))]
+    const OPRF_NULLIFIER_PKP_BYTES: &[u8] = &[];
+
+    /// Loads the embedded Noir OPRF nullifier proof prover.
+    ///
+    /// # Errors
+    /// Returns an error if embedded Noir artifacts are missing or invalid.
+    #[cfg(feature = "embed-oprf-nullifier-prover")]
+    pub fn load_embedded_oprf_nullifier_prover() -> eyre::Result<crate::OprfNullifierProver> {
+        crate::noir_oprf_nullifier_proof::load_oprf_nullifier_prover_from_reader(
+            OPRF_NULLIFIER_PKP_BYTES,
+        )
+    }
+
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        feature = "embed-oprf-nullifier-verifier",
+        not(docsrs)
+    ))]
+    const OPRF_NULLIFIER_PKV_BYTES: &[u8] =
+        include_bytes!(concat!(env!("OUT_DIR"), "/oprf_nullifier_proof.pkv"));
+
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        feature = "embed-oprf-nullifier-verifier",
+        docsrs
+    ))]
+    const OPRF_NULLIFIER_PKV_BYTES: &[u8] = &[];
+
+    /// Loads the embedded Noir OPRF nullifier proof verifier.
+    ///
+    /// # Errors
+    /// Returns an error if embedded Noir artifacts are missing or invalid.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "embed-oprf-nullifier-verifier"))]
+    pub fn load_embedded_oprf_nullifier_verifier() -> eyre::Result<crate::OprfNullifierVerifier> {
+        crate::noir_oprf_nullifier_proof::load_oprf_nullifier_verifier_from_reader(
+            OPRF_NULLIFIER_PKV_BYTES,
         )
     }
 }

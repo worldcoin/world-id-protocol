@@ -29,3 +29,6 @@ pub global DS_QUERY: Field = 1773399373884719043551600379785849;
 
 /// Nullifier, the OPRF finalization hash (WIP-100 §3.8; `ds::OPRF_PROOF` in Rust): b"World ID Proof".
 pub global DS_NULLIFIER: Field = 1773399373884719043551596035141478;
+
+/// DLogEq proof challenge (WIP-100 §3.6.2): b"DLOG Equality Proof".
+pub global DS_DLOG: Field = 1523098184080632582082867317389990410064981862;

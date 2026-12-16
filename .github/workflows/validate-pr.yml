@@ -1,9 +1,9 @@
 name: "Validate PR"
 
 on:
-  # for forks, it'll take the config of the target branch (i.e. `main`)
-  # reference: <https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#pull_request_target>
-  pull_request_target:
+  # Only reads the PR title with a read-only token and no secrets, so `pull_request` is enough.
+  # reference: <https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#pull_request>
+  pull_request:
     types:
       - opened
       - edited
@@ -19,6 +19,6 @@ jobs:
     permissions:
       pull-requests: read
     steps:
-      - uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6.1.1 https://github.com/amannn/action-semantic-pull-request/releases/tag/v6.1.1
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4 https://github.com/amannn/action-semantic-pull-request/releases/tag/v6.1.4
     env:
       GITHUB_TOKEN: ${{ github.token }} # granting access only to read pull requests

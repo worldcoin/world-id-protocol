@@ -6,7 +6,7 @@ use world_id_primitives::{
     billing::{BillingContext, BillingRegistration, RegistrationAuthorization},
 };
 use world_id_proof::{
-    AuthenticatorProofInput, FullOprfOutput, OprfEntrypoint, ProofCompression,
+    AuthenticatorProofInput, FullOprfOutput, OprfEntrypoint, OprfQueryMode, ProofCompression,
     nullifier_proof::{CircomGroth16Material, generate_nullifier_proof},
 };
 
@@ -44,10 +44,14 @@ fn reject_embedding_similarity(proof_request: &ProofRequest) -> Result<(), Authe
 fn registration_request_item(
     proof_request: &ProofRequest,
 ) -> Result<RequestItem, AuthenticatorError> {
-    let [item] = proof_request.requests.as_slice() else {
+    // Registration proves the PoH Credential, so it answers that item where the request has one.
+    let Some(item) = proof_request
+        .find_request_by_issuer_schema_id(POH_ISSUER_SCHEMA_ID)
+        .or_else(|| proof_request.requests.first())
+    else {
         return Err(PrimitiveError::InvalidInput {
             attribute: "requests".to_string(),
-            reason: "an embedding_similarity request has exactly one request item".to_string(),
+            reason: "an embedding_similarity request has a request item".to_string(),
         }
         .into());
     };
@@ -91,17 +95,31 @@ impl Authenticator {
         }
         let threshold = requested_threshold.min(services.len());
 
+        let provekit_prover = match self.oprf_query_mode {
+            OprfQueryMode::V1 => None,
+            OprfQueryMode::V2 => Some(
+                self.zk_artifact_source
+                    .oprf_query_prover()
+                    .map_err(AuthenticatorError::ZkArtifactError)?,
+            ),
+        };
+
         let authenticator_input = self
             .prepare_authenticator_input(account_inclusion_proof)
             .await?;
 
-        Ok(OprfEntrypoint::new(
+        // TODO: switch the app to `OprfQueryMode::V2` once the OPRF nodes serve the V2 routes.
+        let entrypoint = OprfEntrypoint::new(
             services,
             threshold,
             query_material,
             authenticator_input,
             &self.ws_connector,
-        ))
+        );
+        Ok(match provekit_prover {
+            None => entrypoint,
+            Some(prover) => entrypoint.with_v2_query_proofs(prover),
+        })
     }
 
     pub(crate) async fn prepare_authenticator_input(
@@ -697,9 +715,9 @@ mod tests {
     use std::sync::Arc;
     use taceo_oprf::client::Connector;
     use world_id_primitives::{
-        Config, FieldElement, OprfKeyId, PrimitiveError, ProofRequest, ProofType, ServiceEndpoint,
-        SessionId, SessionRef, Signer, TREE_DEPTH, merkle::AccountInclusionProof,
-        request::RequestVersion, rp::RpId,
+        Config, FieldElement, OprfKeyId, PrimitiveError, ProofRequest, ProofType,
+        SELFIE_CHECK_ISSUER_SCHEMA_ID, ServiceEndpoint, SessionId, SessionRef, Signer, TREE_DEPTH,
+        merkle::AccountInclusionProof, request::RequestVersion, rp::RpId,
     };
     use world_id_proof::artifacts::{ZkArtifactSource, dummy::DummyZkArtifactSource};
     use world_id_test_utils::fixtures::single_leaf_merkle_fixture;
@@ -744,6 +762,7 @@ mod tests {
                 .expect("valid gateway client"),
             ws_connector: Connector::Plain,
             zk_artifact_source,
+            oprf_query_mode: world_id_proof::OprfQueryMode::default(),
         };
 
         (authenticator, account_inclusion_proof)
@@ -796,7 +815,23 @@ mod tests {
             );
         }
 
-        request.requests.push(request.requests[0].clone());
+        // A request that also accepts the Selfie Check Credential registers with its PoH item.
+        request.requests.insert(
+            0,
+            RequestItem::new(
+                "selfie".into(),
+                SELFIE_CHECK_ISSUER_SCHEMA_ID,
+                None,
+                None,
+                None,
+            ),
+        );
+        assert_eq!(
+            super::registration_request_item(&request).expect("the PoH item"),
+            RequestItem::new("poh".into(), 1, None, None, None)
+        );
+
+        request.requests.clear();
         assert!(matches!(
             super::registration_request_item(&request),
             Err(AuthenticatorError::PrimitiveError(PrimitiveError::InvalidInput { attribute, .. }))

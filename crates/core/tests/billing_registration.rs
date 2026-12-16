@@ -274,6 +274,7 @@ async fn e2e_billing_registration() -> Result<()> {
             action,
             // Non-zero placeholder; this test does not generate a PoES proof.
             challenge_hash: Some(FieldElement::from(1u64)),
+            strictness: 2,
             return_live_capture: false,
             aat: None,
         }),

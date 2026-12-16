@@ -7,10 +7,10 @@ global VERIFIER_KEY: PublicKey = PublicKey {
     y: 8192095922678382794800511095399932292627837066826129560890929861066610234610,
 };
 global SIG_WITH_AAT: Signature = Signature {
-    s: 1974479143804279392582966793003637700370117014073707568489823009312216105805,
+    s: 1115850833742048381224101434883621333060421240300705486418114080243529956303,
     r: [
-        16613254563570858836313967071310512340260378742803372667136760646645052547804,
-        15617754246088094067902926374354607839798802083713556585896183891600075703392,
+        19781249353369853970222242805913221810274117398995879986392193003462757711732,
+        15887652080466435790356836168978208541382537803995393152792281202153402447387,
     ],
 };
 
@@ -27,7 +27,7 @@ fn public() -> FlamingoTokenPublic {
         sec_meta: 3,
         authenticator_meta: 10,
         min_build_version: 0,
-        engine_config_hash: 0x2f0bcb30b9051ec78ed6ac1bb206c612546c6ad9872ad0463e55984e2c78ad1d,
+        engine_config_hash: 0x2b49b93c935ad8a73f73791c5dd98c685131d306ec61d7903fc046a5745bd448,
     }
 }
 
@@ -44,13 +44,15 @@ fn public_without_aat() -> FlamingoTokenPublic {
 
 fn claims() -> FlamingoTokenClaims {
     FlamingoTokenClaims {
-        compared_entry_hashes: [
-            0x21e9fe96ff18807a727830c56281c96af824005400bcb8ef0f463b34cb20c415,
+        entry_hashes: [
+            0x1877743b58ec2d5a364c1e4eb34169314ec17bfbb0f67f976b1e884e990a6f43,
             0x010cff8544f0007179c076ddb49de551bd5743797bfe05cb3b26f55c696f507b,
-            0x2abb4a81875eb0e308f0fbfb8c0a0f57e77243e095b145ae7973e0b2771e044d,
+            0,
             0,
         ],
-        compare_sources: 256,
+        // `pipeline_type` of `EXAMPLE<2>(reference#hvar,live#sha256,evidence*)`.
+        pipeline_type: 0x2dc77e3bde691ddf24544527a0e85fdce394011217aee20c1bfb1405b5d5413e,
+        strictness: 2,
         billing_nullifier: 0,
     }
 }
@@ -59,17 +61,17 @@ fn claims() -> FlamingoTokenClaims {
 fn test_digests_match_the_wip_201_vectors() {
     assert_eq(
         digest(public(), claims()),
-        0x24a02c43c27878dc6623224138ec390efe9044be4271c8a2f82bb5a78910bc4f,
+        0x16d8aa5fab4152e10cd0b3b5b930d87a14cd902ad119d6aa34d460eecafeab5e,
     );
     assert_eq(
         digest(public_without_aat(), claims()),
-        0x045442bd20ef9bbcf96e1d5534508467891d17532204659aa56e80c8a5ff0b06,
+        0x2468722ee7193044142af12fc17202c3f2b8512c19a6d1864d09e9ee80e3059f,
     );
     let mut billed = claims();
     billed.billing_nullifier = 7;
     assert_eq(
         digest(public(), billed),
-        0x247f7f653466f20e24fbac90c9c36055c7036d2c8d26c100907164723c7bb118,
+        0x113b75da91363cf4c73783c9e2d2185a0030df6b910151aa9dd10d50f93c0f2b,
     );
 }
 
@@ -77,7 +79,7 @@ fn test_digests_match_the_wip_201_vectors() {
 fn test_verifies_the_vector_token() {
     assert_eq(
         verify(public(), claims(), SIG_WITH_AAT),
-        0x24a02c43c27878dc6623224138ec390efe9044be4271c8a2f82bb5a78910bc4f,
+        0x16d8aa5fab4152e10cd0b3b5b930d87a14cd902ad119d6aa34d460eecafeab5e,
     );
 }
 
@@ -89,9 +91,16 @@ fn test_rejects_another_billing_nullifier() {
 }
 
 #[test(should_fail_with = "invalid flamingo token signature")]
-fn test_rejects_another_compare_sources() {
+fn test_rejects_another_pipeline_type() {
     let mut c = claims();
-    c.compare_sources = 1;
+    c.pipeline_type = 1;
+    let _ = verify(public(), c, SIG_WITH_AAT);
+}
+
+#[test(should_fail_with = "invalid flamingo token signature")]
+fn test_rejects_another_strictness() {
+    let mut c = claims();
+    c.strictness = 1;
     let _ = verify(public(), c, SIG_WITH_AAT);
 }
 
@@ -147,8 +156,8 @@ fn test_rejects_a_platform_beyond_8_bits() {
 }
 
 #[test(should_fail_with = "call to assert_max_bit_size")]
-fn test_rejects_a_compare_sources_beyond_32_bits() {
+fn test_rejects_a_strictness_beyond_8_bits() {
     let mut c = claims();
-    c.compare_sources += 0x100000000;
+    c.strictness += 0x100;
     let _ = verify(public(), c, SIG_WITH_AAT);
 }

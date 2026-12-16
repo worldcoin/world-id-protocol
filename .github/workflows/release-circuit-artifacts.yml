@@ -42,3 +42,22 @@ jobs:
             --title "$TAG" \
             --notes "Circuit artifacts for $TAG" \
             --target "$GITHUB_SHA"
+
+  queue-release-signing:
+    name: Queue release signing
+    needs: release-circuit-artifacts
+    if: github.repository == 'worldcoin/world-id-protocol' && vars.RELEASE_PQC_AUTO_START == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Checkout the signing dispatcher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/queue-release-signing
+        with:
+          tag: ${{ inputs.tag }}
