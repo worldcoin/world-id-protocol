@@ -420,7 +420,7 @@ fn response_wire_encoding() {
     let value = serde_json::to_value(response(Some(es_item()))).unwrap();
     assert_eq!(value["responses"], json!([]));
     let item = &value["embedding_similarity"];
-    // The ProveKit proof is one prefixed base64 string of its versioned, length-prefixed bytes.
+    // The ProveKit proof is one prefixed base64url string of its CBOR.
     assert_eq!(
         item["proof"]["proof"],
         "prvk1_omtuYXJnX3N0cmluZ0MBAgNlaGludHNCBAU"
