@@ -421,7 +421,10 @@ fn response_wire_encoding() {
     assert_eq!(value["responses"], json!([]));
     let item = &value["embedding_similarity"];
     // The ProveKit proof is one prefixed base64 string of its versioned, length-prefixed bytes.
-    assert_eq!(item["proof"]["proof"], "prvk1_AQMAAAABAgMEBQ==");
+    assert_eq!(
+        item["proof"]["proof"],
+        "prvk1_omtuYXJnX3N0cmluZ0MBAgNlaGludHNCBAU"
+    );
     assert_eq!(item["signing_key_attestation"], "0xdead");
     assert_eq!(item["proof"]["now"], 1_735_689_650);
     assert_eq!(item["issuer_schema_id"], POH_ISSUER_SCHEMA_ID);

@@ -1060,7 +1060,7 @@ mod tests {
                 .iter()
                 .find(|(key, _)| key.as_text() == Some("provekit_proof"))
                 .map(|(_, value)| value);
-            assert!(matches!(proof, Some(ciborium::Value::Bytes(_))));
+            assert!(matches!(proof, Some(ciborium::Value::Map(_))));
         }
         assert_provekit_wire(&test_auth_v2());
         assert_provekit_wire(&test_session_auth_v2());
