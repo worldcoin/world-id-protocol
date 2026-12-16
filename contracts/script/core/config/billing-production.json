@@ -1,0 +1,10 @@
+{
+  "deployer": "0x3bBaC142fd23F0DB15DA17c77e8177f52A9AbCbc",
+  "feeToken": "0x2cFc85d8E48F8EAB294be644d9E25C3030863003",
+  "feeRecipient": "0xa3E4204bc6ff4e62E44c01d3C0a6d5babE555315",
+  "priceSource": "0x8Bb2943AB030E3eE05a58d9832525B4f60A97FA0",
+  "pricePerWorldID": "10000000000000000",
+  "maxPriceAge": 3600,
+  "maxRequestAge": 300,
+  "maxRequestLifetime": 1800
+}
