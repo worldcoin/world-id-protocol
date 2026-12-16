@@ -7,7 +7,7 @@ use clap::Parser;
 use eyre::Context as _;
 use rand::{CryptoRng, Rng, SeedableRng as _};
 use taceo_oprf::{
-    client::{Connector, delegate_distributed_oprf, to_delegate_oprf_url},
+    client::{Connector, to_delegate_oprf_url},
     core::oprf::BlindingFactor,
     dev_client::{DevClient, DevClientConfig, StressTestItem, health_checks},
     types::{OprfKeyId, ShareEpoch, api::OprfRequest, async_trait, crypto::OprfPublicKey},
@@ -15,7 +15,8 @@ use taceo_oprf::{
 use uuid::Uuid;
 use world_id_core::{EdDSAPrivateKey, EdDSASignature, FieldElement};
 use world_id_oprf_dev_client::{
-    CredentialBlindingFactorAuth, SharedDevClientComponents, WorldDevClientConfig,
+    CredentialBlindingFactorAuth, DelegateDevClient, DelegateQuery, SharedDevClientComponents,
+    WorldDevClientConfig,
 };
 use world_id_primitives::{
     AuthenticatorPublicKeySet, TREE_DEPTH,
@@ -24,7 +25,6 @@ use world_id_primitives::{
         CredentialBlindingFactorOprfRequestAuthGroth16,
         CredentialBlindingFactorOprfRequestAuthProveKit, OprfModule,
     },
-    poseidon::ds,
 };
 use world_id_proof::{
     AuthenticatorProofInput, OprfEntrypoint, OprfQueryMode, artifacts::ZkArtifactSource as _,
@@ -156,22 +156,10 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
                 .clone(),
         };
         let mut rng = rand_chacha::ChaCha12Rng::from_rng(rand::thread_rng())?;
-        let mode = OprfQueryMode::ProveKit;
-        let query = self.prepare_query(&setup, mode, &mut rng)?;
-        let url = to_delegate_oprf_url(
-            &delegate_service,
-            mode.module(OprfModule::CredentialBlindingFactor),
-        )?;
-        let output = delegate_distributed_oprf(
-            &url,
-            query.query_hash,
-            query.blinding_factor,
-            *ds::OPRF_PROOF.as_field_element(),
-            query.auth,
-            client,
-        )
-        .await
-        .with_context(|| format!("while delegating a credential blinding factor query to {url}"))?;
+        let output = self
+            .prepare_delegate_query(&setup, &delegate_service, &mut rng)?
+            .send(client)
+            .await?;
         Ok(output.epoch)
     }
 
@@ -206,6 +194,27 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
     }
     fn get_oprf_key_id(&self, setup: &Self::Setup) -> OprfKeyId {
         OprfKeyId::from(setup.issuer_schema_id)
+    }
+}
+
+impl DelegateDevClient for WorldIdIssuerSchemaDevClient {
+    fn prepare_delegate_query<R: Rng + CryptoRng>(
+        &self,
+        setup: &Self::Setup,
+        delegate_service: &str,
+        rng: &mut R,
+    ) -> eyre::Result<DelegateQuery<Self::RequestAuth>> {
+        let mode = OprfQueryMode::ProveKit;
+        let query = self.prepare_query(setup, mode, rng)?;
+        Ok(DelegateQuery {
+            url: to_delegate_oprf_url(
+                delegate_service,
+                mode.module(OprfModule::CredentialBlindingFactor),
+            )?,
+            query_hash: query.query_hash,
+            blinding_factor: query.blinding_factor,
+            auth: query.auth,
+        })
     }
 }
 
@@ -366,5 +375,5 @@ async fn main() -> eyre::Result<()> {
         .await
         .context("while creating dev-client")?;
 
-    taceo_oprf::dev_client::run(issuer_config.base.config, dev_client).await
+    world_id_oprf_dev_client::run(issuer_config.base, dev_client).await
 }

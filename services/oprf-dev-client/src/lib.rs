@@ -1,16 +1,31 @@
-use std::{str::FromStr as _, sync::Arc};
+use std::{
+    str::FromStr as _,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use alloy::{
+    network::EthereumWallet,
     primitives::Address,
-    signers::{k256::ecdsa::SigningKey, local::LocalSigner},
+    providers::{Provider as _, ProviderBuilder},
+    signers::{
+        k256::ecdsa::SigningKey,
+        local::{LocalSigner, PrivateKeySigner},
+    },
 };
 use ark_bn254::Bn254;
 use ark_groth16::Proof;
 use clap::Parser;
 use eyre::Context as _;
+use rand::{CryptoRng, Rng, SeedableRng as _};
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
-use taceo_oprf::{core::oprf::BlindingFactor, dev_client::DevClientConfig};
+use taceo_oprf::{
+    client::{VerifiableOprfOutput, delegate_distributed_oprf},
+    core::oprf::BlindingFactor,
+    dev_client::{Command, DevClient, DevClientConfig, health_checks},
+};
+use tokio::task::JoinSet;
 use world_id_core::{
     Authenticator, AuthenticatorError, EdDSAPrivateKey, EdDSASignature, FieldElement,
     OprfQueryMode,
@@ -25,6 +40,7 @@ use world_id_primitives::{
         CredentialBlindingFactorOprfRequestAuthProveKit, NullifierOprfRequestAuthGroth16,
         NullifierOprfRequestAuthProveKit, SessionOprfRequestAuthProveKit,
     },
+    poseidon::ds,
 };
 use world_id_proof::{
     WhirR1CSProof,
@@ -206,6 +222,14 @@ pub struct WorldDevClientConfig {
     )]
     pub oprf_query_mode: OprfQueryModeArg,
 
+    /// Makes `stress-test-oprf` send each query once, to the delegate endpoint of this OPRF node,
+    /// which runs the OPRF protocol with every node. Only the `ProveKit` routes have a delegate
+    /// endpoint, so the queries carry `ProveKit` query proofs whatever `--oprf-query-mode` says.
+    // TODO: move to the `stress-test-oprf` command of taceo-oprf-dev-client, which cannot be
+    // extended from here.
+    #[clap(long, env = "OPRF_DEV_CLIENT_STRESS_TEST_DELEGATE")]
+    pub stress_test_delegate: Option<String>,
+
     #[clap(flatten)]
     pub config: DevClientConfig,
 }
@@ -324,6 +348,138 @@ pub async fn init_authenticator(
         Authenticator::init_or_register(&seed, world_config, None, artifacts).await?;
     let authenticator_private_key = EdDSAPrivateKey::from_bytes(seed);
     Ok((authenticator, authenticator_private_key))
+}
+
+/// Runs the command of `config` with `dev_client`, `stress-test-oprf` through a delegate if
+/// `--stress-test-delegate` is set.
+pub async fn run<T: DelegateDevClient>(
+    config: WorldDevClientConfig,
+    dev_client: T,
+) -> eyre::Result<()> {
+    match config.stress_test_delegate {
+        None => taceo_oprf::dev_client::run(config.config, dev_client).await,
+        Some(delegate_service) => {
+            run_delegate_stress_test(config.config, &delegate_service, dev_client).await
+        }
+    }
+}
+
+/// Runs `stress-test-oprf` through the delegate endpoint of `delegate_service`, proving every
+/// query before it sends the first one.
+///
+/// The time of a query covers the whole OPRF protocol, init and finish, and the client's check
+/// of the OPRF output, which runs whatever `--skip-checks` says.
+async fn run_delegate_stress_test<T: DelegateDevClient>(
+    config: DevClientConfig,
+    delegate_service: &str,
+    dev_client: T,
+) -> eyre::Result<()> {
+    let Command::StressTestOprf(cmd) = &config.command else {
+        eyre::bail!("--stress-test-delegate applies only to stress-test-oprf");
+    };
+    tracing::info!("health check for all nodes...");
+    health_checks::services_health_check(&config.nodes, Duration::from_secs(5))
+        .await
+        .context("while doing health checks")?;
+
+    let private_key = PrivateKeySigner::from_str(config.taceo_private_key.expose_secret())?;
+    let provider = ProviderBuilder::new()
+        .wallet(EthereumWallet::from(private_key))
+        .connect(config.chain_rpc_url.expose_secret())
+        .await
+        .context("while connecting to RPC")?
+        .erased();
+    let setup = dev_client.setup_oprf_test(&config, provider).await?;
+
+    let mut rng = rand_chacha::ChaCha12Rng::from_rng(rand::thread_rng())?;
+    let queries = (0..cmd.runs)
+        .map(|_| dev_client.prepare_delegate_query(&setup, delegate_service, &mut rng))
+        .collect::<eyre::Result<Vec<_>>>()?;
+    send_delegate_queries(queries, cmd.sequential).await?;
+    tracing::info!("delegate stress-test successful");
+    Ok(())
+}
+
+/// A [`DevClient`] that can send its queries through the delegate endpoints of the `ProveKit`
+/// routes.
+pub trait DelegateDevClient: DevClient {
+    /// Proves a `ProveKit` query for the delegate endpoint of `delegate_service`.
+    fn prepare_delegate_query<R: Rng + CryptoRng>(
+        &self,
+        setup: &Self::Setup,
+        delegate_service: &str,
+        rng: &mut R,
+    ) -> eyre::Result<DelegateQuery<Self::RequestAuth>>;
+}
+
+/// A proven query, ready to be sent to the delegate endpoint at `url`.
+pub struct DelegateQuery<Auth> {
+    pub url: reqwest::Url,
+    pub query_hash: ark_babyjubjub::Fq,
+    pub blinding_factor: BlindingFactor,
+    pub auth: Auth,
+}
+
+impl<Auth: Clone + Serialize + 'static> DelegateQuery<Auth> {
+    /// Runs the OPRF protocol of the query through its delegate endpoint.
+    pub async fn send(self, client: &reqwest::Client) -> eyre::Result<VerifiableOprfOutput> {
+        delegate_distributed_oprf(
+            &self.url,
+            self.query_hash,
+            self.blinding_factor,
+            *ds::OPRF_PROOF.as_field_element(),
+            self.auth,
+            client,
+        )
+        .await
+        .with_context(|| format!("while delegating a query to {}", self.url))
+    }
+}
+
+/// Sends `queries`, all at once unless `sequential`, and logs their times like the init and
+/// finish requests of `stress-test-oprf`.
+async fn send_delegate_queries<Auth: Clone + Serialize + Send + 'static>(
+    queries: Vec<DelegateQuery<Auth>>,
+    sequential: bool,
+) -> eyre::Result<()> {
+    tracing::info!("start sending delegate requests..");
+    let n = queries.len();
+    let client = reqwest::Client::new();
+    let mut tasks = JoinSet::new();
+    let mut results = Vec::with_capacity(n);
+    let start = Instant::now();
+    for query in queries {
+        let client = client.clone();
+        tasks.spawn(async move {
+            let query_start = Instant::now();
+            query.send(&client).await?;
+            eyre::Ok(query_start.elapsed())
+        });
+        if sequential {
+            results.extend(tasks.join_next().await);
+        }
+    }
+    while let Some(result) = tasks.join_next().await {
+        results.push(result);
+    }
+    let total = start.elapsed();
+
+    let mut durations = Vec::with_capacity(n);
+    for result in results {
+        match result.map_err(eyre::Report::from).and_then(|result| result) {
+            Ok(duration) => durations.push(duration),
+            Err(err) => tracing::error!(?err, "got an error during a delegate request"),
+        }
+    }
+    if durations.len() != n {
+        eyre::bail!("delegate requests did encounter errors - see logs");
+    }
+    let avg = durations.iter().sum::<Duration>() / u32::try_from(n.max(1))?;
+    let throughput = n as f64 / total.as_secs_f64();
+    tracing::info!(
+        "delegate req - total time: {total:?} avg: {avg:?} throughput: {throughput} req/s"
+    );
+    Ok(())
 }
 
 #[cfg(test)]
