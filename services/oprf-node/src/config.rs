@@ -1,6 +1,9 @@
 //! Configuration types and CLI/environment parsing for the OPRF node.
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+    num::{NonZeroU64, NonZeroUsize},
+    time::Duration,
+};
 
 use alloy::primitives::Address;
 use serde::Deserialize;
@@ -62,6 +65,12 @@ pub struct WorldOprfNodeConfig {
         with = "humantime_serde"
     )]
     pub timeout_external_eth_call: Duration,
+
+    /// How many `ProveKit` query proofs of V2 requests may be verified at once, each on its own
+    /// blocking thread. Defaults to the available CPUs; a V2 request beyond it is rejected as
+    /// overloaded instead of queueing. Keep it well below 512, the size of the blocking thread pool.
+    #[serde(default)]
+    pub max_concurrent_provekit_verifications: Option<NonZeroUsize>,
 
     /// The WIP-107 Billing Contract whose billing queries the node accepts.
     ///
@@ -210,6 +219,7 @@ impl WorldOprfNodeConfig {
             created_at_max_difference: Self::default_created_at_max_difference(),
             expires_at_max_difference: Self::default_expires_at_max_difference(),
             timeout_external_eth_call: Self::default_timeout_external_eth_call(),
+            max_concurrent_provekit_verifications: None,
             node_config: OprfNodeServiceConfig::with_default_values(environment, version_req),
             rp_cache_config: WatcherCacheConfig::default(),
             issuer_cache_config: WatcherCacheConfig::default(),

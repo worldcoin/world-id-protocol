@@ -225,6 +225,8 @@ async fn spawn_orpf_node(
             .expect("Can build http provider"),
     );
     config.billing = billing;
+    // V2 requests carry a ProveKit query proof of hundreds of KB.
+    config.node_config.ws_max_message_size = 1 << 20;
 
     tokio::spawn(async move {
         let cancellation_token = CancellationToken::new();

@@ -402,7 +402,6 @@ mod tests {
             rp_auth: RpAuthV2::Wip101 {
                 data: Default::default(),
             },
-            billing: None,
         };
         let v1 = NullifierOprfRequestAuthV1 {
             proof: groth16_proof().into(),

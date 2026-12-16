@@ -23,7 +23,7 @@ use world_id_primitives::{
     billing::{BILLED_ACTION_PREFIX, BillingContext, BillingWitness},
     merkle::MerkleInclusionProof,
     oprf::{
-        BillingVerification, CredentialBlindingFactorOprfRequestAuthV1,
+        BillingOprfRequestAuthV2, CredentialBlindingFactorOprfRequestAuthV1,
         CredentialBlindingFactorOprfRequestAuthV2, NullifierOprfRequestAuthV1,
         NullifierOprfRequestAuthV2, OprfModule, RpAuthV2, RpSignatureVerification,
         SessionOprfRequestAuthV2, SessionSignedAction,
@@ -98,7 +98,7 @@ impl OprfQueryMode {
                 OprfModule::CredentialBlindingFactorV2
             }
             (Self::V2, OprfModule::Session) => OprfModule::SessionV2,
-            (Self::V1, OprfModule::NullifierV2) => OprfModule::Nullifier,
+            (Self::V1, OprfModule::NullifierV2 | OprfModule::BillingV2) => OprfModule::Nullifier,
             (Self::V1, OprfModule::CredentialBlindingFactorV2) => {
                 OprfModule::CredentialBlindingFactor
             }
@@ -292,9 +292,7 @@ impl<'a> OprfEntrypoint<'a> {
                     signed_action: None,
                 },
             ),
-            ProofType::Uniqueness { action } => {
-                (action, NullifierQuery::Nullifier { billing: None })
-            }
+            ProofType::Uniqueness { action } => (action, NullifierQuery::Nullifier),
             ProofType::EmbeddingSimilarity(_) => {
                 return Err(ProofError::GenerationError(
                     "embedding similarity proofs have no nullifier query".to_string(),
@@ -344,16 +342,13 @@ impl<'a> OprfEntrypoint<'a> {
             proof_request.rp_id.into(),
             rng,
         )?;
-        let billing = BillingVerification {
-            action: signed_action,
-            scope: *scope,
-        };
         self.execute_nullifier_query(
             result,
             billing_action,
             proof_request,
-            NullifierQuery::Nullifier {
-                billing: Some(billing),
+            NullifierQuery::Billing {
+                signed_action,
+                scope: *scope,
             },
         )
         .await
@@ -398,7 +393,7 @@ impl<'a> OprfEntrypoint<'a> {
         .await
     }
 
-    /// Sends a nullifier or session query to `module`'s route in this entrypoint's mode.
+    /// Sends a nullifier, billing or session query to its route in this entrypoint's mode.
     async fn execute_nullifier_query(
         &self,
         result: QueryProofResult,
@@ -425,8 +420,19 @@ impl<'a> OprfEntrypoint<'a> {
                 self.execute(query_hash, blinding_factor, auth, module)
                     .await?
             }
-            (Some(provekit_proof), NullifierQuery::Nullifier { billing }) => {
-                let auth = fields.v2_nullifier(groth16_proof, provekit_proof, billing);
+            (Some(provekit_proof), NullifierQuery::Nullifier) => {
+                let auth = fields.v2_nullifier(groth16_proof, provekit_proof);
+                self.execute(query_hash, blinding_factor, auth, module)
+                    .await?
+            }
+            (
+                Some(provekit_proof),
+                NullifierQuery::Billing {
+                    signed_action,
+                    scope,
+                },
+            ) => {
+                let auth = fields.v2_billing(groth16_proof, provekit_proof, signed_action, scope);
                 self.execute(query_hash, blinding_factor, auth, module)
                     .await?
             }
@@ -463,10 +469,14 @@ impl<'a> OprfEntrypoint<'a> {
     }
 }
 
-/// A nullifier or session query, with the RP data its route carries beyond the shared fields.
+/// A nullifier, billing or session query, with the RP data its route carries beyond the shared
+/// fields.
 enum NullifierQuery {
-    Nullifier {
-        billing: Option<BillingVerification>,
+    Nullifier,
+    /// A WIP-107 billing query, whose action is the unsigned `billingAction` of `scope`.
+    Billing {
+        signed_action: FieldElement,
+        scope: BillingContext,
     },
     Session {
         signed_action: Option<SessionSignedAction>,
@@ -474,17 +484,24 @@ enum NullifierQuery {
 }
 
 impl NullifierQuery {
+    /// The query's module; [`OprfQueryMode::module`] maps it to the route of a mode.
     const fn module(&self) -> OprfModule {
         match self {
-            Self::Nullifier { .. } => OprfModule::Nullifier,
+            Self::Nullifier => OprfModule::Nullifier,
+            Self::Billing { .. } => OprfModule::BillingV2,
             Self::Session { .. } => OprfModule::Session,
         }
     }
 
     fn v1_verification(self) -> Option<RpSignatureVerification> {
         match self {
-            Self::Nullifier { billing } => billing.map(|BillingVerification { action, scope }| {
-                RpSignatureVerification::Billing { action, scope }
+            Self::Nullifier => None,
+            Self::Billing {
+                signed_action,
+                scope,
+            } => Some(RpSignatureVerification::Billing {
+                action: signed_action,
+                scope,
             }),
             Self::Session { signed_action } => signed_action.map(|signed| match signed {
                 SessionSignedAction::Uniqueness(action) => {
@@ -498,7 +515,7 @@ impl NullifierQuery {
     }
 }
 
-/// The fields the V1 and V2 nullifier and session auths share.
+/// The fields the V1 and V2 nullifier, billing and session auths share.
 struct NullifierAuthFields<'r> {
     action: BaseField,
     merkle_root: BaseField,
@@ -529,7 +546,6 @@ impl NullifierAuthFields<'_> {
         self,
         groth16_proof: Proof<Bn254>,
         provekit_proof: WhirR1CSProof,
-        billing: Option<BillingVerification>,
     ) -> NullifierOprfRequestAuthV2 {
         NullifierOprfRequestAuthV2 {
             groth16_proof: groth16_proof.into(),
@@ -541,7 +557,28 @@ impl NullifierAuthFields<'_> {
             expires_at: self.proof_request.expires_at,
             rp_id: self.proof_request.rp_id,
             rp_auth: self.rp_auth(),
-            billing,
+        }
+    }
+
+    fn v2_billing(
+        self,
+        groth16_proof: Proof<Bn254>,
+        provekit_proof: WhirR1CSProof,
+        signed_action: FieldElement,
+        scope: BillingContext,
+    ) -> BillingOprfRequestAuthV2 {
+        BillingOprfRequestAuthV2 {
+            groth16_proof: groth16_proof.into(),
+            provekit_proof,
+            action: self.action,
+            nonce: *self.proof_request.nonce,
+            merkle_root: self.merkle_root,
+            created_at: self.proof_request.created_at,
+            expires_at: self.proof_request.expires_at,
+            rp_id: self.proof_request.rp_id,
+            rp_auth: self.rp_auth(),
+            signed_action,
+            scope,
         }
     }
 
@@ -1213,6 +1250,15 @@ mod tests {
             ]
             .map(|module| OprfQueryMode::V1.module(module)),
             modules
+        );
+        // Billing queries have no V1 module of their own.
+        assert_eq!(
+            OprfQueryMode::V2.module(OprfModule::BillingV2),
+            OprfModule::BillingV2
+        );
+        assert_eq!(
+            OprfQueryMode::V1.module(OprfModule::BillingV2),
+            OprfModule::Nullifier
         );
         assert_eq!(OprfQueryMode::default(), OprfQueryMode::V1);
     }
