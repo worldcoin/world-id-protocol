@@ -376,7 +376,7 @@ mod tests {
         let _ = run(i);
     }
 
-    #[test(should_fail_with = "OPRF response must be in prime order subgroup")]
+    #[test(should_fail_with = "Point is not in the correct subgroup")]
     fn test_main_rejects_a_small_order_response() {
         let mut i = fixture();
         i.oprf_response = [0, -1];
