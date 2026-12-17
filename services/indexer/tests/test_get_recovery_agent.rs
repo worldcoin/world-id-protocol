@@ -43,6 +43,7 @@ async fn test_get_recovery_agent_endpoint() {
                 db_poll_interval_secs: 1,
                 request_timeout_secs: 10,
                 sanity_check_interval_secs: None,
+                verify: world_id_indexer::config::VerifyConfig::default(),
             },
         },
         db_url: setup.db_url.clone(),

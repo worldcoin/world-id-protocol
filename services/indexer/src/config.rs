@@ -1,4 +1,4 @@
-use std::{net::SocketAddr, str::FromStr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, num::NonZeroUsize, str::FromStr, sync::Arc, time::Duration};
 
 use alloy::{primitives::Address, providers::DynProvider};
 use clap::Parser;
@@ -9,7 +9,7 @@ use world_id_registries::{
 };
 use world_id_services_common::ProviderArgs;
 
-use crate::{db::DB, tree::state::TreeState};
+use crate::{db::DB, routes::ProveKitVerifier, tree::state::TreeState};
 
 /// Small clap wrapper to parse only [`ProviderArgs`] from environment variables.
 #[derive(Parser)]
@@ -26,6 +26,8 @@ pub struct AppState {
     pub verifier: Arc<WorldIdVerifierInstance<DynProvider>>,
     /// The Billing Contract `GET /billing/billed-rps` serves, if billing is indexed.
     pub billing: Option<BillingConfig>,
+    /// What `/verify/provekit` verifies with, if it is enabled.
+    pub provekit: Option<ProveKitVerifier>,
 }
 
 impl AppState {
@@ -35,6 +37,7 @@ impl AppState {
         tree_state: TreeState,
         verifier: Arc<WorldIdVerifierInstance<DynProvider>>,
         billing: Option<BillingConfig>,
+        provekit: Option<ProveKitVerifier>,
     ) -> Self {
         Self {
             db,
@@ -42,6 +45,7 @@ impl AppState {
             tree_state,
             verifier,
             billing,
+            provekit,
         }
     }
 }
@@ -185,6 +189,16 @@ impl BillingConfig {
     }
 }
 
+/// `name` as `true` or `false`, or `default` if unset.
+fn env_bool(name: &str, default: bool) -> Result<bool, ConfigError> {
+    match std::env::var(name) {
+        Ok(raw) => raw.parse().map_err(|_| {
+            ConfigError::InvalidVerifyConfig(format!("{name}={raw}: expected true or false"))
+        }),
+        Err(_) => Ok(default),
+    }
+}
+
 fn billing_u64(name: &str, default: u64) -> Result<u64, ConfigError> {
     match std::env::var(name) {
         Ok(raw) => raw
@@ -206,6 +220,52 @@ pub struct HttpConfig {
     ///
     /// The sanity check calls the `isValidRoot` function on the `WorldIDRegistry` contract to ensure the local Merkle root is valid.
     pub sanity_check_interval_secs: Option<u64>,
+    /// Which proof verification routes are served.
+    pub verify: VerifyConfig,
+}
+
+/// Which proof verification routes the HTTP server serves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VerifyConfig {
+    /// Whether `/verify` serves Groth16 proofs through the verifier contract.
+    pub groth16_enabled: bool,
+    /// Whether `/verify/provekit` serves Noir OPRF Nullifier Proofs.
+    pub provekit_enabled: bool,
+    /// How many ProveKit verifications may be in flight at once, from the chain read until the
+    /// check on its blocking thread ends.
+    pub max_concurrent_provekit_verifications: NonZeroUsize,
+}
+
+impl Default for VerifyConfig {
+    /// Both routes on, one ProveKit verification per CPU.
+    fn default() -> Self {
+        Self {
+            groth16_enabled: true,
+            provekit_enabled: true,
+            max_concurrent_provekit_verifications: std::thread::available_parallelism()
+                .unwrap_or(NonZeroUsize::MIN),
+        }
+    }
+}
+
+impl VerifyConfig {
+    fn from_env() -> Result<Self, ConfigError> {
+        let default = Self::default();
+        let max_concurrent_provekit_verifications =
+            match std::env::var("MAX_CONCURRENT_PROVEKIT_VERIFICATIONS") {
+                Ok(raw) => raw.parse().map_err(|e| {
+                    ConfigError::InvalidVerifyConfig(format!(
+                        "MAX_CONCURRENT_PROVEKIT_VERIFICATIONS={raw}: {e}"
+                    ))
+                })?,
+                Err(_) => default.max_concurrent_provekit_verifications,
+            };
+        Ok(Self {
+            groth16_enabled: env_bool("GROTH16_VERIFY_ENABLED", default.groth16_enabled)?,
+            provekit_enabled: env_bool("PROVEKIT_VERIFY_ENABLED", default.provekit_enabled)?,
+            max_concurrent_provekit_verifications,
+        })
+    }
 }
 
 impl HttpConfig {
@@ -243,6 +303,7 @@ impl HttpConfig {
             http_addr,
             db_poll_interval_secs,
             request_timeout_secs,
+            verify: VerifyConfig::from_env()?,
             sanity_check_interval_secs: std::env::var("SANITY_CHECK_INTERVAL_SECS").ok().and_then(
                 |s| {
                     let val = s.parse::<u64>().ok().unwrap_or(0);
@@ -402,6 +463,8 @@ pub enum ConfigError {
     Provider(String),
     #[error("invalid billing configuration: {0}")]
     InvalidBillingConfig(String),
+    #[error("invalid verification configuration: {0}")]
+    InvalidVerifyConfig(String),
 }
 
 impl GlobalConfig {
@@ -490,6 +553,9 @@ mod tests {
             env::remove_var("DB_POLL_INTERVAL_SECS");
             env::remove_var("REQUEST_TIMEOUT_SECS");
             env::remove_var("SANITY_CHECK_INTERVAL_SECS");
+            env::remove_var("GROTH16_VERIFY_ENABLED");
+            env::remove_var("PROVEKIT_VERIFY_ENABLED");
+            env::remove_var("MAX_CONCURRENT_PROVEKIT_VERIFICATIONS");
 
             // Indexer config
             env::remove_var("START_BLOCK");
@@ -713,6 +779,36 @@ mod tests {
         assert_eq!(config.db_poll_interval_secs, 1);
         assert_eq!(config.request_timeout_secs, 10);
         assert_eq!(config.sanity_check_interval_secs, None);
+        assert!(config.verify.groth16_enabled);
+        assert!(config.verify.provekit_enabled);
+    }
+
+    #[test]
+    #[serial]
+    fn test_http_config_verify_flags() {
+        clear_all_config_env();
+        set_env("VERIFIER_ADDRESS", TEST_VERIFIER_ADDRESS);
+        set_env("GROTH16_VERIFY_ENABLED", "false");
+        set_env("PROVEKIT_VERIFY_ENABLED", "false");
+        set_env("MAX_CONCURRENT_PROVEKIT_VERIFICATIONS", "3");
+        let config = HttpConfig::from_env().unwrap();
+        assert!(!config.verify.groth16_enabled);
+        assert!(!config.verify.provekit_enabled);
+        assert_eq!(config.verify.max_concurrent_provekit_verifications.get(), 3);
+
+        for (name, raw) in [
+            ("GROTH16_VERIFY_ENABLED", "1"),
+            ("PROVEKIT_VERIFY_ENABLED", "yes"),
+            ("MAX_CONCURRENT_PROVEKIT_VERIFICATIONS", "0"),
+        ] {
+            clear_all_config_env();
+            set_env("VERIFIER_ADDRESS", TEST_VERIFIER_ADDRESS);
+            set_env(name, raw);
+            assert!(matches!(
+                HttpConfig::from_env(),
+                Err(ConfigError::InvalidVerifyConfig(_))
+            ));
+        }
     }
 
     #[test]
