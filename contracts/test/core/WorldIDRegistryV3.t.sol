@@ -78,7 +78,7 @@ contract WorldIDRegistryV3Test is WorldIDRegistryV2TestBase {
         v3.createAccounts(batch);
     }
 
-    function test_BindsOrderedAddressesPubkeysCommitmentAndNonce() public {
+    function test_BindsOrderedAddressesPubkeysCommitmentAndDeadline() public {
         IWorldIDRegistryV3.Enrollment[] memory batch = _batch(1);
         IWorldIDRegistryV3.Enrollment memory e = batch[0];
         (e.authenticatorAddresses[0], e.authenticatorAddresses[1]) =
@@ -95,8 +95,15 @@ contract WorldIDRegistryV3Test is WorldIDRegistryV2TestBase {
         vm.expectRevert(IWorldIDRegistry.InvalidSignature.selector);
         v3.createAccounts(batch);
         batch = _batch(1);
-        batch[0].nonce++;
+        batch[0].validUntil++;
         vm.expectRevert(IWorldIDRegistry.InvalidSignature.selector);
+        v3.createAccounts(batch);
+    }
+
+    function test_RejectsExpiredAuthorization() public {
+        IWorldIDRegistryV3.Enrollment[] memory batch = _batch(1);
+        vm.warp(batch[0].validUntil + 1);
+        vm.expectRevert(IWorldIDRegistryV3.EnrollmentExpired.selector);
         v3.createAccounts(batch);
     }
 
@@ -117,7 +124,7 @@ contract WorldIDRegistryV3Test is WorldIDRegistryV2TestBase {
         v3.recoverAccount(2, replacement, 33, batch[0].offchainSignerCommitment, 44, signature, 0);
         vm.expectRevert(IWorldIDRegistryV3.EnrollmentAlreadyUsed.selector);
         v3.createAccounts(batch);
-        batch[0].nonce++;
+        batch[0].validUntil++;
         _sign(batch[0], 1);
         v3.createAccounts(batch);
         assertEq(uint64(v3.getPackedAccountData(vm.addr(1))), 3);
@@ -133,7 +140,7 @@ contract WorldIDRegistryV3Test is WorldIDRegistryV2TestBase {
             e.authenticatorPubkeys = new uint256[](2);
             e.signatures = new bytes[](2);
             e.offchainSignerCommitment = 100 + i;
-            e.nonce = 123 + i;
+            e.validUntil = uint64(block.timestamp + 1 hours);
             for (uint256 j; j < 2; ++j) {
                 e.authenticatorAddresses[j] = vm.addr(first + j);
                 e.authenticatorPubkeys[j] = 10 + first + j;
@@ -144,14 +151,14 @@ contract WorldIDRegistryV3Test is WorldIDRegistryV2TestBase {
 
     function _sign(IWorldIDRegistryV3.Enrollment memory e, uint256 first) internal view {
         bytes32 typeHash = keccak256(
-            "CreateAccount(address recoveryAddress,address[] authenticatorAddresses,uint256[] authenticatorPubkeys,uint256 offchainSignerCommitment,uint256 nonce)"
+            "CreateAccount(address recoveryAddress,address[] authenticatorAddresses,uint256[] authenticatorPubkeys,uint256 offchainSignerCommitment,uint64 validUntil)"
         );
         bytes memory data = abi.encode(
             e.recoveryAddress,
             keccak256(abi.encode(e.authenticatorAddresses[0], e.authenticatorAddresses[1])),
             keccak256(abi.encode(e.authenticatorPubkeys[0], e.authenticatorPubkeys[1])),
             e.offchainSignerCommitment,
-            e.nonce
+            e.validUntil
         );
         for (uint256 j; j < 2; ++j) {
             e.signatures[j] = _eip712Sign(typeHash, data, first + j);

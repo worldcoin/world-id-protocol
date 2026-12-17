@@ -61,7 +61,7 @@ impl InitializingAuthenticator {
             authenticatorAddresses: vec![signer.onchain_signer_address()],
             authenticatorPubkeys: vec![offchain_pubkey_compressed],
             offchainSignerCommitment: leaf_hash.into(),
-            nonce: U256::from_be_bytes(rand::random::<[u8; 32]>()),
+            validUntil: world_id_registries::world_id::enrollment_deadline(),
         };
         let signature = sign_create_account(
             &signer.onchain_signer(),
@@ -75,7 +75,7 @@ impl InitializingAuthenticator {
             authenticator_pubkeys: enrollment.authenticatorPubkeys,
             offchain_signer_commitment: enrollment.offchainSignerCommitment,
             authorization: Some(EnrollmentAuthorization {
-                nonce: enrollment.nonce,
+                valid_until: enrollment.validUntil,
                 signatures: vec![signature],
             }),
         };

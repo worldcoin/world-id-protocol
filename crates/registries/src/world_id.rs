@@ -33,6 +33,16 @@ sol!(
     "abi/WorldIDRegistryV3Abi.json"
 );
 
+/// Bound the lifetime of an unused account creation signature to one hour.
+#[must_use]
+pub fn enrollment_deadline() -> u64 {
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        + 3600
+}
+
 /// These structs are created in a private module to avoid confusion with their exports.
 ///
 /// They are only used to compute the EIP-712 typed data for signature.
@@ -46,7 +56,7 @@ mod sol_types {
             address[] authenticatorAddresses;
             uint256[] authenticatorPubkeys;
             uint256 offchainSignerCommitment;
-            uint256 nonce;
+            uint64 validUntil;
         }
 
         /// EIP-712 typed-data payload for `updateAuthenticator`.

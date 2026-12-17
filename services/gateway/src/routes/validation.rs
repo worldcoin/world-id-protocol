@@ -215,7 +215,7 @@ impl RequestValidation for CreateAccountRequest {
             authenticatorAddresses: self.authenticator_addresses.clone(),
             authenticatorPubkeys: self.authenticator_pubkeys.clone(),
             offchainSignerCommitment: self.offchain_signer_commitment,
-            nonce: auth.nonce,
+            validUntil: auth.valid_until,
         };
         for (signature, expected) in auth.signatures.iter().zip(&self.authenticator_addresses) {
             if recover_signer(&enrollment, signature, ctx.chain_id, ctx.verifying_contract)?
@@ -930,14 +930,14 @@ mod tests {
             authenticatorAddresses: req.authenticator_addresses.clone(),
             authenticatorPubkeys: req.authenticator_pubkeys.clone(),
             offchainSignerCommitment: req.offchain_signer_commitment,
-            nonce: U256::from(42),
+            validUntil: world_id_registries::world_id::enrollment_deadline(),
         };
         let signatures = signers
             .iter()
             .map(|s| sign_create_account(s, &data, &make_domain()).unwrap())
             .collect();
         req.authorization = Some(EnrollmentAuthorization {
-            nonce: data.nonce,
+            valid_until: data.validUntil,
             signatures,
         });
         req.pre_flight(ctx).unwrap();

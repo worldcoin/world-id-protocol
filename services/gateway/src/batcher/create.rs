@@ -93,7 +93,7 @@ pub(crate) fn create_call<'a, 'r>(
                     authenticatorAddresses: req.authenticator_addresses.clone(),
                     authenticatorPubkeys: req.authenticator_pubkeys.clone(),
                     offchainSignerCommitment: req.offchain_signer_commitment,
-                    nonce: auth.nonce,
+                    validUntil: auth.valid_until,
                     signatures: auth
                         .signatures
                         .iter()
@@ -196,11 +196,11 @@ mod tests {
                 authenticatorAddresses: env.req.authenticator_addresses.clone(),
                 authenticatorPubkeys: env.req.authenticator_pubkeys.clone(),
                 offchainSignerCommitment: env.req.offchain_signer_commitment,
-                nonce: U256::from(id),
+                validUntil: world_id_registries::world_id::enrollment_deadline(),
             };
             env.req.recovery_address = Some(data.recoveryAddress);
             env.req.authorization = Some(EnrollmentAuthorization {
-                nonce: data.nonce,
+                valid_until: data.validUntil,
                 signatures: signers
                     .iter()
                     .map(|s| sign_create_account(s, &data, &domain).unwrap())

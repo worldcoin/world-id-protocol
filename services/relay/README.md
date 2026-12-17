@@ -206,7 +206,7 @@ Helper scripts for testing the relay. Located in `scripts/` and run as cargo exa
 
 ### Create Account
 
-Registers a new World ID account directly on the `WorldIDRegistry` contract. Generates a random authenticator seed, derives key pairs, and submits a `createAccount` transaction. If the registry has a registration fee, it will automatically approve the fee token first. Logs the transaction hash and the new `RootRecorded` root that the relay should bridge.
+Registers a new World ID account directly on the `WorldIDRegistry` contract. Generates a random authenticator seed, derives key pairs, and signs the enrollment and submits it to V3 via `createAccounts`. If the registry has a registration fee, it will automatically approve the fee token first. Logs the transaction hash and the new `RootRecorded` root that the relay should bridge.
 
 ```bash
 cd services/relay

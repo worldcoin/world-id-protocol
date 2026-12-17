@@ -13,7 +13,7 @@ contract WorldIDRegistryV3 is IWorldIDRegistryV3, WorldIDRegistryV2 {
     using FullStorageBinaryIMT for FullBinaryIMTData;
 
     bytes32 internal constant CREATE_ACCOUNT_TYPEHASH = keccak256(
-        "CreateAccount(address recoveryAddress,address[] authenticatorAddresses,uint256[] authenticatorPubkeys,uint256 offchainSignerCommitment,uint256 nonce)"
+        "CreateAccount(address recoveryAddress,address[] authenticatorAddresses,uint256[] authenticatorPubkeys,uint256 offchainSignerCommitment,uint64 validUntil)"
     );
 
     // A management address can become available again after removal or account recovery.
@@ -43,6 +43,7 @@ contract WorldIDRegistryV3 is IWorldIDRegistryV3, WorldIDRegistryV2 {
     }
 
     function _authorizeEnrollment(Enrollment calldata enrollment) internal virtual {
+        if (block.timestamp > enrollment.validUntil) revert EnrollmentExpired();
         address[] calldata addresses = enrollment.authenticatorAddresses;
         if (addresses.length > _maxAuthenticators) revert PubkeyIdOutOfBounds();
         if (
@@ -60,7 +61,7 @@ contract WorldIDRegistryV3 is IWorldIDRegistryV3, WorldIDRegistryV2 {
                     keccak256(abi.encodePacked(addresses)),
                     keccak256(abi.encodePacked(enrollment.authenticatorPubkeys)),
                     enrollment.offchainSignerCommitment,
-                    enrollment.nonce
+                    enrollment.validUntil
                 )
             )
         );

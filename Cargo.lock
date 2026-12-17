@@ -12735,6 +12735,7 @@ dependencies = [
  "alloy",
  "anyhow",
  "tokio",
+ "web-time",
 ]
 
 [[package]]
@@ -12764,6 +12765,7 @@ dependencies = [
  "tokio",
  "tracing",
  "world-id-primitives",
+ "world-id-registries",
  "world-id-relay",
  "world-id-test-utils",
 ]

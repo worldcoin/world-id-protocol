@@ -23,6 +23,7 @@ alloy = { workspace = true, features = [
   "network",
 ] }
 anyhow = { workspace = true }
+web-time = "1"
 
 [dev-dependencies]
 alloy = { workspace = true, features = ["signer-local"] }

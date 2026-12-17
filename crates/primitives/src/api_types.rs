@@ -47,10 +47,10 @@ pub struct CreateAccountRequest {
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 #[derive(Debug, Serialize, Deserialize)]
 pub struct EnrollmentAuthorization {
-    /// Fresh signer-selected nonce, independent of the leaf's account operation nonce.
-    #[serde(with = "hex_u256")]
+    /// Last Unix second at which the approval is valid.
+    #[serde(with = "hex_u64")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
-    pub nonce: U256,
+    pub valid_until: u64,
     /// EIP-712 signatures over the same enrollment.
     #[serde(with = "crate::serde_utils::hex_signatures")]
     #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>, format = "hex"))]
@@ -661,15 +661,17 @@ pub struct IndexerAuthenticatorPubkeysResponse {
 pub struct IndexerEnrollmentResponse {
     /// The fields emitted by AccountCreated.
     pub original: AccountEnrollment,
+    /// Single replacement key and effective agent at the latest recovery, if any.
+    pub latest_recovery: Option<AccountEnrollment>,
     /// The current registered authenticators after any subsequent changes.
     pub current: IndexerAuthenticatorsResponse,
 }
 
-/// Original contents of a registry AccountCreated event.
+/// Key set installed at creation or by a recovery.
 #[derive(Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct AccountEnrollment {
-    /// Recovery agent at creation, or the zero address.
+    /// Effective recovery agent at this event, or the zero address.
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
     pub recovery_address: Address,
     /// Management addresses in registration order.

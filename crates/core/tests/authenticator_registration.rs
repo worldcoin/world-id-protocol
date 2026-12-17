@@ -115,6 +115,13 @@ async fn test_authenticator_registration() {
     assert_eq!(authenticator.leaf_index(), 1);
     assert_eq!(authenticator.recovery_counter(), U256::from(0));
 
+    // A second enrollment uses the blocking SDK path, which checks its exact event in the receipt.
+    let second =
+        Authenticator::init_or_register(&[2u8; 32], config.clone(), None, dummy_zk_source())
+            .await
+            .unwrap();
+    assert_eq!(second.leaf_index(), 2);
+
     // If we initialize again, it will work
     let authenticator = Authenticator::init(&seed, config, dummy_zk_source())
         .await

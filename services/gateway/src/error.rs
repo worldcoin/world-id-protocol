@@ -2,9 +2,13 @@ use std::backtrace::Backtrace;
 use thiserror::Error;
 use world_id_primitives::api_types::{GatewayErrorCode, ServiceApiError};
 use world_id_registries::{
-    world_id::WorldIdRegistry::{
-        AuthenticatorAddressAlreadyInUse, AuthenticatorDoesNotBelongToAccount,
-        AuthenticatorDoesNotExist, MismatchedSignatureNonce, PubkeyIdInUse, PubkeyIdOutOfBounds,
+    world_id::{
+        WorldIdRegistry::{
+            AuthenticatorAddressAlreadyInUse, AuthenticatorDoesNotBelongToAccount,
+            AuthenticatorDoesNotExist, MismatchedSignatureNonce, PubkeyIdInUse,
+            PubkeyIdOutOfBounds,
+        },
+        WorldIdRegistryV3::EnrollmentAlreadyUsed,
     },
     world_id_billing::WorldIdBilling::CapacityExhausted,
 };
@@ -219,7 +223,9 @@ fn selector_hex(selector: [u8; 4]) -> String {
 
 #[must_use]
 pub fn parse_contract_error(error: &str) -> GatewayErrorCode {
-    if error.contains(&selector_hex(AuthenticatorAddressAlreadyInUse::SELECTOR)) {
+    if error.contains(&selector_hex(AuthenticatorAddressAlreadyInUse::SELECTOR))
+        || error.contains(&selector_hex(EnrollmentAlreadyUsed::SELECTOR))
+    {
         return GatewayErrorCode::AuthenticatorAlreadyExists;
     }
     if error.contains(&selector_hex(AuthenticatorDoesNotExist::SELECTOR)) {
@@ -258,6 +264,15 @@ mod tests {
         format!(
             "server returned an error response: error code 3: execution reverted, data: \"{data}\""
         )
+    }
+
+    #[test]
+    fn duplicate_enrollment_returns_existing_account_code() {
+        let error = reverted(&selector_hex(super::EnrollmentAlreadyUsed::SELECTOR));
+        assert!(matches!(
+            parse_contract_error(&error),
+            GatewayErrorCode::AuthenticatorAlreadyExists
+        ));
     }
 
     #[test]

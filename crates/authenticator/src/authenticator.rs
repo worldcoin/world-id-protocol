@@ -11,11 +11,11 @@ use std::sync::Arc;
 use crate::{
     account::AccountAuthenticators,
     api_types::{
-        AccountInclusionProof, GatewayRequestState, IndexerAuthenticatorPubkeysResponse,
-        IndexerAuthenticatorsResponse, IndexerBilledRpsResponse, IndexerBillingCapacityResponse,
-        IndexerEnrollmentResponse, IndexerErrorCode, IndexerPackedAccountRequest,
-        IndexerPackedAccountResponse, IndexerQueryRequest, IndexerSignatureNonceResponse,
-        ServiceApiError,
+        AccountEnrollment, AccountInclusionProof, GatewayRequestState,
+        IndexerAuthenticatorPubkeysResponse, IndexerAuthenticatorsResponse,
+        IndexerBilledRpsResponse, IndexerBillingCapacityResponse, IndexerEnrollmentResponse,
+        IndexerErrorCode, IndexerPackedAccountRequest, IndexerPackedAccountResponse,
+        IndexerQueryRequest, IndexerSignatureNonceResponse, ServiceApiError,
     },
     service_client::{ServiceClient, ServiceKind, default_http_client},
 };
@@ -283,6 +283,20 @@ impl Authenticator {
         &self,
         recovery_address: Option<Address>,
     ) -> Result<(), AuthenticatorError> {
+        self.verify_enrollment_or_recovery(recovery_address, None)
+            .await
+    }
+
+    /// As [Self::verify_enrollment], also accepting a replacement seed installed by a
+    /// trusted recovery agent. The caller must pin the agent independently of the indexer.
+    ///
+    /// # Errors
+    /// Fails if neither event matches the seed or its current slot is invalid.
+    pub async fn verify_enrollment_or_recovery(
+        &self,
+        recovery_address: Option<Address>,
+        trusted_agent: Option<Address>,
+    ) -> Result<(), AuthenticatorError> {
         let response: IndexerEnrollmentResponse = self
             .indexer_client
             .post_json(
@@ -293,18 +307,18 @@ impl Authenticator {
                 },
             )
             .await?;
-        let original = response.original;
-        let mut initial_keys = AuthenticatorPublicKeySet::default();
-        initial_keys.try_push(self.offchain_pubkey())?;
-        let commitment: U256 = initial_keys.leaf_hash().into();
-        if original.recovery_address != recovery_address.unwrap_or_default()
-            || original.authenticator_addresses != [self.onchain_address()]
-            || original.authenticator_pubkeys != [self.offchain_pubkey_compressed()?]
-            || original.offchain_signer_commitment != commitment
-        {
-            return Err(AuthenticatorError::EnrollmentMismatch);
+        if let Err(error) = self.check_initial_keys(&response.original, recovery_address) {
+            let Some(agent) = trusted_agent.filter(|address| !address.is_zero()) else {
+                return Err(error);
+            };
+            let Some(recovery) = response
+                .latest_recovery
+                .filter(|_| response.current.recovery_counter > 0)
+            else {
+                return Err(error);
+            };
+            self.check_initial_keys(&recovery, Some(agent))?;
         }
-
         let current = AccountAuthenticators::try_from(response.current)?;
         let slot = self.pubkey_id().to::<usize>();
         if U256::from(current.recovery_counter()) != self.recovery_counter()
@@ -316,6 +330,25 @@ impl Authenticator {
         {
             return Err(AuthenticatorError::EnrollmentMismatch);
         }
+        Ok(())
+    }
+
+    fn check_initial_keys(
+        &self,
+        original: &AccountEnrollment,
+        recovery_address: Option<Address>,
+    ) -> Result<(), AuthenticatorError> {
+        let mut initial_keys = AuthenticatorPublicKeySet::default();
+        initial_keys.try_push(self.offchain_pubkey())?;
+        let commitment: U256 = initial_keys.leaf_hash().into();
+        if original.recovery_address != recovery_address.unwrap_or_default()
+            || original.authenticator_addresses != [self.onchain_address()]
+            || original.authenticator_pubkeys != [self.offchain_pubkey_compressed()?]
+            || original.offchain_signer_commitment != commitment
+        {
+            return Err(AuthenticatorError::EnrollmentMismatch);
+        }
+
         Ok(())
     }
 
@@ -365,7 +398,7 @@ impl Authenticator {
                 let poller = || async {
                     let poll_status = initializing_authenticator.poll_status().await;
                     let result = match poll_status {
-                        Ok(GatewayRequestState::Finalized { .. }) => Ok(()),
+                        Ok(GatewayRequestState::Finalized { tx_hash }) => Ok(tx_hash),
                         Ok(GatewayRequestState::Failed { error_code, error }) => Err(
                             PollResult::TerminalError(AuthenticatorError::RegistrationError {
                                 error_code: error_code.map(|v| v.to_string()).unwrap_or_default(),
@@ -385,11 +418,15 @@ impl Authenticator {
                     };
 
                     match result {
-                        Ok(()) => {
+                        Ok(tx_hash) => {
                             match Self::init(seed, config.clone(), Arc::clone(&zk_artifact_source))
                                 .await
                             {
-                                Ok(auth) => Ok(auth),
+                                Ok(auth) => {
+                                    auth.verify_finalized_enrollment(&tx_hash, recovery_address)
+                                        .await?;
+                                    Ok(auth)
+                                }
                                 Err(AuthenticatorError::AccountDoesNotExist) => {
                                     Err(PollResult::Retryable)
                                 }
@@ -412,6 +449,58 @@ impl Authenticator {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// A finalized request can be one of several enrollments in a batch. Verify this leaf
+    /// against its registry log, or wait for the corresponding indexed enrollment without RPC.
+    async fn verify_finalized_enrollment(
+        &self,
+        tx_hash: &str,
+        recovery_address: Option<Address>,
+    ) -> Result<(), PollResult> {
+        use alloy::{providers::Provider, sol_types::SolEvent};
+        use world_id_registries::world_id::WorldIdRegistry::AccountCreated;
+        let Some(registry) = self.registry.as_deref() else {
+            return self
+                .verify_enrollment(recovery_address)
+                .await
+                .map_err(|err| match err {
+                    AuthenticatorError::IndexerError {
+                        status: reqwest::StatusCode::NOT_FOUND,
+                        ..
+                    } => PollResult::Retryable,
+                    other => PollResult::TerminalError(other),
+                });
+        };
+        let hash = tx_hash
+            .parse()
+            .map_err(|_| PollResult::TerminalError(AuthenticatorError::EnrollmentMismatch))?;
+        let receipt = registry
+            .provider()
+            .get_transaction_receipt(hash)
+            .await
+            .map_err(|_| PollResult::Retryable)?
+            .ok_or(PollResult::Retryable)?;
+        let event = receipt
+            .logs()
+            .iter()
+            .filter(|log| log.address() == *registry.address())
+            .filter_map(|log| AccountCreated::decode_log(&log.inner).ok())
+            .find(|log| log.leafIndex == self.leaf_index())
+            .ok_or(PollResult::TerminalError(
+                AuthenticatorError::EnrollmentMismatch,
+            ))?
+            .data;
+        self.check_initial_keys(
+            &AccountEnrollment {
+                recovery_address: event.recoveryAddress,
+                authenticator_addresses: event.authenticatorAddresses,
+                authenticator_pubkeys: event.authenticatorPubkeys,
+                offchain_signer_commitment: event.offchainSignerCommitment,
+            },
+            recovery_address,
+        )
+        .map_err(PollResult::TerminalError)
     }
 
     /// Fetches the packed account data of this authenticator without mutating local state.
@@ -1463,6 +1552,53 @@ mod tests {
                 .create_async()
                 .await;
             let result = auth.verify_enrollment(None).await;
+            if i == 0 {
+                result.unwrap();
+            } else {
+                assert!(
+                    matches!(result, Err(AuthenticatorError::EnrollmentMismatch)),
+                    "{i}: {result:?}"
+                );
+            }
+            response.assert_async().await;
+            response.remove_async().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_only_the_replacement_keys_of_a_trusted_recovery() {
+        let mut server = mockito::Server::new_async().await;
+        let slots = [Some((own_pubkey(), own_address()))];
+        let auth = authenticator_on(&slots, config_with_indexer(server.url()));
+        let mut original = authenticators_body(&[Some((test_pubkey(1), ADMIN))], 0);
+        original["recovery_address"] = serde_json::json!(Address::ZERO);
+        let mut recovery = authenticators_body(&slots, 3);
+        recovery["recovery_address"] = serde_json::json!(ADMIN);
+        let valid = serde_json::json!({"original":original, "latest_recovery": recovery, "current":authenticators_body(&slots,3)});
+        for (i, agent) in [
+            Some(ADMIN),
+            None,
+            Some(own_address()),
+            Some(ADMIN),
+            Some(ADMIN),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut body = valid.clone();
+            if i == 3 {
+                body["latest_recovery"]["authenticator_pubkeys"] = serde_json::json!(["0x1"]);
+            } else if i == 4 {
+                body["latest_recovery"] = serde_json::Value::Null;
+            }
+            let response = server
+                .mock("POST", "/enrollment")
+                .with_header("content-type", "application/json")
+                .with_body(body.to_string())
+                .expect(1)
+                .create_async()
+                .await;
+            let result = auth.verify_enrollment_or_recovery(None, agent).await;
             if i == 0 {
                 result.unwrap();
             } else {

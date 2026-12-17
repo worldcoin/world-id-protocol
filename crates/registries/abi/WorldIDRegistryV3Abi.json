@@ -230,9 +230,9 @@
             "internalType": "uint256"
           },
           {
-            "name": "nonce",
-            "type": "uint256",
-            "internalType": "uint256"
+            "name": "validUntil",
+            "type": "uint64",
+            "internalType": "uint64"
           },
           {
             "name": "signatures",
@@ -1868,6 +1868,11 @@
   {
     "type": "error",
     "name": "EnrollmentAlreadyUsed",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "EnrollmentExpired",
     "inputs": []
   },
   {

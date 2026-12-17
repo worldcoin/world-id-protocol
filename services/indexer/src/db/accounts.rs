@@ -32,6 +32,12 @@ pub struct Account {
     pub latest_event_id: AccountLatestEventId,
 }
 
+pub struct EnrollmentHistory {
+    pub original: AccountEnrollment,
+    pub latest_recovery: Option<(U256, crate::blockchain::AccountRecoveredEvent)>,
+    pub account: Account,
+}
+
 pub struct Accounts<'a, E>
 where
     E: sqlx::Executor<'a, Database = Postgres>,
@@ -128,15 +134,18 @@ where
     }
 
     /// Read the original enrollment and current account in one snapshot, including during reorgs.
-    pub async fn get_enrollment(
-        self,
-        leaf_index: u64,
-    ) -> DBResult<Option<(AccountEnrollment, Account)>> {
+    pub async fn get_enrollment(self, leaf_index: u64) -> DBResult<Option<EnrollmentHistory>> {
         let row = sqlx::query(
             r#"
-                SELECT a.*, e.event_data AS original
+                SELECT a.*, e.event_data AS original,
+                       r.event_data AS recovery, r.block_hash AS recovery_hash
                 FROM accounts a
                 JOIN world_id_registry_events e ON e.leaf_index = a.leaf_index
+                LEFT JOIN LATERAL (
+                    SELECT event_data, block_hash FROM world_id_registry_events
+                    WHERE leaf_index = a.leaf_index AND event_type = 'account_recovered'
+                    ORDER BY block_number DESC, log_index DESC LIMIT 1
+                ) r ON TRUE
                 WHERE a.leaf_index = $1 AND e.event_type = 'account_created'
             "#,
         )
@@ -145,7 +154,21 @@ where
         .await?;
         row.map(|row| {
             let Json(original) = row.try_get::<Json<AccountEnrollment>, _>("original")?;
-            Ok((original, Self::map_account(&row)?))
+            let latest_recovery = match row.try_get::<Option<U256>, _>("recovery_hash")? {
+                Some(hash) => Some((
+                    hash,
+                    super::world_id_registry_events::deserialize_account_recovered(
+                        Some(leaf_index),
+                        &row.try_get("recovery")?,
+                    )?,
+                )),
+                None => None,
+            };
+            Ok(EnrollmentHistory {
+                original,
+                latest_recovery,
+                account: Self::map_account(&row)?,
+            })
         })
         .transpose()
     }

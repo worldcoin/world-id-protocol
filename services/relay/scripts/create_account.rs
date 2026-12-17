@@ -2,7 +2,7 @@
 //!
 //! Generates a random authenticator seed, derives on-chain (SECP256K1) and
 //! off-chain (EdDSA) key pairs, computes the Poseidon2 leaf hash commitment,
-//! and submits a `createAccount` transaction.
+//! and submits a signed `createAccounts` transaction.
 //!
 //! If the registry has a registration fee configured, the script will
 //! automatically approve the fee token and pay the fee.
@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use alloy::{
     primitives::{Address, U256},
-    providers::ProviderBuilder,
+    providers::{Provider, ProviderBuilder},
     signers::local::PrivateKeySigner,
     sol,
     sol_types::SolEvent as _,
@@ -33,22 +33,12 @@ use ark_serialize::CanonicalSerialize as _;
 use eyre::Result;
 use world_id_primitives::{AuthenticatorPublicKeySet, Signer};
 
+use world_id_registries::world_id::{
+    CreateAccountTypedData, IWorldIDRegistryV3::Enrollment, WorldIdRegistryV3, domain,
+    sign_create_account,
+};
+
 sol! {
-    #[sol(rpc)]
-    interface IWorldIDRegistry {
-        function createAccount(
-            address recoveryAddress,
-            address[] calldata authenticatorAddresses,
-            uint256[] calldata authenticatorPubkeys,
-            uint256 offchainSignerCommitment
-        ) external;
-
-        function getRegistrationFee() external view returns (uint256 fee);
-        function getFeeToken() external view returns (address token);
-
-        event RootRecorded(uint256 indexed root, uint256 timestamp);
-    }
-
     #[sol(rpc)]
     interface IERC20 {
         function approve(address spender, uint256 amount) external returns (bool);
@@ -83,7 +73,7 @@ async fn main() -> Result<()> {
             .connect_http(rpc_url.parse()?),
     );
 
-    let registry = IWorldIDRegistry::new(registry_address, provider.clone());
+    let registry = WorldIdRegistryV3::new(registry_address, provider.clone());
 
     // --- Handle fee approval if needed ---
     let fee = registry.getRegistrationFee().call().await?;
@@ -145,15 +135,28 @@ async fn main() -> Result<()> {
     println!("Leaf hash commitment:  {commitment}");
     println!();
 
-    // --- Send transaction ---
-    println!("Sending createAccount transaction...");
+    let enrollment = CreateAccountTypedData {
+        recoveryAddress: Address::ZERO,
+        authenticatorAddresses: vec![onchain_address],
+        authenticatorPubkeys: vec![pubkey_u256],
+        offchainSignerCommitment: commitment,
+        validUntil: world_id_registries::world_id::enrollment_deadline(),
+    };
+    let signature = sign_create_account(
+        &authenticator_signer.onchain_signer(),
+        &enrollment,
+        &domain(provider.get_chain_id().await?, registry_address),
+    )
+    .map_err(|e| eyre::eyre!("failed to sign enrollment: {e}"))?;
     let pending = registry
-        .createAccount(
-            Address::ZERO, // no recovery address
-            vec![onchain_address],
-            vec![pubkey_u256],
-            commitment,
-        )
+        .createAccounts(vec![Enrollment {
+            recoveryAddress: enrollment.recoveryAddress,
+            authenticatorAddresses: enrollment.authenticatorAddresses,
+            authenticatorPubkeys: enrollment.authenticatorPubkeys,
+            offchainSignerCommitment: enrollment.offchainSignerCommitment,
+            validUntil: enrollment.validUntil,
+            signatures: vec![signature.as_bytes().into()],
+        }])
         .send()
         .await?;
     let tx_hash = *pending.tx_hash();
@@ -172,7 +175,7 @@ async fn main() -> Result<()> {
     // --- Extract RootRecorded event ---
     let mut root = U256::ZERO;
     for log in receipt.inner.logs() {
-        if let Ok(event) = IWorldIDRegistry::RootRecorded::decode_log(&log.inner) {
+        if let Ok(event) = WorldIdRegistryV3::RootRecorded::decode_log(&log.inner) {
             root = event.root;
             println!();
             println!("RootRecorded event:");
