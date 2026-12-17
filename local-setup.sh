@@ -219,7 +219,8 @@ setup() {
 }
 
 client() {
-    # Set env vars only if they are not already set
+    # Bind enrollment signatures to the local Anvil chain.
+    export OPRF_DEV_CLIENT_ANVIL="${OPRF_DEV_CLIENT_ANVIL:-true}"
     if [ -z "${OPRF_DEV_CLIENT_OPRF_KEY_REGISTRY_CONTRACT+x}" ]; then
         export OPRF_DEV_CLIENT_OPRF_KEY_REGISTRY_CONTRACT=$(jq -r '.transactions[] | select(.contractName == "ERC1967Proxy") | .contractAddress' ./contracts/broadcast/OprfKeyRegistryWithDeps.s.sol/31337/run-latest.json)
     fi
