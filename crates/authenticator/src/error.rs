@@ -14,6 +14,10 @@ pub enum AuthenticatorError {
     #[error("Account is not registered for this authenticator.")]
     AccountDoesNotExist,
 
+    /// A registered account does not match the enrollment intended by this authenticator.
+    #[error("Account enrollment does not match this authenticator.")]
+    EnrollmentMismatch,
+
     /// An error occurred while interacting with the EVM contract.
     #[error("Error interacting with EVM contract: {0}")]
     ContractError(#[from] alloy::contract::Error),

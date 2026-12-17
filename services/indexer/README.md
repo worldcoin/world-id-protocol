@@ -39,6 +39,12 @@ In `HttpOnly` mode the tree is not versioned; instead a background loop polls th
 
 The HTTP server serves inclusion proofs for public keys. It is backed by the shared DB and in-memory tree. An optional periodic sanity check (`SANITY_CHECK_INTERVAL_SECS`) calls `isValidRoot` on the registry contract to verify the in-memory root is still valid on-chain.
 
+#### Enrollment history
+
+`POST /enrollment` takes the same leaf index as `POST /authenticators`. It returns the original registration, the latest replacement key set if the account was recovered, and the current key slots. A missing creation event or a recovery count that differs from the registry returns HTTP 404. Treat this as unavailable history and retry later. Only the address lookup can establish that an address is unregistered.
+
+Enable the endpoint on both direct and OHTTP routes. Backfill the registry from its deployment block and configure an archive RPC supporting canonical block hashes. For recovered accounts, the endpoint reads the effective agent at the end of the latest recovery block. Verify that recovery agent changes were subject to a positive cooldown throughout deployment history. A zero cooldown could allow a subsequent change in that block to obscure the recovering agent. Use a separately trusted leaf index for such deployments.
+
 ### Billing Contract
 
 With `BILLING_ADDRESS` set, the indexer modes also sync the WIP-107 Billing Contract's `BilledRpUpdated` events from `BILLING_START_BLOCK`, and the HTTP modes serve the billed RPs at `GET /billing/billed-rps`:

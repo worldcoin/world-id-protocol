@@ -638,6 +638,38 @@ pub struct IndexerAuthenticatorPubkeysResponse {
     pub offchain_signer_commitment: U256,
 }
 
+/// The immutable enrollment and the current key slots for the same leaf.
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct IndexerEnrollmentResponse {
+    /// The fields emitted by AccountCreated.
+    pub original: AccountEnrollment,
+    /// Single replacement key and effective agent at the latest recovery, if any.
+    pub latest_recovery: Option<AccountEnrollment>,
+    /// The current registered authenticators after any subsequent changes.
+    pub current: IndexerAuthenticatorsResponse,
+}
+
+/// Key set installed at creation or by a recovery.
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct AccountEnrollment {
+    /// Effective recovery agent at this event, or the zero address.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub recovery_address: Address,
+    /// Management addresses in registration order.
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>, format = "hex"))]
+    pub authenticator_addresses: Vec<Address>,
+    /// Original compressed public keys in registration order.
+    #[serde(with = "hex_u256_vec")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>, format = "hex"))]
+    pub authenticator_pubkeys: Vec<U256>,
+    /// Commitment inserted into the tree at creation.
+    #[serde(with = "hex_u256")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub offchain_signer_commitment: U256,
+}
+
 /// The registered authenticators of an account, read from a single indexed account state.
 ///
 /// `authenticator_pubkeys` and `authenticator_addresses` are indexed by `pubkey_id` and always

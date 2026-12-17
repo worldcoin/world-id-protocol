@@ -4,6 +4,7 @@ use core::fmt;
 use futures_util::{Stream, StreamExt as _};
 use sqlx::{Postgres, Row, postgres::PgRow, types::Json};
 use tracing::instrument;
+use world_id_primitives::api_types::AccountEnrollment;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AccountLatestEventId {
@@ -29,6 +30,12 @@ pub struct Account {
     pub offchain_signer_commitment: U256,
     pub recovery_counter: u64,
     pub latest_event_id: AccountLatestEventId,
+}
+
+pub struct EnrollmentHistory {
+    pub original: AccountEnrollment,
+    pub latest_recovery: Option<(U256, crate::blockchain::AccountRecoveredEvent)>,
+    pub account: Account,
 }
 
 pub struct Accounts<'a, E>
@@ -124,6 +131,46 @@ where
         .await?;
 
         result.map(|row| Self::map_account(&row)).transpose()
+    }
+
+    /// Read the original enrollment and current account in one snapshot, including during reorgs.
+    pub async fn get_enrollment(self, leaf_index: u64) -> DBResult<Option<EnrollmentHistory>> {
+        let row = sqlx::query(
+            r#"
+                SELECT a.*, e.event_data AS original,
+                       r.event_data AS recovery, r.block_hash AS recovery_hash
+                FROM accounts a
+                JOIN world_id_registry_events e ON e.leaf_index = a.leaf_index
+                LEFT JOIN LATERAL (
+                    SELECT event_data, block_hash FROM world_id_registry_events
+                    WHERE leaf_index = a.leaf_index AND event_type = 'account_recovered'
+                    ORDER BY block_number DESC, log_index DESC LIMIT 1
+                ) r ON TRUE
+                WHERE a.leaf_index = $1 AND e.event_type = 'account_created'
+            "#,
+        )
+        .bind(leaf_index as i64)
+        .fetch_optional(self.executor)
+        .await?;
+        row.map(|row| {
+            let Json(original) = row.try_get::<Json<AccountEnrollment>, _>("original")?;
+            let latest_recovery = match row.try_get::<Option<U256>, _>("recovery_hash")? {
+                Some(hash) => Some((
+                    hash,
+                    super::world_id_registry_events::deserialize_account_recovered(
+                        Some(leaf_index),
+                        &row.try_get("recovery")?,
+                    )?,
+                )),
+                None => None,
+            };
+            Ok(EnrollmentHistory {
+                original,
+                latest_recovery,
+                account: Self::map_account(&row)?,
+            })
+        })
+        .transpose()
     }
 
     /// Returns the number of recoveries observed for `leaf_index`, or `None` if the account is

@@ -24,7 +24,10 @@ async fn test_get_authenticators_returns_slots_from_one_account_state() {
     let auth_addr = address!("0x0000000000000000000000000000000000000011");
     let commitment: u64 = 42;
 
-    setup.create_account(auth_addr, pk, commitment).await;
+    let agent = alloy::signers::local::PrivateKeySigner::random();
+    setup
+        .create_account_with_recovery_agent(auth_addr, pk, commitment, agent.address())
+        .await;
 
     let temp_cache_path =
         std::env::temp_dir().join(format!("test_cache_{}.mmap", uuid::Uuid::new_v4()));
@@ -97,6 +100,42 @@ async fn test_get_authenticators_returns_slots_from_one_account_state() {
         serde_json::json!([auth_addr.to_checksum(None)])
     );
 
+    let enrollment = client
+        .post("http://127.0.0.1:8110/enrollment")
+        .json(&serde_json::json!({ "leaf_index": "0x1" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(enrollment["current"], json);
+    assert_eq!(
+        enrollment["original"]["recovery_address"],
+        serde_json::json!(agent.address())
+    );
+    for field in [
+        "authenticator_addresses",
+        "authenticator_pubkeys",
+        "offchain_signer_commitment",
+    ] {
+        assert_eq!(enrollment["original"][field], json[field]);
+    }
+    for (leaf, status) in [
+        ("0x0", StatusCode::BAD_REQUEST),
+        ("0x2", StatusCode::NOT_FOUND),
+    ] {
+        let response = client
+            .post("http://127.0.0.1:8110/enrollment")
+            .json(&serde_json::json!({ "leaf_index": leaf }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+
     let resp = client
         .post("http://127.0.0.1:8110/authenticators")
         .json(&serde_json::json!({ "leaf_index": "0x2" }))
@@ -114,6 +153,51 @@ async fn test_get_authenticators_returns_slots_from_one_account_state() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let json: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(json["code"], "invalid_leaf_index");
+
+    assert!(enrollment["latest_recovery"].is_null());
+    let replacement = address!("0x0000000000000000000000000000000000000022");
+    setup
+        .recover_account(
+            1,
+            replacement,
+            pk,
+            U256::from(commitment),
+            U256::from(43),
+            &agent,
+        )
+        .await;
+    let recovered = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let response = client
+                .post("http://127.0.0.1:8110/enrollment")
+                .json(&serde_json::json!({"leaf_index":"0x1"}))
+                .send()
+                .await
+                .unwrap();
+            if response.status() == StatusCode::OK {
+                break response.json::<serde_json::Value>().await.unwrap();
+            }
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(recovered["original"], enrollment["original"]);
+    assert_eq!(
+        recovered["latest_recovery"]["recovery_address"],
+        serde_json::json!(agent.address())
+    );
+    for field in [
+        "authenticator_addresses",
+        "authenticator_pubkeys",
+        "offchain_signer_commitment",
+    ] {
+        assert_eq!(
+            recovered["latest_recovery"][field],
+            recovered["current"][field]
+        );
+    }
 
     indexer_task.abort();
 }
