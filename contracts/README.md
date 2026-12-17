@@ -30,3 +30,22 @@ Run `just core-deploy-dry-run <env>` and review the owner and predicted addresse
 If a deployment is interrupted, rerun with the same build, configuration and salts. The script checks the proxy bytecode, implementation, owner, pending owner and initial settings before reuse. Investigate any mismatch before proceeding. A dry run leaves deployment files untouched. A broadcast records both the broadcaster (`deployer`) and `initialOwner` in the deployment file.
 
 This script bootstraps new chains. Existing deployments need no migration or ownership transfer.
+
+### Signed account creation in WorldIDRegistryV3
+
+Use `createAccounts` for one or more enrollments. Both unsigned selectors revert. Each management key signs the same EIP-712 message under the existing WorldIDRegistry 1.0 domain for the target chain and proxy.
+
+```solidity
+CreateAccount(address recoveryAddress,address[] authenticatorAddresses,uint256[] authenticatorPubkeys,uint256 offchainSignerCommitment,uint256 nonce)
+```
+
+Use the zero address for no recovery agent. The ordered arrays specify the slots. Provide one ECDSA signature per management address in that order. Choose a fresh random nonce for each new authorization. The registry consumes the digest once, even if recovery later releases the address. Reuse an identical request for retries. Each enrollment is independent of its relayer and position in a batch.
+
+#### Rollout
+
+1. Deploy the indexer with `POST /enrollment` and confirm creation events are available from the beginning of registry history. Ensure both the direct and OHTTP paths can reach the endpoint. Missing history prevents onboarding.
+2. Roll out the gateway version that supports V3 in the currently deployed registry mode. Release signing clients and WalletKit before switching the registry. Older clients cannot register after the switch. Existing V1 and V2 contracts still accept unsigned calls until upgraded.
+3. Drain pending creations. For existing V2 proxies, upgrade to V3 with empty initialization data, retaining the proxy address and storage. For new chains the deployment script installs V3 directly. Set `REGISTRY_VERSION=v3` on all gateways before resuming creation. There is no unsigned fallback in V3 mode.
+4. Verify a signed enrollment, rejection of unsigned requests, and enrollment lookup before reopening onboarding. An unexpected historical recovery address or key set needs investigation. Do not retry a verification failure as a missing account.
+
+The HTTP request to `POST /create-account` includes `authorization` with a hex `nonce` and an ordered array of hex `signatures`. A successful registration preserves the existing `AccountCreated` event format. The indexer returns the original event fields and current slots in one snapshot so later recovery-agent updates or added authenticators do not change the original enrollment.

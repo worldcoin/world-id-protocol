@@ -663,6 +663,30 @@ impl TestAnvil {
             .await
     }
 
+    /// Upgrade an initialized V2 proxy to the signed enrollment implementation.
+    pub async fn deploy_world_id_registry_v3(&self, signer: PrivateKeySigner) -> Result<Address> {
+        let address = self.deploy_world_id_registry_v2(signer.clone()).await?;
+        let provider = ProviderBuilder::new()
+            .wallet(EthereumWallet::from(signer))
+            .connect_http(self.rpc_url.parse()?);
+        let packed = PackedAccountData::deploy(provider.clone()).await?;
+        let tree = FullStorageBinaryIMT::deploy(provider.clone()).await?;
+        let implementation = Self::deploy_linked_registry_impl(
+            provider.clone(),
+            include_str!("../../../contracts/out/WorldIDRegistryV3.sol/WorldIDRegistryV3.json"),
+            *tree.address(),
+            *packed.address(),
+        )
+        .await?;
+        WorldIDRegistry::new(address, provider)
+            .upgradeToAndCall(implementation, Bytes::new())
+            .send()
+            .await?
+            .watch()
+            .await?;
+        Ok(address)
+    }
+
     fn world_id_registry_init_data(tree_depth: u64) -> Bytes {
         Bytes::from(
             WorldIDRegistry::initializeCall {

@@ -2,6 +2,7 @@
 pragma solidity ^0.8.13;
 
 import {Script, console} from "forge-std/Script.sol";
+import {WorldIDRegistryV3} from "../../src/core/WorldIDRegistryV3.sol";
 import {WorldIDRegistry} from "../../src/core/WorldIDRegistry.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 
@@ -20,11 +21,11 @@ contract DeployScript is Script {
         uint256 registrationFee = vm.envUint("REGISTRATION_FEE");
 
         // Deploy implementation
-        WorldIDRegistry implementation = new WorldIDRegistry{salt: bytes32(uint256(0))}();
+        WorldIDRegistry implementation = new WorldIDRegistryV3{salt: bytes32(uint256(0))}();
 
         // Encode initializer call
         bytes memory initData = abi.encodeWithSelector(
-            WorldIDRegistry.initialize.selector, treeDepth, feeRecipient, feeToken, registrationFee
+            WorldIDRegistry.initializeWithOwner.selector, msg.sender, treeDepth, feeRecipient, feeToken, registrationFee
         );
 
         // Deploy proxy

@@ -7,6 +7,7 @@ import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.s
 import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {WorldIDBase} from "../../src/core/abstract/WorldIDBase.sol";
+import {WorldIDRegistryV3} from "../../src/core/WorldIDRegistryV3.sol";
 import {WorldIDRegistry} from "../../src/core/WorldIDRegistry.sol";
 import {CredentialSchemaIssuerRegistry} from "../../src/core/CredentialSchemaIssuerRegistry.sol";
 import {RpRegistry} from "../../src/core/RpRegistry.sol";
@@ -77,10 +78,10 @@ contract Deploy is Script {
         console2.logBytes32(salt);
 
         bytes32 implSalt = bytes32(uint256(3));
-        worldIDRegistryImplAddress = vm.computeCreate2Address(implSalt, keccak256(type(WorldIDRegistry).creationCode));
+        worldIDRegistryImplAddress = vm.computeCreate2Address(implSalt, keccak256(type(WorldIDRegistryV3).creationCode));
         if (worldIDRegistryImplAddress.code.length == 0) {
             require(
-                address(new WorldIDRegistry{salt: implSalt}()) == worldIDRegistryImplAddress,
+                address(new WorldIDRegistryV3{salt: implSalt}()) == worldIDRegistryImplAddress,
                 "Unexpected implementation address"
             );
         }

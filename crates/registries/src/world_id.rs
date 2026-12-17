@@ -25,6 +25,14 @@ sol!(
     "abi/WorldIDRegistryV2Abi.json"
 );
 
+sol!(
+    /// V3 requires signed enrollment for both single and batched creation.
+    #[allow(clippy::too_many_arguments)]
+    #[sol(rpc, ignore_unlinked)]
+    WorldIdRegistryV3,
+    "abi/WorldIDRegistryV3Abi.json"
+);
+
 /// These structs are created in a private module to avoid confusion with their exports.
 ///
 /// They are only used to compute the EIP-712 typed data for signature.
@@ -32,6 +40,15 @@ mod sol_types {
     use alloy::sol;
 
     sol! {
+        /// EIP-712 typed-data payload shared by every management key of one enrollment.
+        struct CreateAccount {
+            address recoveryAddress;
+            address[] authenticatorAddresses;
+            uint256[] authenticatorPubkeys;
+            uint256 offchainSignerCommitment;
+            uint256 nonce;
+        }
+
         /// EIP-712 typed-data payload for `updateAuthenticator`.
         ///
         /// This is used only for signature hashing/recovery, not as the Solidity call signature.
@@ -100,6 +117,8 @@ mod sol_types {
     }
 }
 
+/// EIP-712 typed-data signature payload for a single account enrollment.
+pub type CreateAccountTypedData = sol_types::CreateAccount;
 /// EIP-712 typed-data signature payload for `updateAuthenticator`.
 pub type UpdateAuthenticatorTypedData = sol_types::UpdateAuthenticator;
 /// EIP-712 typed-data signature payload for `insertAuthenticator`.
@@ -125,6 +144,18 @@ pub const fn domain(chain_id: u64, verifying_contract: Address) -> Eip712Domain 
         chain_id: chain_id,
         verifying_contract: verifying_contract,
     )
+}
+
+/// Signs the complete, ordered enrollment for one management key.
+///
+/// # Errors
+/// Returns an error if the signer cannot sign the digest.
+pub fn sign_create_account<S: SignerSync + Sync>(
+    signer: &S,
+    enrollment: &CreateAccountTypedData,
+    domain: &Eip712Domain,
+) -> anyhow::Result<Signature> {
+    Ok(signer.sign_hash_sync(&enrollment.eip712_signing_hash(domain))?)
 }
 
 /// Signs the EIP-712 payload for an `updateAuthenticator` contract call.
