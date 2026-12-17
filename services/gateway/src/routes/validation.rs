@@ -54,6 +54,7 @@ pub(crate) struct PreFlightContext {
     pub(crate) chain_id: u64,
     pub(crate) verifying_contract: Address,
     pub(crate) registry_version: RegistryVersion,
+    pub(crate) min_valid_until: u64,
 }
 
 /// Trait for validating gateway requests before processing.
@@ -87,6 +88,7 @@ pub(crate) trait RequestValidation: Sized + Sync {
                 chain_id,
                 verifying_contract: *registry.address(),
                 registry_version: ctx.registry_version,
+                min_valid_until: now_unix_secs().saturating_add(ctx.registration_min_validity_secs),
             };
 
             self.pre_flight(pre_flight_ctx)?;
@@ -205,6 +207,12 @@ impl RequestValidation for CreateAccountRequest {
             }
             return Ok(());
         };
+        // A single signature expiring in the queue would revert the whole batch.
+        if auth.valid_until < ctx.min_valid_until {
+            return Err(GatewayErrorResponse::bad_request_message(
+                "authorization.valid_until must cover queueing and inclusion".into(),
+            ));
+        }
         if auth.signatures.len() != self.authenticator_addresses.len() {
             return Err(GatewayErrorResponse::bad_request_message(
                 "one signature per authenticator is required".into(),
@@ -769,18 +777,19 @@ impl RequestValidation for BillingRegistration {
         }
         // `register` checks the authorization's expiry at inclusion, so a registration that
         // expires while it waits behind other sends would revert and pay gas for nothing.
-        let min_expires_at = now_unix_secs() + ctx.billing_min_validity_secs;
+        let min_expires_at = now_unix_secs() + ctx.registration_min_validity_secs;
         if self.authorization.expires_at < min_expires_at {
             return Err(GatewayErrorResponse::bad_request_message(format!(
                 "authorization.expires_at must be at least {}s away; request a new proof request \
                  from the RP",
-                ctx.billing_min_validity_secs
+                ctx.registration_min_validity_secs
             )));
         }
         let chain_id = chain_id(billing.provider()).await?;
         self.pre_flight(PreFlightContext {
             chain_id,
             verifying_contract: *billing.address(),
+            min_valid_until: min_expires_at,
             registry_version: ctx.registry_version,
         })?;
 
@@ -862,6 +871,7 @@ mod tests {
         PreFlightContext {
             chain_id: CHAIN_ID,
             verifying_contract: CONTRACT,
+            min_valid_until: 1000,
             registry_version,
         }
     }
@@ -930,7 +940,7 @@ mod tests {
             authenticatorAddresses: req.authenticator_addresses.clone(),
             authenticatorPubkeys: req.authenticator_pubkeys.clone(),
             offchainSignerCommitment: req.offchain_signer_commitment,
-            validUntil: world_id_registries::world_id::enrollment_deadline(),
+            validUntil: ctx.min_valid_until,
         };
         let signatures = signers
             .iter()
@@ -941,6 +951,18 @@ mod tests {
             signatures,
         });
         req.pre_flight(ctx).unwrap();
+        for deadline in [0, ctx.min_valid_until - 1] {
+            req.authorization.as_mut().unwrap().valid_until = deadline;
+            for version in [
+                RegistryVersion::V1,
+                RegistryVersion::V2,
+                RegistryVersion::V3,
+            ] {
+                let err = req.pre_flight(pre_flight_context_for(version)).unwrap_err();
+                assert!(err.to_string().contains("valid_until"));
+            }
+        }
+        req.authorization.as_mut().unwrap().valid_until = data.validUntil;
         assert!(
             req.pre_flight(PreFlightContext {
                 verifying_contract: Address::ZERO,

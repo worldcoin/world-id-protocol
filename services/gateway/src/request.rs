@@ -40,9 +40,9 @@ pub struct GatewayContext {
     pub registry_version: RegistryVersion,
     /// The WIP-107 Billing Contract; `None` disables billing registrations.
     pub billing: Option<Arc<Billing>>,
-    /// How long a billing registration's authorization must stay valid when accepted: the
+    /// How long a registration's authorization must stay valid when accepted: the
     /// longest it can stay queued, until the orphan sweeper fails it, plus time for inclusion.
-    pub billing_min_validity_secs: u64,
+    pub registration_min_validity_secs: u64,
     pub tracker: RequestTracker,
     pub batcher: BatcherHandle,
     pub root_cache: Cache<U256, U256>,

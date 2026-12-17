@@ -39,7 +39,7 @@ Use `createAccounts` for one or more enrollments. Both unsigned selectors revert
 CreateAccount(address recoveryAddress,address[] authenticatorAddresses,uint256[] authenticatorPubkeys,uint256 offchainSignerCommitment,uint64 validUntil)
 ```
 
-Use the zero address for no recovery agent. The ordered arrays specify the slots. Provide one ECDSA signature per management address in that order. Sign a short deadline in Unix seconds. The SDK uses one hour. A new deadline requires new signatures. The registry consumes the digest once, even if recovery later releases the address. Reuse an identical request for retries. Each enrollment is independent of its relayer and position in a batch.
+Use the zero address for no recovery agent. The ordered arrays specify the slots. Provide one ECDSA signature per management address in that order. Sign a short deadline in Unix seconds. The SDK uses one hour. The gateway requires enough remaining time for queueing and transaction inclusion. A new deadline requires new signatures. The registry consumes the digest once, even if recovery later releases the address. Reuse an identical request for retries. Each enrollment is independent of its relayer and position in a batch.
 
 #### Rollout
 
