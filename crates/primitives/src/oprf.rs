@@ -77,12 +77,12 @@ pub enum OprfModule {
     CredentialBlindingFactor,
     /// Oprf module for generating internal nullifiers for sessions proofs and the `session_id_r_seed`
     Session,
-    /// [`Self::Nullifier`], authenticated with a [`NullifierOprfRequestAuthV2`].
-    NullifierV2,
-    /// [`Self::CredentialBlindingFactor`], authenticated with a V2 auth.
-    CredentialBlindingFactorV2,
-    /// [`Self::Session`], authenticated with a [`SessionOprfRequestAuthV2`].
-    SessionV2,
+    /// [`Self::Nullifier`], authenticated with a [`NullifierOprfRequestAuthProveKit`].
+    NullifierProveKit,
+    /// [`Self::CredentialBlindingFactor`], authenticated with a [`CredentialBlindingFactorOprfRequestAuthProveKit`].
+    CredentialBlindingFactorProveKit,
+    /// [`Self::Session`], authenticated with a [`SessionOprfRequestAuthProveKit`].
+    SessionProveKit,
 }
 
 /// Additional data needed to reconstruct the message covered by an RP signature.
@@ -147,9 +147,11 @@ impl std::fmt::Display for OprfModule {
             Self::Nullifier => write!(f, "nullifier"),
             Self::CredentialBlindingFactor => write!(f, "credential_blinding_factor"),
             Self::Session => write!(f, "session"),
-            Self::NullifierV2 => write!(f, "nullifier_v2"),
-            Self::CredentialBlindingFactorV2 => write!(f, "credential_blinding_factor_v2"),
-            Self::SessionV2 => write!(f, "session_v2"),
+            Self::NullifierProveKit => write!(f, "nullifier_provekit"),
+            Self::CredentialBlindingFactorProveKit => {
+                write!(f, "credential_blinding_factor_provekit")
+            }
+            Self::SessionProveKit => write!(f, "session_provekit"),
         }
     }
 }
@@ -219,13 +221,11 @@ pub struct CredentialBlindingFactorOprfRequestAuthV1 {
     pub issuer_schema_id: u64,
 }
 
-/// OPRF nullifier request auth with a Groth16 and a ProveKit query proof over the same inputs.
+/// OPRF nullifier request auth with a ProveKit query proof.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct NullifierOprfRequestAuthV2 {
-    /// The Groth16 query proof.
-    pub groth16_proof: Proof<Bn254>,
+pub struct NullifierOprfRequestAuthProveKit {
     /// The ProveKit (Noir) query proof.
-    pub provekit_proof: provekit_common::WhirR1CSProof,
+    pub proof: provekit_common::WhirR1CSProof,
     /// The action
     #[serde(with = "ark_serde_compat::field")]
     pub action: ark_babyjubjub::Fq,
@@ -242,19 +242,17 @@ pub struct NullifierOprfRequestAuthV2 {
     /// The `rp_id`
     pub rp_id: RpId,
     /// How the RP authorized the request.
-    pub rp_auth: RpAuthV2,
+    pub rp_auth: RpAuth,
     /// The RP-signed action and scope of a WIP-107 billing query, whose action is the unsigned `billingAction`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing: Option<BillingVerification>,
 }
 
-/// OPRF session request auth with a Groth16 and a ProveKit query proof over the same inputs.
+/// OPRF session request auth with a ProveKit query proof.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct SessionOprfRequestAuthV2 {
-    /// The Groth16 query proof.
-    pub groth16_proof: Proof<Bn254>,
+pub struct SessionOprfRequestAuthProveKit {
     /// The ProveKit (Noir) query proof.
-    pub provekit_proof: provekit_common::WhirR1CSProof,
+    pub proof: provekit_common::WhirR1CSProof,
     /// The session action or session seed.
     #[serde(with = "ark_serde_compat::field")]
     pub action: ark_babyjubjub::Fq,
@@ -271,16 +269,16 @@ pub struct SessionOprfRequestAuthV2 {
     /// The `rp_id`
     pub rp_id: RpId,
     /// How the RP authorized the request.
-    pub rp_auth: RpAuthV2,
+    pub rp_auth: RpAuth,
     /// The action the RP signed, on session-seed queries of uniqueness and embedding similarity requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signed_action: Option<SessionSignedAction>,
 }
 
-/// How the RP authorized a V2 nullifier or session request.
+/// How the RP authorized a ProveKit nullifier or session request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RpAuthV2 {
+pub enum RpAuth {
     /// An EOA-backed RP's signature on the request, see `compute_rp_signature_msg`.
     Eoa {
         /// The RP's signature.
@@ -313,13 +311,11 @@ pub enum SessionSignedAction {
     EmbeddingSimilarity(FieldElement),
 }
 
-/// OPRF credential blinding factor request auth with a Groth16 and a ProveKit query proof.
+/// OPRF credential blinding factor request auth with a ProveKit query proof.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct CredentialBlindingFactorOprfRequestAuthV2 {
-    /// The Groth16 query proof.
-    pub groth16_proof: Proof<Bn254>,
+pub struct CredentialBlindingFactorOprfRequestAuthProveKit {
     /// The ProveKit (Noir) query proof.
-    pub provekit_proof: provekit_common::WhirR1CSProof,
+    pub proof: provekit_common::WhirR1CSProof,
     /// The action
     #[serde(with = "ark_serde_compat::field")]
     pub action: ark_babyjubjub::Fq,
@@ -939,12 +935,12 @@ mod tests {
                 "credential_blinding_factor",
             ),
             (OprfModule::Session, "session"),
-            (OprfModule::NullifierV2, "nullifier_v2"),
+            (OprfModule::NullifierProveKit, "nullifier_provekit"),
             (
-                OprfModule::CredentialBlindingFactorV2,
-                "credential_blinding_factor_v2",
+                OprfModule::CredentialBlindingFactorProveKit,
+                "credential_blinding_factor_provekit",
             ),
-            (OprfModule::SessionV2, "session_v2"),
+            (OprfModule::SessionProveKit, "session_provekit"),
         ];
         for (module, route) in routes {
             assert_eq!(module.to_string(), route);
@@ -981,18 +977,17 @@ mod tests {
             .expect("valid test proof")
     }
 
-    fn test_auth_v2() -> NullifierOprfRequestAuthV2 {
+    fn test_auth_provekit() -> NullifierOprfRequestAuthProveKit {
         let v1 = test_auth(None);
-        NullifierOprfRequestAuthV2 {
-            groth16_proof: v1.proof,
-            provekit_proof: test_provekit_proof(),
+        NullifierOprfRequestAuthProveKit {
+            proof: test_provekit_proof(),
             action: v1.action,
             nonce: v1.nonce,
             merkle_root: v1.merkle_root,
             created_at: v1.created_at,
             expires_at: v1.expires_at,
             rp_id: v1.rp_id,
-            rp_auth: RpAuthV2::Wip101 {
+            rp_auth: RpAuth::Wip101 {
                 data: Bytes::from(vec![9, 9]),
             },
             billing: Some(BillingVerification {
@@ -1002,18 +997,17 @@ mod tests {
         }
     }
 
-    fn test_session_auth_v2() -> SessionOprfRequestAuthV2 {
+    fn test_session_auth_provekit() -> SessionOprfRequestAuthProveKit {
         let v1 = test_auth(None);
-        SessionOprfRequestAuthV2 {
-            groth16_proof: v1.proof,
-            provekit_proof: test_provekit_proof(),
+        SessionOprfRequestAuthProveKit {
+            proof: test_provekit_proof(),
             action: v1.action,
             nonce: v1.nonce,
             merkle_root: v1.merkle_root,
             created_at: v1.created_at,
             expires_at: v1.expires_at,
             rp_id: v1.rp_id,
-            rp_auth: RpAuthV2::Eoa {
+            rp_auth: RpAuth::Eoa {
                 signature: alloy_primitives::Signature::new(
                     U256::from(1u64),
                     U256::from(2u64),
@@ -1026,10 +1020,9 @@ mod tests {
         }
     }
 
-    fn test_blinding_auth_v2() -> CredentialBlindingFactorOprfRequestAuthV2 {
-        CredentialBlindingFactorOprfRequestAuthV2 {
-            groth16_proof: test_proof(),
-            provekit_proof: test_provekit_proof(),
+    fn test_blinding_auth_provekit() -> CredentialBlindingFactorOprfRequestAuthProveKit {
+        CredentialBlindingFactorOprfRequestAuthProveKit {
+            proof: test_provekit_proof(),
             action: ark_babyjubjub::Fq::from(0u64),
             nonce: ark_babyjubjub::Fq::from(0u64),
             merkle_root: ark_babyjubjub::Fq::from(3u64),
@@ -1044,15 +1037,14 @@ mod tests {
     }
 
     #[test]
-    fn auth_v2_roundtrips_in_json_and_cbor() {
-        let auth = test_auth_v2();
-        let json: NullifierOprfRequestAuthV2 =
+    fn auth_provekit_roundtrips_in_json_and_cbor() {
+        let auth = test_auth_provekit();
+        let json: NullifierOprfRequestAuthProveKit =
             serde_json::from_str(&serde_json::to_string(&auth).unwrap()).unwrap();
-        let from_cbor: NullifierOprfRequestAuthV2 =
+        let from_cbor: NullifierOprfRequestAuthProveKit =
             ciborium::from_reader(cbor(&auth).as_slice()).unwrap();
         for parsed in [json, from_cbor] {
-            assert_eq!(parsed.groth16_proof, auth.groth16_proof);
-            assert_eq!(parsed.provekit_proof, auth.provekit_proof);
+            assert_eq!(parsed.proof, auth.proof);
             assert_eq!(parsed.action, auth.action);
             assert_eq!(parsed.nonce, auth.nonce);
             assert_eq!(parsed.merkle_root, auth.merkle_root);
@@ -1063,28 +1055,26 @@ mod tests {
             assert_eq!(parsed.billing, auth.billing);
         }
 
-        let auth = test_session_auth_v2();
-        let json: SessionOprfRequestAuthV2 =
+        let auth = test_session_auth_provekit();
+        let json: SessionOprfRequestAuthProveKit =
             serde_json::from_str(&serde_json::to_string(&auth).unwrap()).unwrap();
-        let from_cbor: SessionOprfRequestAuthV2 =
+        let from_cbor: SessionOprfRequestAuthProveKit =
             ciborium::from_reader(cbor(&auth).as_slice()).unwrap();
         for parsed in [json, from_cbor] {
-            assert_eq!(parsed.groth16_proof, auth.groth16_proof);
-            assert_eq!(parsed.provekit_proof, auth.provekit_proof);
+            assert_eq!(parsed.proof, auth.proof);
             assert_eq!(parsed.action, auth.action);
             assert_eq!(parsed.rp_id, auth.rp_id);
             assert_eq!(parsed.rp_auth, auth.rp_auth);
             assert_eq!(parsed.signed_action, auth.signed_action);
         }
 
-        let auth = test_blinding_auth_v2();
-        let json: CredentialBlindingFactorOprfRequestAuthV2 =
+        let auth = test_blinding_auth_provekit();
+        let json: CredentialBlindingFactorOprfRequestAuthProveKit =
             serde_json::from_str(&serde_json::to_string(&auth).unwrap()).unwrap();
-        let from_cbor: CredentialBlindingFactorOprfRequestAuthV2 =
+        let from_cbor: CredentialBlindingFactorOprfRequestAuthProveKit =
             ciborium::from_reader(cbor(&auth).as_slice()).unwrap();
         for parsed in [json, from_cbor] {
-            assert_eq!(parsed.groth16_proof, auth.groth16_proof);
-            assert_eq!(parsed.provekit_proof, auth.provekit_proof);
+            assert_eq!(parsed.proof, auth.proof);
             assert_eq!(parsed.action, auth.action);
             assert_eq!(parsed.nonce, auth.nonce);
             assert_eq!(parsed.merkle_root, auth.merkle_root);
@@ -1092,16 +1082,14 @@ mod tests {
         }
     }
 
-    /// A V2 auth must carry both proofs; a V1 payload is not a V2 one.
+    /// A ProveKit auth must carry its proof; a V1 payload, whose proof is Groth16, is not one.
     #[test]
-    fn auth_v2_rejects_a_missing_proof_and_v1_payloads() {
-        let full = serde_json::to_value(test_auth_v2()).unwrap();
+    fn auth_provekit_rejects_a_missing_proof_and_v1_payloads() {
+        let full = serde_json::to_value(test_auth_provekit()).unwrap();
         let mut payloads = Vec::new();
-        for missing in ["groth16_proof", "provekit_proof"] {
-            let mut payload = full.clone();
-            payload.as_object_mut().unwrap().remove(missing);
-            payloads.push(payload);
-        }
+        let mut payload = full.clone();
+        payload.as_object_mut().unwrap().remove("proof");
+        payloads.push(payload);
         payloads.push(serde_json::to_value(test_auth(None)).unwrap());
         let mut payload = full.clone();
         payload.as_object_mut().unwrap().remove("rp_auth");
@@ -1111,25 +1099,32 @@ mod tests {
         payloads.push(payload);
 
         for payload in payloads {
-            assert!(serde_json::from_value::<NullifierOprfRequestAuthV2>(payload.clone()).is_err());
             assert!(
-                ciborium::from_reader::<NullifierOprfRequestAuthV2, _>(cbor(&payload).as_slice())
+                serde_json::from_value::<NullifierOprfRequestAuthProveKit>(payload.clone())
                     .is_err()
+            );
+            assert!(
+                ciborium::from_reader::<NullifierOprfRequestAuthProveKit, _>(
+                    cbor(&payload).as_slice()
+                )
+                .is_err()
             );
         }
 
-        let full = serde_json::to_value(test_blinding_auth_v2()).unwrap();
-        for missing in ["groth16_proof", "provekit_proof"] {
-            let mut payload = full.clone();
-            payload.as_object_mut().unwrap().remove(missing);
+        let full = serde_json::to_value(test_blinding_auth_provekit()).unwrap();
+        let mut blinding_v1 = full.clone();
+        blinding_v1["proof"] = serde_json::to_value(test_proof()).unwrap();
+        let mut missing_proof = full;
+        missing_proof.as_object_mut().unwrap().remove("proof");
+        for payload in [missing_proof, blinding_v1] {
             assert!(
-                serde_json::from_value::<CredentialBlindingFactorOprfRequestAuthV2>(
+                serde_json::from_value::<CredentialBlindingFactorOprfRequestAuthProveKit>(
                     payload.clone()
                 )
                 .is_err()
             );
             assert!(
-                ciborium::from_reader::<CredentialBlindingFactorOprfRequestAuthV2, _>(
+                ciborium::from_reader::<CredentialBlindingFactorOprfRequestAuthProveKit, _>(
                     cbor(&payload).as_slice()
                 )
                 .is_err()
