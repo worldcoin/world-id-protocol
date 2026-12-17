@@ -2,11 +2,12 @@ use crate::error::{IndexerErrorBody, IndexerErrorResponse};
 use axum::{Json, Router, middleware::from_fn, response::IntoResponse};
 use utoipa::OpenApi;
 use world_id_primitives::api_types::{
-    AccountInclusionProofSchema, IndexerAuthenticatorPubkeysResponse,
+    AccountEnrollment, AccountInclusionProofSchema, IndexerAuthenticatorPubkeysResponse,
     IndexerAuthenticatorsResponse, IndexerBilledRpsResponse, IndexerBillingCapacityResponse,
-    IndexerPackedAccountRequest, IndexerPackedAccountResponse, IndexerPendingRecoveryAgentResponse,
-    IndexerQueryRequest, IndexerRecoveryAgentResponse, IndexerSignatureNonceResponse,
-    IndexerVerifyInputs, IndexerVerifyRequest, IndexerVerifyResponse,
+    IndexerEnrollmentResponse, IndexerPackedAccountRequest, IndexerPackedAccountResponse,
+    IndexerPendingRecoveryAgentResponse, IndexerQueryRequest, IndexerRecoveryAgentResponse,
+    IndexerSignatureNonceResponse, IndexerVerifyInputs, IndexerVerifyRequest,
+    IndexerVerifyResponse,
 };
 use world_id_services_common::V1RecoveryAgentMethodsDeprecationLayer;
 
@@ -15,6 +16,7 @@ mod get_authenticator_pubkeys;
 mod get_authenticators;
 mod get_billed_rps;
 mod get_billing_capacity;
+mod get_enrollment;
 mod get_packed_account;
 mod get_pending_recovery_agent;
 mod get_recovery_agent;
@@ -28,6 +30,7 @@ mod verify;
     paths(
         get_authenticator_pubkeys::handler,
         get_authenticators::handler,
+        get_enrollment::handler,
         get_billed_rps::handler,
         get_billing_capacity::handler,
         get_packed_account::handler,
@@ -40,6 +43,8 @@ mod verify;
     components(schemas(
         IndexerAuthenticatorPubkeysResponse,
         IndexerAuthenticatorsResponse,
+        AccountEnrollment,
+        IndexerEnrollmentResponse,
         IndexerBilledRpsResponse,
         IndexerBillingCapacityResponse,
         IndexerPackedAccountRequest,
@@ -79,6 +84,7 @@ pub(crate) fn handler(state: AppState, request_timeout_secs: u64) -> Router {
             "/authenticators",
             axum::routing::post(get_authenticators::handler),
         )
+        .route("/enrollment", axum::routing::post(get_enrollment::handler))
         .route(
             "/packed-account",
             axum::routing::post(get_packed_account::handler),

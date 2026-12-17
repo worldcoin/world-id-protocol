@@ -13,8 +13,9 @@ use crate::{
     api_types::{
         AccountInclusionProof, GatewayRequestState, IndexerAuthenticatorPubkeysResponse,
         IndexerAuthenticatorsResponse, IndexerBilledRpsResponse, IndexerBillingCapacityResponse,
-        IndexerErrorCode, IndexerPackedAccountRequest, IndexerPackedAccountResponse,
-        IndexerQueryRequest, IndexerSignatureNonceResponse, ServiceApiError,
+        IndexerEnrollmentResponse, IndexerErrorCode, IndexerPackedAccountRequest,
+        IndexerPackedAccountResponse, IndexerQueryRequest, IndexerSignatureNonceResponse,
+        ServiceApiError,
     },
     service_client::{ServiceClient, ServiceKind, default_http_client},
 };
@@ -271,6 +272,53 @@ impl Authenticator {
         InitializingAuthenticator::new(seed, config, recovery_address, gateway_client).await
     }
 
+    /// Verify that this seed created the account with the expected recovery address and still
+    /// controls its current slot. Later authorized changes to other keys or recovery are allowed.
+    /// Use this before adopting an existing registration during onboarding. An authenticator
+    /// added to someone else's enrollment must use the trusted leaf-index initialization flow.
+    ///
+    /// # Errors
+    /// Returns an error if the enrollment is unavailable, inconsistent or belongs to another key.
+    pub async fn verify_enrollment(
+        &self,
+        recovery_address: Option<Address>,
+    ) -> Result<(), AuthenticatorError> {
+        let response: IndexerEnrollmentResponse = self
+            .indexer_client
+            .post_json(
+                self.config.indexer_url(),
+                "/enrollment",
+                &IndexerQueryRequest {
+                    leaf_index: self.leaf_index(),
+                },
+            )
+            .await?;
+        let original = response.original;
+        let mut initial_keys = AuthenticatorPublicKeySet::default();
+        initial_keys.try_push(self.offchain_pubkey())?;
+        let commitment: U256 = initial_keys.leaf_hash().into();
+        if original.recovery_address != recovery_address.unwrap_or_default()
+            || original.authenticator_addresses != [self.onchain_address()]
+            || original.authenticator_pubkeys != [self.offchain_pubkey_compressed()?]
+            || original.offchain_signer_commitment != commitment
+        {
+            return Err(AuthenticatorError::EnrollmentMismatch);
+        }
+
+        let current = AccountAuthenticators::try_from(response.current)?;
+        let slot = self.pubkey_id().to::<usize>();
+        if U256::from(current.recovery_counter()) != self.recovery_counter()
+            || current.addresses().get(slot) != Some(&Some(self.onchain_address()))
+            || !current
+                .key_set()
+                .get(slot)
+                .is_some_and(|key| key.pk == self.offchain_pubkey().pk)
+        {
+            return Err(AuthenticatorError::EnrollmentMismatch);
+        }
+        Ok(())
+    }
+
     /// Initializes (if the World ID already exists in the registry) or registers a new World ID.
     ///
     /// The registration process is asynchronous and may take some time. This method will block
@@ -290,7 +338,10 @@ impl Authenticator {
         zk_artifact_source: Arc<dyn ZkArtifactSource>,
     ) -> Result<Self, AuthenticatorError> {
         match Self::init(seed, config.clone(), Arc::clone(&zk_artifact_source)).await {
-            Ok(authenticator) => Ok(authenticator),
+            Ok(authenticator) => {
+                authenticator.verify_enrollment(recovery_address).await?;
+                Ok(authenticator)
+            }
             Err(AuthenticatorError::AccountDoesNotExist) => {
                 let gateway_client = ServiceClient::new(
                     default_http_client()?,
@@ -1364,6 +1415,92 @@ mod tests {
         assert!(matches!(
             result,
             Err(AuthenticatorError::AccountDoesNotExist)
+        ));
+    }
+
+    #[tokio::test]
+    async fn verifies_original_enrollment_and_current_membership_independently() {
+        let mut server = mockito::Server::new_async().await;
+        let current = [
+            Some((test_pubkey(1), ADMIN)),
+            Some((own_pubkey(), own_address())),
+        ];
+        let auth = authenticator_on(&current, config_with_indexer(server.url()));
+        let mut original = authenticators_body(&[Some((own_pubkey(), own_address()))], 0);
+        original["recovery_address"] = serde_json::json!(Address::ZERO);
+        let valid =
+            serde_json::json!({"original": original, "current": authenticators_body(&current, 3)});
+        let mut cases = vec![valid.clone()];
+        for (field, value) in [
+            ("recovery_address", serde_json::json!(ADMIN)),
+            (
+                "authenticator_addresses",
+                serde_json::json!([own_address(), ADMIN]),
+            ),
+            ("authenticator_pubkeys", serde_json::json!(["0x1"])),
+            ("offchain_signer_commitment", serde_json::json!("0x1")),
+        ] {
+            let mut mismatch = valid.clone();
+            mismatch["original"][field] = value;
+            cases.push(mismatch);
+        }
+        for state in [
+            authenticators_body(&current, 4),
+            authenticators_body(&[None, Some((test_pubkey(1), own_address()))], 3),
+            authenticators_body(&[None, Some((own_pubkey(), ADMIN))], 3),
+        ] {
+            cases.push(serde_json::json!({"original": original, "current": state}));
+        }
+        for (i, body) in cases.into_iter().enumerate() {
+            let response = server
+                .mock("POST", "/enrollment")
+                .match_body(mockito::Matcher::Json(
+                    serde_json::json!({"leaf_index":"0x2a"}),
+                ))
+                .with_header("content-type", "application/json")
+                .with_body(body.to_string())
+                .expect(1)
+                .create_async()
+                .await;
+            let result = auth.verify_enrollment(None).await;
+            if i == 0 {
+                result.unwrap();
+            } else {
+                assert!(
+                    matches!(result, Err(AuthenticatorError::EnrollmentMismatch)),
+                    "{i}: {result:?}"
+                );
+            }
+            response.assert_async().await;
+            response.remove_async().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn init_or_register_does_not_adopt_an_unverified_account() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut server = mockito::Server::new_async().await;
+        let _packed = server
+            .mock("POST", "/packed-account")
+            .with_header("content-type", "application/json")
+            .with_body(r#"{"packed_account_data":"0x2a"}"#)
+            .create_async()
+            .await;
+        let _unavailable = server
+            .mock("POST", "/enrollment")
+            .with_status(404)
+            .create_async()
+            .await;
+        let result = Authenticator::init_or_register(
+            &SEED,
+            config_with_indexer(server.url()),
+            None,
+            dummy_zk_artifact_source(),
+        )
+        .await;
+        assert!(matches!(
+            result,
+            Err(AuthenticatorError::IndexerError { .. })
         ));
     }
 

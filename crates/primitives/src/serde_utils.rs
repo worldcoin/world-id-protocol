@@ -271,6 +271,27 @@ pub mod hex_signature {
     }
 }
 
+/// Ordered list of hex-encoded management signatures.
+pub mod hex_signatures {
+    use alloy_primitives::Signature;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    /// Serialize each signature in the same format as a single management signature.
+    pub fn serialize<S: Serializer>(sigs: &[Signature], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(sigs.iter().map(ToString::to_string))
+    }
+
+    /// Parse each signature, retaining its position in the enrollment.
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<Signature>, D::Error> {
+        Vec::<String>::deserialize(deserializer)?
+            .into_iter()
+            .map(|s| s.parse().map_err(D::Error::custom))
+            .collect()
+    }
+}
+
 /// Serializes an optional byte array as a `0x`-prefixed hex string if using a human-readable serializer
 pub mod hex_bytes_opt {
     use serde::{Deserialize, Deserializer, Serializer, de::Error as _};

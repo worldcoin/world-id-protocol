@@ -34,7 +34,7 @@ async fn test_authenticator_registration() {
     let deployer = anvil.signer(0).unwrap();
 
     let registry_address = anvil
-        .deploy_world_id_registry_v2(deployer.clone())
+        .deploy_world_id_registry_v3(deployer.clone())
         .await
         .unwrap();
 
@@ -42,7 +42,7 @@ async fn test_authenticator_registration() {
     let signer_args = SignerArgs::from_wallet(hex::encode(deployer.to_bytes()));
     let gateway_config = GatewayConfig {
         registry_addr: registry_address,
-        registry_version: RegistryVersion::V2,
+        registry_version: RegistryVersion::V3,
         billing_addr: None,
         provider: world_id_gateway::ProviderArgs {
             http: vec![anvil.endpoint().parse().unwrap()],

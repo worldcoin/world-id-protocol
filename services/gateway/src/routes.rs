@@ -44,11 +44,11 @@ use moka::future::Cache;
 use tokio::sync::{Mutex, mpsc};
 use utoipa::OpenApi;
 use world_id_primitives::api_types::{
-    CancelRecoveryAgentUpdateRequest, CreateAccountRequest, ExecuteRecoveryAgentUpdateRequest,
-    GatewayErrorCode, GatewayRequestKind, GatewayRequestState, GatewayStatusResponse,
-    HealthResponse, InsertAuthenticatorRequest, IsValidRootQuery, IsValidRootResponse,
-    RecoverAccountRequest, RemoveAuthenticatorRequest, UpdateAuthenticatorRequest,
-    UpdateRecoveryAgentRequest,
+    CancelRecoveryAgentUpdateRequest, CreateAccountRequest, EnrollmentAuthorization,
+    ExecuteRecoveryAgentUpdateRequest, GatewayErrorCode, GatewayRequestKind, GatewayRequestState,
+    GatewayStatusResponse, HealthResponse, InsertAuthenticatorRequest, IsValidRootQuery,
+    IsValidRootResponse, RecoverAccountRequest, RemoveAuthenticatorRequest,
+    UpdateAuthenticatorRequest, UpdateRecoveryAgentRequest,
 };
 use world_id_registries::{
     world_id::WorldIdRegistry::WorldIdRegistryInstance, world_id_billing::WorldIdBilling,
@@ -142,7 +142,7 @@ pub(crate) async fn build_app(
         batch_policy_config.clone(),
         base_fee_cache.clone(),
         tx_send_lock.clone(),
-        CreateStrategy,
+        CreateStrategy(registry_version),
     );
     tokio::spawn(runner.run());
 
@@ -429,6 +429,7 @@ async fn _doc_is_valid_root(_: State<AppState>, _: axum::extract::Query<IsValidR
         IsValidRootQuery,
         IsValidRootResponse,
         CreateAccountRequest,
+        EnrollmentAuthorization,
         UpdateAuthenticatorRequest,
         InsertAuthenticatorRequest,
         RemoveAuthenticatorRequest,

@@ -38,6 +38,23 @@ pub struct CreateAccountRequest {
     #[serde(with = "hex_u256")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
     pub offchain_signer_commitment: U256,
+    /// Required for V3. Omitted by legacy clients during the registry rollout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization: Option<EnrollmentAuthorization>,
+}
+
+/// Approval of the complete enrollment by each management key, in address order.
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EnrollmentAuthorization {
+    /// Fresh signer-selected nonce, independent of the leaf's account operation nonce.
+    #[serde(with = "hex_u256")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub nonce: U256,
+    /// EIP-712 signatures over the same enrollment.
+    #[serde(with = "crate::serde_utils::hex_signatures")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>, format = "hex"))]
+    pub signatures: Vec<Signature>,
 }
 
 /// The request to update an authenticator.
@@ -633,6 +650,36 @@ pub struct IndexerAuthenticatorPubkeysResponse {
 
     /// The commitment to all the authenticator pubkeys. This commitment is
     /// stored in the `WorldIDRegistry`.
+    #[serde(with = "hex_u256")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub offchain_signer_commitment: U256,
+}
+
+/// The immutable enrollment and the current key slots for the same leaf.
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct IndexerEnrollmentResponse {
+    /// The fields emitted by AccountCreated.
+    pub original: AccountEnrollment,
+    /// The current registered authenticators after any subsequent changes.
+    pub current: IndexerAuthenticatorsResponse,
+}
+
+/// Original contents of a registry AccountCreated event.
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct AccountEnrollment {
+    /// Recovery agent at creation, or the zero address.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub recovery_address: Address,
+    /// Management addresses in registration order.
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>, format = "hex"))]
+    pub authenticator_addresses: Vec<Address>,
+    /// Original compressed public keys in registration order.
+    #[serde(with = "hex_u256_vec")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Vec<String>, format = "hex"))]
+    pub authenticator_pubkeys: Vec<U256>,
+    /// Commitment inserted into the tree at creation.
     #[serde(with = "hex_u256")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
     pub offchain_signer_commitment: U256,

@@ -70,6 +70,7 @@ async fn redis_integration() {
 
     // Create a test request
     let body = world_id_primitives::api_types::CreateAccountRequest {
+        authorization: None,
         recovery_address: Some(wallet_addr),
         authenticator_addresses: vec![address!("0x1111111111111111111111111111111111111111")],
         authenticator_pubkeys: vec![authenticator_pubkey(100)],

@@ -4,6 +4,7 @@ use core::fmt;
 use futures_util::{Stream, StreamExt as _};
 use sqlx::{Postgres, Row, postgres::PgRow, types::Json};
 use tracing::instrument;
+use world_id_primitives::api_types::AccountEnrollment;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct AccountLatestEventId {
@@ -124,6 +125,29 @@ where
         .await?;
 
         result.map(|row| Self::map_account(&row)).transpose()
+    }
+
+    /// Read the original enrollment and current account in one snapshot, including during reorgs.
+    pub async fn get_enrollment(
+        self,
+        leaf_index: u64,
+    ) -> DBResult<Option<(AccountEnrollment, Account)>> {
+        let row = sqlx::query(
+            r#"
+                SELECT a.*, e.event_data AS original
+                FROM accounts a
+                JOIN world_id_registry_events e ON e.leaf_index = a.leaf_index
+                WHERE a.leaf_index = $1 AND e.event_type = 'account_created'
+            "#,
+        )
+        .bind(leaf_index as i64)
+        .fetch_optional(self.executor)
+        .await?;
+        row.map(|row| {
+            let Json(original) = row.try_get::<Json<AccountEnrollment>, _>("original")?;
+            Ok((original, Self::map_account(&row)?))
+        })
+        .transpose()
     }
 
     /// Returns the number of recoveries observed for `leaf_index`, or `None` if the account is

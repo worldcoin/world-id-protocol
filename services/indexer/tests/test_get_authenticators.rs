@@ -97,6 +97,42 @@ async fn test_get_authenticators_returns_slots_from_one_account_state() {
         serde_json::json!([auth_addr.to_checksum(None)])
     );
 
+    let enrollment = client
+        .post("http://127.0.0.1:8110/enrollment")
+        .json(&serde_json::json!({ "leaf_index": "0x1" }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(enrollment["current"], json);
+    assert_eq!(
+        enrollment["original"]["recovery_address"],
+        helpers::common::RECOVERY_ADDRESS.to_checksum(None)
+    );
+    for field in [
+        "authenticator_addresses",
+        "authenticator_pubkeys",
+        "offchain_signer_commitment",
+    ] {
+        assert_eq!(enrollment["original"][field], json[field]);
+    }
+    for (leaf, status) in [
+        ("0x0", StatusCode::BAD_REQUEST),
+        ("0x2", StatusCode::NOT_FOUND),
+    ] {
+        let response = client
+            .post("http://127.0.0.1:8110/enrollment")
+            .json(&serde_json::json!({ "leaf_index": leaf }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+
     let resp = client
         .post("http://127.0.0.1:8110/authenticators")
         .json(&serde_json::json!({ "leaf_index": "0x2" }))

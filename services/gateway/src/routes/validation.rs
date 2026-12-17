@@ -20,9 +20,10 @@ use world_id_primitives::{
 };
 use world_id_registries::{
     world_id::{
-        CancelRecoveryAgentUpdateTypedData, InitiateRecoveryAgentUpdateTypedData,
-        InsertAuthenticatorTypedData, RecoverAccountTypedData, RemoveAuthenticatorTypedData,
-        UpdateAuthenticatorTypedData, WorldIdRegistryV2::WorldIdRegistryV2Instance,
+        CancelRecoveryAgentUpdateTypedData, CreateAccountTypedData,
+        InitiateRecoveryAgentUpdateTypedData, InsertAuthenticatorTypedData,
+        RecoverAccountTypedData, RemoveAuthenticatorTypedData, UpdateAuthenticatorTypedData,
+        WorldIdRegistryV2::WorldIdRegistryV2Instance,
     },
     world_id_billing::{IWorldIDBilling, WorldIdBilling},
 };
@@ -71,7 +72,7 @@ pub(crate) trait RequestValidation: Sized + Sync {
     ///
     /// This produces the ABI-encoded calldata that can be used for both
     /// simulation and actual transaction submission.
-    fn calldata(&self, registry: &Registry) -> Bytes;
+    fn calldata(&self, registry: &Registry, version: RegistryVersion) -> Bytes;
 
     /// Full validation: pre-flight checks (including signature verification), contract simulation,
     /// and returns the already-encoded calldata for submission.
@@ -89,7 +90,7 @@ pub(crate) trait RequestValidation: Sized + Sync {
             };
 
             self.pre_flight(pre_flight_ctx)?;
-            let calldata = self.calldata(registry);
+            let calldata = self.calldata(registry, ctx.registry_version);
             simulate_calldata(registry, &calldata).await?;
             Ok(calldata)
         }
@@ -167,8 +168,7 @@ fn ensure_valid_authenticator_pubkey(
 // =============================================================================
 
 impl RequestValidation for CreateAccountRequest {
-    fn pre_flight(&self, _ctx: PreFlightContext) -> Result<(), GatewayErrorResponse> {
-        // CreateAccountRequest has no signature to verify
+    fn pre_flight(&self, ctx: PreFlightContext) -> Result<(), GatewayErrorResponse> {
         if self.authenticator_addresses.len() > MAX_AUTHENTICATORS as usize {
             return Err(GatewayErrorResponse::bad_request_message(format!(
                 "authenticators cannot be more than {MAX_AUTHENTICATORS}"
@@ -197,17 +197,40 @@ impl RequestValidation for CreateAccountRequest {
         for (index, pubkey) in self.authenticator_pubkeys.iter().enumerate() {
             ensure_valid_authenticator_pubkey(&format!("authenticator_pubkeys[{index}]"), *pubkey)?;
         }
+        let Some(auth) = &self.authorization else {
+            if ctx.registry_version == RegistryVersion::V3 {
+                return Err(GatewayErrorResponse::bad_request_message(
+                    "missing enrollment authorization".into(),
+                ));
+            }
+            return Ok(());
+        };
+        if auth.signatures.len() != self.authenticator_addresses.len() {
+            return Err(GatewayErrorResponse::bad_request_message(
+                "one signature per authenticator is required".into(),
+            ));
+        }
+        let enrollment = CreateAccountTypedData {
+            recoveryAddress: self.recovery_address.unwrap_or_default(),
+            authenticatorAddresses: self.authenticator_addresses.clone(),
+            authenticatorPubkeys: self.authenticator_pubkeys.clone(),
+            offchainSignerCommitment: self.offchain_signer_commitment,
+            nonce: auth.nonce,
+        };
+        for (signature, expected) in auth.signatures.iter().zip(&self.authenticator_addresses) {
+            if recover_signer(&enrollment, signature, ctx.chain_id, ctx.verifying_contract)?
+                != *expected
+            {
+                return Err(GatewayErrorResponse::bad_request_message(
+                    "invalid enrollment signature".into(),
+                ));
+            }
+        }
         Ok(())
     }
 
-    fn calldata(&self, registry: &Registry) -> Bytes {
-        registry
-            .createAccount(
-                self.recovery_address.unwrap_or_default(),
-                self.authenticator_addresses.clone(),
-                self.authenticator_pubkeys.clone(),
-                self.offchain_signer_commitment,
-            )
+    fn calldata(&self, registry: &Registry, version: RegistryVersion) -> Bytes {
+        crate::batcher::create_call(registry, version, std::iter::once(self))
             .calldata()
             .clone()
     }
@@ -265,7 +288,7 @@ impl RequestValidation for InsertAuthenticatorRequest {
         Ok(())
     }
 
-    fn calldata(&self, registry: &Registry) -> Bytes {
+    fn calldata(&self, registry: &Registry, _version: RegistryVersion) -> Bytes {
         registry
             .insertAuthenticator(
                 self.leaf_index,
@@ -288,7 +311,7 @@ impl RequestValidation for InsertAuthenticatorRequest {
 
 impl RequestValidation for UpdateAuthenticatorRequest {
     fn pre_flight(&self, ctx: PreFlightContext) -> Result<(), GatewayErrorResponse> {
-        if ctx.registry_version == RegistryVersion::V2 {
+        if ctx.registry_version != RegistryVersion::V1 {
             return Err(GatewayErrorResponse::new(
                 GatewayErrorCode::MethodNotAvailable,
                 "POST /update-authenticator is not supported on registry V2; use insert/remove instead."
@@ -349,7 +372,7 @@ impl RequestValidation for UpdateAuthenticatorRequest {
         Ok(())
     }
 
-    fn calldata(&self, registry: &Registry) -> Bytes {
+    fn calldata(&self, registry: &Registry, _version: RegistryVersion) -> Bytes {
         registry
             .updateAuthenticator(
                 self.leaf_index,
@@ -421,7 +444,7 @@ impl RequestValidation for RemoveAuthenticatorRequest {
         Ok(())
     }
 
-    fn calldata(&self, registry: &Registry) -> Bytes {
+    fn calldata(&self, registry: &Registry, _version: RegistryVersion) -> Bytes {
         let pubkey_id = self.pubkey_id.unwrap_or(0);
         let authenticator_pubkey = self.authenticator_pubkey.unwrap_or(U256::ZERO);
 
@@ -477,7 +500,7 @@ impl RequestValidation for UpdateRecoveryAgentRequest {
         Ok(())
     }
 
-    fn calldata(&self, registry: &Registry) -> Bytes {
+    fn calldata(&self, registry: &Registry, _version: RegistryVersion) -> Bytes {
         registry
             .initiateRecoveryAgentUpdate(
                 self.leaf_index,
@@ -523,7 +546,7 @@ impl RequestValidation for CancelRecoveryAgentUpdateRequest {
         Ok(())
     }
 
-    fn calldata(&self, registry: &Registry) -> Bytes {
+    fn calldata(&self, registry: &Registry, _version: RegistryVersion) -> Bytes {
         registry
             .cancelRecoveryAgentUpdate(
                 self.leaf_index,
@@ -552,7 +575,7 @@ impl RequestValidation for ExecuteRecoveryAgentUpdateRequest {
         Ok(())
     }
 
-    fn calldata(&self, registry: &Registry) -> Bytes {
+    fn calldata(&self, registry: &Registry, _version: RegistryVersion) -> Bytes {
         registry
             .executeRecoveryAgentUpdate(self.leaf_index)
             .calldata()
@@ -570,7 +593,7 @@ impl RequestValidation for UpdateRecoveryAgentV2Request {
         self.0.pre_flight(ctx)
     }
 
-    fn calldata(&self, registry: &Registry) -> Bytes {
+    fn calldata(&self, registry: &Registry, _version: RegistryVersion) -> Bytes {
         let v2 = WorldIdRegistryV2Instance::new(*registry.address(), registry.provider().clone());
         let inner = &self.0;
         v2.updateRecoveryAgent(
@@ -589,7 +612,7 @@ impl RequestValidation for RevertRecoveryAgentUpdateRequest {
         self.0.pre_flight(ctx)
     }
 
-    fn calldata(&self, registry: &Registry) -> Bytes {
+    fn calldata(&self, registry: &Registry, _version: RegistryVersion) -> Bytes {
         let v2 = WorldIdRegistryV2Instance::new(*registry.address(), registry.provider().clone());
         let inner = &self.0;
         v2.revertRecoveryAgentUpdate(
@@ -650,7 +673,7 @@ impl RequestValidation for RecoverAccountRequest {
         Ok(())
     }
 
-    fn calldata(&self, registry: &Registry) -> Bytes {
+    fn calldata(&self, registry: &Registry, _version: RegistryVersion) -> Bytes {
         let new_pubkey = self.new_authenticator_pubkey.unwrap_or(U256::ZERO);
 
         registry
@@ -722,7 +745,7 @@ impl RequestValidation for BillingRegistration {
         Ok(())
     }
 
-    fn calldata(&self, _registry: &Registry) -> Bytes {
+    fn calldata(&self, _registry: &Registry, _version: RegistryVersion) -> Bytes {
         billing_register_calldata(self)
     }
 
@@ -869,6 +892,7 @@ mod tests {
 
     fn create_account_request(authenticator_pubkeys: Vec<U256>) -> CreateAccountRequest {
         CreateAccountRequest {
+            authorization: None,
             recovery_address: None,
             authenticator_addresses: vec![
                 address!("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
@@ -889,6 +913,48 @@ mod tests {
             nonce: U256::ZERO,
             new_authenticator_pubkey,
         }
+    }
+
+    #[test]
+    fn v3_create_checks_every_signature_against_the_registry_domain() {
+        use world_id_primitives::api_types::EnrollmentAuthorization;
+        use world_id_registries::world_id::sign_create_account;
+
+        let signers = [PrivateKeySigner::random(), PrivateKeySigner::random()];
+        let ctx = pre_flight_context_for(RegistryVersion::V3);
+        let mut req = create_account_request(vec![valid_pubkey(1), valid_pubkey(2)]);
+        req.authenticator_addresses = signers.iter().map(|s| s.address()).collect();
+        assert!(req.pre_flight(ctx).is_err());
+        let data = CreateAccountTypedData {
+            recoveryAddress: Address::ZERO,
+            authenticatorAddresses: req.authenticator_addresses.clone(),
+            authenticatorPubkeys: req.authenticator_pubkeys.clone(),
+            offchainSignerCommitment: req.offchain_signer_commitment,
+            nonce: U256::from(42),
+        };
+        let signatures = signers
+            .iter()
+            .map(|s| sign_create_account(s, &data, &make_domain()).unwrap())
+            .collect();
+        req.authorization = Some(EnrollmentAuthorization {
+            nonce: data.nonce,
+            signatures,
+        });
+        req.pre_flight(ctx).unwrap();
+        assert!(
+            req.pre_flight(PreFlightContext {
+                verifying_contract: Address::ZERO,
+                ..ctx
+            })
+            .is_err()
+        );
+        req.recovery_address = Some(CONTRACT);
+        assert!(req.pre_flight(ctx).is_err());
+        req.recovery_address = None;
+        req.authorization.as_mut().unwrap().signatures.reverse();
+        assert!(req.pre_flight(ctx).is_err());
+        req.authorization.as_mut().unwrap().signatures.pop();
+        assert!(req.pre_flight(ctx).is_err());
     }
 
     #[test]

@@ -616,6 +616,7 @@ async fn sweep_submitted_with_real_receipt() {
     let base = "http://127.0.0.1:4200";
 
     let body = world_id_primitives::api_types::CreateAccountRequest {
+        authorization: None,
         recovery_address: Some(wallet_addr),
         authenticator_addresses: vec![address!("0x2222222222222222222222222222222222222222")],
         authenticator_pubkeys: vec![authenticator_pubkey(100)],

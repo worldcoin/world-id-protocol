@@ -3,9 +3,12 @@ use ark_serialize::CanonicalSerialize;
 use ruint::aliases::U256;
 use world_id_primitives::{AuthenticatorPublicKeySet, PrimitiveError, Signer};
 
+use world_id_registries::world_id::{CreateAccountTypedData, domain, sign_create_account};
+
 use crate::{
     api_types::{
-        CreateAccountRequest, GatewayRequestId, GatewayRequestState, GatewayStatusResponse,
+        CreateAccountRequest, EnrollmentAuthorization, GatewayRequestId, GatewayRequestState,
+        GatewayStatusResponse,
     },
     error::AuthenticatorError,
     service_client::ServiceClient,
@@ -53,11 +56,28 @@ impl InitializingAuthenticator {
             U256::from_le_slice(&compressed_bytes)
         };
 
+        let enrollment = CreateAccountTypedData {
+            recoveryAddress: recovery_address.unwrap_or_default(),
+            authenticatorAddresses: vec![signer.onchain_signer_address()],
+            authenticatorPubkeys: vec![offchain_pubkey_compressed],
+            offchainSignerCommitment: leaf_hash.into(),
+            nonce: U256::from_be_bytes(rand::random::<[u8; 32]>()),
+        };
+        let signature = sign_create_account(
+            &signer.onchain_signer(),
+            &enrollment,
+            &domain(config.chain_id(), *config.registry_address()),
+        )
+        .map_err(|_| AuthenticatorError::Generic("Failed to sign enrollment".into()))?;
         let req = CreateAccountRequest {
             recovery_address,
-            authenticator_addresses: vec![signer.onchain_signer_address()],
-            authenticator_pubkeys: vec![offchain_pubkey_compressed],
-            offchain_signer_commitment: leaf_hash.into(),
+            authenticator_addresses: enrollment.authenticatorAddresses,
+            authenticator_pubkeys: enrollment.authenticatorPubkeys,
+            offchain_signer_commitment: enrollment.offchainSignerCommitment,
+            authorization: Some(EnrollmentAuthorization {
+                nonce: enrollment.nonce,
+                signatures: vec![signature],
+            }),
         };
 
         let body: GatewayStatusResponse = gateway_client

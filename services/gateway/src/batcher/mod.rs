@@ -8,7 +8,7 @@ mod ops;
 
 pub(crate) use billing::{BillingSender, BillingSenderHandle};
 pub(crate) use create::{
-    CreateBatcherHandle, CreateBatcherRunner, CreateReqEnvelope, CreateStrategy,
+    CreateBatcherHandle, CreateBatcherRunner, CreateReqEnvelope, CreateStrategy, create_call,
 };
 pub(crate) use ops::{OpsBatcherHandle, OpsBatcherRunner, OpsEnvelope, OpsStrategy};
 

@@ -21,6 +21,7 @@ pub mod defaults {
 pub enum RegistryVersion {
     V1,
     V2,
+    V3,
 }
 
 impl std::str::FromStr for RegistryVersion {
@@ -30,8 +31,9 @@ impl std::str::FromStr for RegistryVersion {
         match value.to_ascii_lowercase().as_str() {
             "v1" => Ok(Self::V1),
             "v2" => Ok(Self::V2),
+            "v3" => Ok(Self::V3),
             _ => Err(format!(
-                "invalid registry version: {value}; expected v1 or v2"
+                "invalid registry version: {value}; expected v1, v2 or v3"
             )),
         }
     }
