@@ -1032,6 +1032,7 @@ fn mock_session_auth(rpc_provider: taceo_nodes_common::web3::HttpRpcProvider) ->
         created_at_max_difference: chrono::Duration::minutes(5),
         expires_at_max_difference: chrono::Duration::minutes(5),
         timeout_external_eth_call: DISPATCH_TIMEOUT,
+        wip101_gas_limit: crate::config::WorldOprfNodeConfig::default_wip101_gas_limit(),
         rpc_provider,
         query_vk: Arc::new(ark_groth16::prepare_verifying_key(&vk.into())),
         billing: None,
@@ -1057,6 +1058,40 @@ async fn test_dispatch_contract_signer_verifies_wip101() {
         .ensure_signature_valid(&rp, request.auth.action, &request)
         .await
         .expect("contract RP with valid WIP101 response should pass");
+}
+
+#[tokio::test]
+async fn test_dispatch_enforces_wip101_gas_limit() -> eyre::Result<()> {
+    use alloy::{primitives::bytes, providers::ext::AnvilApi as _};
+    use world_id_test_utils::anvil::TestAnvil;
+
+    let anvil = TestAnvil::spawn()?;
+    let mut rp = wip101::tests::relying_party(RpAccountType::Contract);
+    rp.signer = Address::repeat_byte(0x42);
+    // Return the ABI-encoded WIP-101 magic value (0x35dbc8de) for any input.
+    anvil
+        .provider()?
+        .anvil_set_code(rp.signer, bytes!("6335dbc8de60e01b60005260206000f3"))
+        .await?;
+    let mut authenticator =
+        mock_session_auth(crate::auth::tests::build_http_provider(&anvil.instance));
+    let mut request = dispatch_request();
+    request.auth.wip101_data = Some(vec![0xab; 1024]);
+    authenticator
+        .ensure_signature_valid(&rp, request.auth.action, &request)
+        .await?;
+
+    // This limit cannot cover the calldata, even for a signer that always succeeds.
+    authenticator.wip101_gas_limit = std::num::NonZeroU64::new(30_000).expect("nonzero limit");
+    let error = authenticator
+        .ensure_signature_valid(&rp, request.auth.action, &request)
+        .await
+        .expect_err("an over-budget callback must fail without an uncapped retry");
+    assert!(
+        matches!(error, RpModuleError::Wip101(Wip101Error::Internal(_))),
+        "expected Anvil to reject insufficient gas, got {error:?}"
+    );
+    Ok(())
 }
 
 #[tokio::test]

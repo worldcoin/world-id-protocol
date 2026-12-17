@@ -30,7 +30,7 @@ use ark_bn254::Bn254;
 use ark_groth16::PreparedVerifyingKey;
 use async_trait::async_trait;
 use chrono::Utc;
-use std::{fmt, sync::Arc, time::Duration};
+use std::{fmt, num::NonZeroU64, sync::Arc, time::Duration};
 use taceo_nodes_common::web3;
 use taceo_oprf::types::{
     OprfKeyId,
@@ -188,6 +188,7 @@ pub(crate) struct RpModuleAuth {
     created_at_max_difference: chrono::Duration,
     expires_at_max_difference: chrono::Duration,
     timeout_external_eth_call: Duration,
+    wip101_gas_limit: NonZeroU64,
     merkle_watcher: MerkleWatcher,
     rpc_provider: web3::HttpRpcProvider,
     query_vk: Arc<PreparedVerifyingKey<Bn254>>,
@@ -232,6 +233,7 @@ pub(crate) struct RpModuleAuthArgs {
     pub(crate) created_at_max_difference: chrono::Duration,
     pub(crate) expires_at_max_difference: chrono::Duration,
     pub(crate) timeout_external_eth_call: Duration,
+    pub(crate) wip101_gas_limit: NonZeroU64,
     pub(crate) rpc_provider: web3::HttpRpcProvider,
     pub(crate) query_vk: Arc<PreparedVerifyingKey<Bn254>>,
     /// The Billing Contract billing queries must be for; `None` rejects every billing query.
@@ -257,6 +259,7 @@ impl RpModuleAuth {
             created_at_max_difference,
             expires_at_max_difference,
             timeout_external_eth_call,
+            wip101_gas_limit,
             rpc_provider,
             query_vk,
             billing,
@@ -268,6 +271,7 @@ impl RpModuleAuth {
             created_at_max_difference,
             expires_at_max_difference,
             timeout_external_eth_call,
+            wip101_gas_limit,
             merkle_watcher,
             rpc_provider,
             query_vk,
@@ -362,6 +366,7 @@ impl RpModuleAuth {
                         &request.auth,
                         &self.rpc_provider,
                         self.timeout_external_eth_call,
+                        self.wip101_gas_limit,
                     )
                     .await?)
             }

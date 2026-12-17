@@ -63,6 +63,10 @@ pub struct WorldOprfNodeConfig {
     )]
     pub timeout_external_eth_call: Duration,
 
+    /// Maximum gas for each WIP-101 `verifyRpRequest` call, including calldata.
+    #[serde(default = "WorldOprfNodeConfig::default_wip101_gas_limit")]
+    pub wip101_gas_limit: NonZeroU64,
+
     /// The WIP-107 Billing Contract whose billing queries the node accepts.
     ///
     /// While unset, the node rejects every billing query, so leaving it unset disables billing.
@@ -185,6 +189,10 @@ impl WorldOprfNodeConfig {
         Duration::from_secs(10)
     }
 
+    pub(crate) const fn default_wip101_gas_limit() -> NonZeroU64 {
+        NonZeroU64::new(250_000).expect("250000 is non-zero")
+    }
+
     /// Initialize with default values for all optional fields.
     #[must_use]
     #[allow(
@@ -210,6 +218,7 @@ impl WorldOprfNodeConfig {
             created_at_max_difference: Self::default_created_at_max_difference(),
             expires_at_max_difference: Self::default_expires_at_max_difference(),
             timeout_external_eth_call: Self::default_timeout_external_eth_call(),
+            wip101_gas_limit: Self::default_wip101_gas_limit(),
             node_config: OprfNodeServiceConfig::with_default_values(environment, version_req),
             rp_cache_config: WatcherCacheConfig::default(),
             issuer_cache_config: WatcherCacheConfig::default(),
@@ -233,4 +242,37 @@ pub struct WorldIdNodeContracts {
     pub rp_registry_contract: Address,
     /// Address of the `CredentialSchemaIssuerRegistry` contract.
     pub credential_schema_issuer_registry_contract: Address,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorldOprfNodeConfig;
+    use alloy::primitives::Address;
+    use serde_json::json;
+
+    #[test]
+    fn wip101_gas_limit_defaults_and_accepts_nonzero_overrides() -> eyre::Result<()> {
+        let mut settings = json!({
+            "world_id_registry_contract": Address::ZERO,
+            "rp_registry_contract": Address::ZERO,
+            "credential_schema_issuer_registry_contract": Address::ZERO,
+            "oprf": {"environment": "dev", "version_req": ">=0.0.0"},
+            "rpc": {"http_urls": ["http://localhost:8545"], "chain_id": 31337}
+        });
+        let config: WorldOprfNodeConfig = serde_json::from_value(settings.clone())?;
+        assert_eq!(config.wip101_gas_limit.get(), 250_000, "default gas limit");
+
+        settings["wip101_gas_limit"] = json!(123_456);
+        let config: WorldOprfNodeConfig = serde_json::from_value(settings.clone())?;
+        assert_eq!(
+            config.wip101_gas_limit.get(),
+            123_456,
+            "configured gas limit"
+        );
+
+        settings["wip101_gas_limit"] = json!(0);
+        serde_json::from_value::<WorldOprfNodeConfig>(settings)
+            .expect_err("a zero gas limit must be rejected");
+        Ok(())
+    }
 }
