@@ -240,6 +240,44 @@
   },
   {
     "type": "function",
+    "name": "initializeWithOwner",
+    "inputs": [
+      {
+        "name": "initialOwner",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "credentialIssuerRegistry",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "worldIDRegistry",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "oprfKeyRegistry",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "verifier",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "minExpirationThreshold",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "owner",
     "inputs": [],
     "outputs": [

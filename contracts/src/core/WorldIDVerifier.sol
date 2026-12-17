@@ -75,13 +75,27 @@ contract WorldIDVerifier is WorldIDBase, IWorldIDVerifier {
         address oprfKeyRegistry,
         address verifier,
         uint64 minExpirationThreshold
+    ) public virtual {
+        initializeWithOwner(
+            msg.sender, credentialIssuerRegistry, worldIDRegistry, oprfKeyRegistry, verifier, minExpirationThreshold
+        );
+    }
+
+    /// @notice Initializes the proxy with an explicit owner when deployed through a factory.
+    function initializeWithOwner(
+        address initialOwner,
+        address credentialIssuerRegistry,
+        address worldIDRegistry,
+        address oprfKeyRegistry,
+        address verifier,
+        uint64 minExpirationThreshold
     ) public virtual initializer {
         if (credentialIssuerRegistry == address(0)) revert ZeroAddress();
         if (worldIDRegistry == address(0)) revert ZeroAddress();
         if (oprfKeyRegistry == address(0)) revert ZeroAddress();
         if (verifier == address(0)) revert ZeroAddress();
 
-        __BaseUpgradeable_init(EIP712_NAME, EIP712_VERSION, address(0), address(0), 0);
+        __BaseUpgradeable_init(initialOwner, EIP712_NAME, EIP712_VERSION, address(0), address(0), 0);
         _credentialSchemaIssuerRegistry = CredentialSchemaIssuerRegistry(credentialIssuerRegistry);
         _worldIDRegistry = WorldIDRegistry(worldIDRegistry);
         _verifier = Verifier(verifier);
