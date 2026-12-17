@@ -250,6 +250,12 @@ library FullStorageBinaryIMT {
         return newRoot;
     }
 
+    /// @dev Reads an existing leaf using the same encoding as update.
+    function getLeaf(FullBinaryIMTData storage self, uint256 index) internal view returns (uint256) {
+        if (index >= self.numberOfLeaves) revert LeafIndexOutOfRange();
+        return _getNode(self, 0, index, self.numberOfLeaves);
+    }
+
     /// @dev Updates a leaf in the tree. No caller-supplied proof needed.
     ///      Reads siblings from storage, verifies the old leaf, writes the new
     ///      path, and updates the root.
