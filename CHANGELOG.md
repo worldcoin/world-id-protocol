@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.1](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.30.0...world-id-primitives-v0.30.1) - 2026-12-17
+
+### Fixed
+
+- reject out-of-range genesis cutoff in Noir nullifier verifier ([#1360](https://github.com/worldcoin/world-id-protocol/pull/1360))
+
 ## [0.30.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.29.0...world-id-primitives-v0.30.0) - 2026-12-10
 
 ### Added
