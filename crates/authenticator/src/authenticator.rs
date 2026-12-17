@@ -291,7 +291,9 @@ impl Authenticator {
     /// trusted recovery agent. The caller must pin the agent independently of the indexer.
     ///
     /// # Errors
-    /// Fails if neither event matches the seed or its current slot is invalid.
+    /// Returns [AuthenticatorError::EnrollmentMismatch] if neither event matches and
+    /// [AuthenticatorError::PublicKeyNotFound] for a stale or invalid current slot.
+    /// A stale slot must never trigger registration with a new key.
     pub async fn verify_enrollment_or_recovery(
         &self,
         recovery_address: Option<Address>,
@@ -328,7 +330,7 @@ impl Authenticator {
                 .get(slot)
                 .is_some_and(|key| key.pk == self.offchain_pubkey().pk)
         {
-            return Err(AuthenticatorError::EnrollmentMismatch);
+            return Err(AuthenticatorError::PublicKeyNotFound);
         }
         Ok(())
     }
@@ -1476,6 +1478,7 @@ mod tests {
             mismatch["original"][field] = value;
             cases.push(mismatch);
         }
+        let first_stale_state = cases.len();
         for state in [
             authenticators_body(&current, 4),
             authenticators_body(&[None, Some((test_pubkey(1), own_address()))], 3),
@@ -1497,6 +1500,8 @@ mod tests {
             let result = auth.verify_enrollment(None).await;
             if i == 0 {
                 result.unwrap();
+            } else if i >= first_stale_state {
+                assert!(matches!(result, Err(AuthenticatorError::PublicKeyNotFound)));
             } else {
                 assert!(
                     matches!(result, Err(AuthenticatorError::EnrollmentMismatch)),
