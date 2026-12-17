@@ -46,7 +46,7 @@ docker run -d \
   -e POSTGRES_USER="$DB_USER" \
   -e POSTGRES_PASSWORD=postgres \
   -e POSTGRES_DB="$DB_NAME" \
-  -p 5433:5432 \
+  -p 127.0.0.1:5433:5432 \
   postgres:16 >/dev/null
 
 echo "waiting for postgres..."
