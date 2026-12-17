@@ -83,8 +83,8 @@ impl From<&RpRegistryWatcherError> for WorldIdRequestAuthError {
 /// RPs are lazily loaded: the cache starts empty and entries are fetched from
 /// chain on first request, then cached for the configured TTL.
 ///
-/// Per WIP-101 §8, on-chain RP signer updates may take up to the configured
-/// cache TTL to propagate. Operators should use a reasonably small TTL.
+/// WIP-101 §3.4 bounds how long a node can reuse a signer and active status
+/// after a registry update.
 #[derive(Clone)]
 pub(crate) struct RpRegistryWatcher {
     rp_store: Cache<RpId, RelyingParty>,
@@ -94,13 +94,23 @@ pub(crate) struct RpRegistryWatcher {
 }
 
 impl RpRegistryWatcher {
+    const MAX_TTL: Duration = Duration::from_mins(10);
+
     #[instrument(level = "info", skip_all)]
     pub(crate) fn init(
         rp_registry_address: Address,
         http_rpc_provider: web3::HttpRpcProvider,
         timeout_external_eth_call: Duration,
-        cache_config: WatcherCacheConfig,
+        mut cache_config: WatcherCacheConfig,
     ) -> Self {
+        if cache_config.time_to_live > Self::MAX_TTL {
+            tracing::warn!(
+                configured = ?cache_config.time_to_live,
+                maximum = ?Self::MAX_TTL,
+                "Capping RP registry cache TTL at the WIP-101 limit"
+            );
+            cache_config.time_to_live = Self::MAX_TTL;
+        }
         Self {
             rp_store: cache_config.build_cache(),
             rp_registry_contract: RpRegistry::new(rp_registry_address, http_rpc_provider.inner()),
@@ -292,13 +302,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_inactive_rp_rejected() -> eyre::Result<()> {
-        let (watcher, anvil, rp_fixture, rp_registry) = setup(Duration::from_secs(10)).await?;
+    async fn deactivated_rp_is_rejected_after_cache_expiry() -> eyre::Result<()> {
+        let ttl = Duration::from_millis(100);
+        let (watcher, anvil, rp_fixture, rp_registry) = setup(ttl).await?;
+        watcher.get_rp(rp_fixture.world_rp_id).await?;
+        assert!(watcher.rp_store.contains_key(&rp_fixture.world_rp_id));
 
         let deployer = anvil.signer(0)?;
         let rp_signer = LocalSigner::from_signing_key(rp_fixture.signing_key.clone());
 
-        // Deactivate the RP before the first get_rp call so the cache is empty.
         anvil
             .update_rp(
                 rp_registry,
@@ -312,6 +324,7 @@ mod tests {
             )
             .await?;
 
+        tokio::time::sleep(ttl).await;
         let err = watcher
             .get_rp(rp_fixture.world_rp_id)
             .await
@@ -329,21 +342,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_cache_ttl_expiry() -> eyre::Result<()> {
-        let (watcher, _anvil, rp_fixture, _) = setup(Duration::from_millis(100)).await?;
+    async fn rp_cache_caps_longer_ttls_at_ten_minutes() -> eyre::Result<()> {
+        let (watcher, _anvil, _, _) = setup(Duration::from_secs(601)).await?;
+        assert_eq!(
+            watcher.rp_store.policy().time_to_live(),
+            Some(Duration::from_mins(10))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn rotated_signer_is_loaded_after_cache_expiry() -> eyre::Result<()> {
+        let ttl = Duration::from_millis(100);
+        let (watcher, anvil, rp_fixture, registry) = setup(ttl).await?;
+        assert_eq!(watcher.rp_store.policy().time_to_live(), Some(ttl));
 
         let rp1 = watcher.get_rp(rp_fixture.world_rp_id).await?;
         assert!(
             watcher.rp_store.contains_key(&rp_fixture.world_rp_id),
             "RP should be in cache"
         );
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        let manager = LocalSigner::from_signing_key(rp_fixture.signing_key.clone());
+        let new_signer = anvil.signer(1)?.address();
+        anvil
+            .update_rp(
+                registry,
+                anvil.signer(0)?,
+                manager.clone(),
+                rp_fixture.world_rp_id,
+                false,
+                manager.address(),
+                new_signer,
+                "test.domain".to_string(),
+            )
+            .await?;
+        tokio::time::sleep(ttl).await;
         assert!(
             !watcher.rp_store.contains_key(&rp_fixture.world_rp_id),
             "RP should NOT be in cache anymore"
         );
         let rp2 = watcher.get_rp(rp_fixture.world_rp_id).await?;
-        assert_eq!(rp1.signer, rp2.signer);
+        assert_ne!(rp1.signer, new_signer);
+        assert_eq!(rp2.signer, new_signer);
         assert_eq!(rp1.oprf_key_id, rp2.oprf_key_id);
         Ok(())
     }

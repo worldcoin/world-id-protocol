@@ -3,6 +3,16 @@
 The World ID OPRF Node is the protocol's OPRF service implementation. The
 workspace package for the service is `world-id-oprf-node`.
 
+## RP registry cache
+
+The node caches successful RP lookups for 10 minutes by default, the maximum
+allowed by [WIP-101 §3.4](../../docs/WIPs/wip-101.md#34-signer-caching). Set
+`TACEO_OPRF_NODE__SERVICE__RP_CACHE_CONFIG__TIME_TO_LIVE` to a shorter duration
+such as `2m` to reduce the delay after signer rotation or RP deactivation.
+Longer values produce a startup warning and are capped at 10 minutes.
+Cache hits do not extend the lifetime. The first request after expiry reads
+the registry again.
+
 ## Releases
 
 `world-id-oprf-node` is released independently from the published Rust crates. Releases are
