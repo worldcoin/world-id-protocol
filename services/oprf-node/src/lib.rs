@@ -136,6 +136,7 @@ pub fn start(
         expires_at_max_difference: chrono::Duration::from_std(config.expires_at_max_difference)
             .context("while building expires_at_max_difference")?,
         timeout_external_eth_call: config.timeout_external_eth_call,
+        wip101_gas_limit: config.wip101_gas_limit,
         rpc_provider: http_rpc_provider.clone(),
         query_vk: Arc::clone(&query_vk),
         billing: config.billing,

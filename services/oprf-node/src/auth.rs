@@ -324,6 +324,7 @@ mod tests {
                 created_at_max_difference: self.created_at_max_difference,
                 expires_at_max_difference: self.expires_at_max_difference,
                 timeout_external_eth_call: self.timeout_external_eth_call,
+                wip101_gas_limit: crate::config::WorldOprfNodeConfig::default_wip101_gas_limit(),
                 rpc_provider: self.http_rpc_provider.clone(),
                 query_vk: Arc::new(ark_groth16::prepare_verifying_key(&vk.into())),
                 billing: Some(BillingContractConfig::new(

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{num::NonZeroU64, time::Duration};
 
 use alloy::{
     primitives::{Address, Bytes, FixedBytes, U160, U256},
@@ -13,6 +13,7 @@ use super::{IWIP101, Wip101Error};
 use crate::auth::rp_module::{RelyingParty, RpAccountType};
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(1);
+const TEST_GAS_LIMIT: NonZeroU64 = crate::config::WorldOprfNodeConfig::default_wip101_gas_limit();
 
 pub(crate) fn provider_with_success<T: serde::Serialize>(
     value: &T,
@@ -75,6 +76,7 @@ async fn verify_success() {
             &auth,
             &provider_with_success(&success_magic_response()),
             TEST_TIMEOUT,
+            TEST_GAS_LIMIT,
         )
         .await
         .expect("valid response should succeed");
@@ -90,6 +92,7 @@ async fn verify_wrong_magic() {
             &auth,
             &provider_with_success(&Bytes::from(response)),
             TEST_TIMEOUT,
+            TEST_GAS_LIMIT,
         )
         .await
         .expect_err("wrong magic must fail");
@@ -109,6 +112,7 @@ async fn verify_custom_error() {
             &auth,
             &provider_with_revert(&revert.into()),
             TEST_TIMEOUT,
+            TEST_GAS_LIMIT,
         )
         .await
         .expect_err("custom error must fail");
@@ -124,6 +128,7 @@ async fn verify_plain_revert() {
             &auth,
             &provider_with_revert(&Bytes::from_static(b"reason")),
             TEST_TIMEOUT,
+            TEST_GAS_LIMIT,
         )
         .await
         .expect_err("plain revert must fail");
@@ -139,6 +144,7 @@ async fn verify_empty_revert_is_incompatible() {
             &auth,
             &provider_with_revert(&Bytes::new()),
             TEST_TIMEOUT,
+            TEST_GAS_LIMIT,
         )
         .await
         .expect_err("empty revert must fail");
@@ -155,13 +161,20 @@ async fn verify_auxiliary_data_limits() {
             &auth,
             &provider_with_success(&success_magic_response()),
             TEST_TIMEOUT,
+            TEST_GAS_LIMIT,
         )
         .await
         .expect("maximum auxiliary data size should succeed");
 
     auth.wip101_data = Some(vec![0xab; super::MAX_AUX_DATA_SIZE + 1]);
     let error = relying_party(RpAccountType::Contract)
-        .verify_wip101(auth.action, &auth, &Asserter::new().into(), TEST_TIMEOUT)
+        .verify_wip101(
+            auth.action,
+            &auth,
+            &Asserter::new().into(),
+            TEST_TIMEOUT,
+            TEST_GAS_LIMIT,
+        )
         .await
         .expect_err("oversized auxiliary data must fail");
     assert!(matches!(error, Wip101Error::AuxDataTooLarge));
@@ -181,7 +194,13 @@ async fn verify_timeout() {
 
     let auth = dummy_auth();
     let error = relying_party(RpAccountType::Contract)
-        .verify_wip101(auth.action, &auth, &provider, Duration::from_millis(100))
+        .verify_wip101(
+            auth.action,
+            &auth,
+            &provider,
+            Duration::from_millis(100),
+            TEST_GAS_LIMIT,
+        )
         .await
         .expect_err("hanging RPC must time out");
     assert!(matches!(error, Wip101Error::VerificationTimeout));

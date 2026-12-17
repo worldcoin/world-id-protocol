@@ -25,3 +25,14 @@ triggered by pushing a `world-id-oprf-node-vX.Y.Z` tag that points to a commit o
 
 Tags with a pre-release suffix (e.g. `world-id-oprf-node-v2.0.0-rc.1`) are published as
 pre-releases on GitHub and do not receive the `latest` Docker tag.
+
+## WIP-101 signer calls
+
+The node allows **250,000 gas** per `verifyRpRequest` call by default, including
+calldata. Set `TACEO_OPRF_NODE__SERVICE__WIP101_GAS_LIMIT` to a positive integer
+to override it. The limit applies to contract signers for both uniqueness and
+session requests. A call that runs out of gas fails verification.
+
+Before changing the limit, measure valid calls with up to 1 KiB of auxiliary
+data and include any proxy overhead. The RPC timeout (10 seconds by default)
+applies independently.

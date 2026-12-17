@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{num::NonZeroU64, time::Duration};
 
 use alloy::{
     primitives::{Address, Bytes, U256},
@@ -88,6 +88,7 @@ impl RelyingParty {
         auth: &NullifierOprfRequestAuthV1,
         rpc_provider: &web3::HttpRpcProvider,
         timeout: Duration,
+        gas_limit: NonZeroU64,
     ) -> Result<(), Wip101Error> {
         tracing::trace!("RP signer is WIP101");
         let iwip101 = IWIP101Instance::new(self.signer, rpc_provider.inner());
@@ -105,14 +106,16 @@ impl RelyingParty {
             .clone()
             .map(Bytes::from)
             .unwrap_or_default();
-        let wip101_call = iwip101.verifyRpRequest(
-            RequestVersion::V1 as u8,
-            auth.nonce.into(),
-            auth.created_at,
-            auth.expires_at,
-            action.into(),
-            auxiliary_data,
-        );
+        let wip101_call = iwip101
+            .verifyRpRequest(
+                RequestVersion::V1 as u8,
+                auth.nonce.into(),
+                auth.created_at,
+                auth.expires_at,
+                action.into(),
+                auxiliary_data,
+            )
+            .gas(gas_limit.get());
 
         match tokio::time::timeout(timeout, wip101_call.call())
             .await
