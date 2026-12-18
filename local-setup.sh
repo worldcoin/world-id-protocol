@@ -7,6 +7,8 @@
 set -eu
 
 PK=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+# The address of PK.
+ADMIN_ADDRESS=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
 
 # Canonical Multicall3 address (same on all EVM chains).
 MULTICALL3_ADDR=0xcA11bde05977b3631167028862bE2a173976CA11
@@ -218,35 +220,68 @@ setup() {
     wait_for_health 10002 "world-id-oprf-node2" 300
 }
 
+register_dev_client_ids() {
+    # RP 123, signed by anvil wallet 0, and issuer schema 124; registering them starts their OPRF key-gens
+    cast send $rp_registry \
+    "register(uint64,address,address,string)" \
+    123 $ADMIN_ADDRESS $ADMIN_ADDRESS "taceo.oprf.dev.client" \
+    --private-key $PK \
+    --rpc-url http://127.0.0.1:8545
+
+    # the nodes only check that the issuer schema exists, so any public key works
+    cast send $credential_schema_issuer_registry \
+    "register(uint64,(uint256,uint256),address)" \
+    124 "(1,1)" $ADMIN_ADDRESS \
+    --private-key $PK \
+    --rpc-url http://127.0.0.1:8545
+}
+
+wait_for_oprf_pub() {
+    local port=$1
+    local oprf_key_id=$2
+    local timeout=${3:-60}
+    local start_time=$(date +%s)
+    echo "waiting for OPRF key $oprf_key_id on port $port..."
+
+    while true; do
+        http_code=$(curl -s -o /dev/null -w "%{http_code}" "http://127.0.0.1:$port/oprf_pub/$oprf_key_id" || echo "000")
+        if [[ "$http_code" == "200" ]]; then
+            echo "found OPRF key $oprf_key_id on port $port"
+            break
+        fi
+        now=$(date +%s)
+        if (( now - start_time >= timeout )); then
+            echo "error: OPRF key $oprf_key_id was not found on port $port after $timeout seconds" >&2
+            exit 1
+        fi
+        sleep 1
+    done
+}
+
 client() {
     # Set env vars only if they are not already set
-    if [ -z "${OPRF_DEV_CLIENT_OPRF_KEY_REGISTRY_CONTRACT+x}" ]; then
-        export OPRF_DEV_CLIENT_OPRF_KEY_REGISTRY_CONTRACT=$(jq -r '.transactions[] | select(.contractName == "ERC1967Proxy") | .contractAddress' ./contracts/broadcast/OprfKeyRegistryWithDeps.s.sol/31337/run-latest.json)
-    fi
     if [ -z "${OPRF_DEV_CLIENT_WORLD_ID_REGISTRY_CONTRACT+x}" ]; then
         export OPRF_DEV_CLIENT_WORLD_ID_REGISTRY_CONTRACT=$(jq -r ".worldIDRegistry.proxy" ./contracts/deployments/core/local.json)
     fi
-    if [ -z "${OPRF_DEV_CLIENT_RP_REGISTRY_CONTRACT+x}" ]; then
-        export OPRF_DEV_CLIENT_RP_REGISTRY_CONTRACT=$(jq -r ".rpRegistry.proxy" ./contracts/deployments/core/local.json)
-    fi
-    if [ -z "${OPRF_DEV_CLIENT_ISSUER_SCHEMA_REGISTRY_CONTRACT+x}" ]; then
-        export OPRF_DEV_CLIENT_ISSUER_SCHEMA_REGISTRY_CONTRACT=$(jq -r ".credentialSchemaIssuerRegistry.proxy" ./contracts/deployments/core/local.json)
-    fi
     if [ -z "${RUST_LOG+x}" ]; then
-        export RUST_LOG="world_id_dev_client_rp=trace,world_id_dev_client_issuer_blinding=trace,world_id_oprf_dev_client=trace,taceo_oprf_dev_client=trace,taceo_oprf_client=trace,warn"
+        export RUST_LOG="world_id_oprf_dev_client=trace,taceo_oprf_client=trace,warn"
     fi
+    # set by `setup` when running `test`, read from the deployment when running against a running setup
+    rp_registry=${rp_registry:-$(jq -r ".rpRegistry.proxy" ./contracts/deployments/core/local.json)}
+    credential_schema_issuer_registry=${credential_schema_issuer_registry:-$(jq -r ".credentialSchemaIssuerRegistry.proxy" ./contracts/deployments/core/local.json)}
 
     if [[ $1 == "setup-test" ]]; then
-        export TACEO_ADMIN_PRIVATE_KEY=$PK
         deploy_wip101_contracts
-        RUST_LOG=$RUST_LOG ./target/${BUILD_TARGET_DIR}/world-id-dev-client-rp --rp-id 123 --create-key test
-        RUST_LOG=$RUST_LOG ./target/${BUILD_TARGET_DIR}/world-id-dev-client-issuer-blinding --issuer-schema-id 124 --create-key test
-        RUST_LOG=$RUST_LOG ./target/${BUILD_TARGET_DIR}/world-id-dev-client-rp --rp-id 101 test
-        # so far it is not possible to call WIP101 with custom interface
-        # RUST_LOG=$RUST_LOG ./target/${BUILD_TARGET_DIR}/world-id-dev-client-rp --rp-id 102 test
+        register_dev_client_ids
+        for port in 10000 10001 10002; do
+            for oprf_key_id in 101 123 124; do
+                wait_for_oprf_pub $port $oprf_key_id 120
+            done
+        done
+        # RP 102 (WIP-101 with auxiliary data) is not tested, the authenticator sends no auxiliary data
+        ./target/${BUILD_TARGET_DIR}/world-id-oprf-dev-client --rp-id 123 --wip101-rp-id 101 --issuer-schema-id 124 smoke
     else
-        RUST_LOG=$RUST_LOG ./target/${BUILD_TARGET_DIR}/world-id-dev-client-rp "$@"
-        RUST_LOG=$RUST_LOG ./target/${BUILD_TARGET_DIR}/world-id-dev-client-issuer-blinding "$@"
+        ./target/${BUILD_TARGET_DIR}/world-id-oprf-dev-client "$@"
     fi
 }
 

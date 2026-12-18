@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use taceo_oprf::{
     client::{Connector, VerifiableOprfOutput},
-    core::oprf::BlindingFactor,
+    core::oprf::{BlindedOprfRequest, BlindingFactor, client::blind_query},
     types::ShareEpoch,
 };
 
@@ -279,6 +279,26 @@ impl<'a> OprfEntrypoint<'a> {
         proof_request: &ProofRequest,
         now: u64,
     ) -> Result<FullOprfOutput, ProofError> {
+        let query = self.prepare_nullifier_query(rng, proof_request, now)?;
+        query
+            .send(self.services, self.threshold, self.connector)
+            .await
+    }
+
+    /// Proves the query of [`Self::gen_nullifier`] without sending it to the OPRF nodes.
+    ///
+    /// [`PreparedNullifierQuery::send`] sends it. The nodes reject it once the request's
+    /// `created_at` is too old for them.
+    ///
+    /// # Errors
+    /// Returns [`ProofError`] if `proof_request` is not a valid nullifier request or has expired at
+    /// `now`, or if the query proofs cannot be generated.
+    pub fn prepare_nullifier_query<R: rand::CryptoRng + rand::RngCore>(
+        &self,
+        rng: &mut R,
+        proof_request: &ProofRequest,
+        now: u64,
+    ) -> Result<PreparedNullifierQuery, ProofError> {
         proof_request
             .validate_proof_type()
             .map_err(|err| ProofError::GenerationError(err.to_string()))?;
@@ -311,8 +331,7 @@ impl<'a> OprfEntrypoint<'a> {
             proof_request.rp_id.into(),
             rng,
         )?;
-        self.execute_nullifier_query(result, action, proof_request, query)
-            .await
+        Ok(self.nullifier_query(result, action, proof_request, query))
     }
 
     /// Generates the billing nullifier of `scope` for a Proof of Embedding Similarity request
@@ -348,15 +367,17 @@ impl<'a> OprfEntrypoint<'a> {
             action: signed_action,
             scope: *scope,
         };
-        self.execute_nullifier_query(
+        let query = self.nullifier_query(
             result,
             billing_action,
             proof_request,
             NullifierQuery::Nullifier {
                 billing: Some(billing),
             },
-        )
-        .await
+        );
+        query
+            .send(self.services, self.threshold, self.connector)
+            .await
     }
 
     pub async fn derive_session_id_r_seed<R: rand::CryptoRng + rand::RngCore>(
@@ -389,24 +410,26 @@ impl<'a> OprfEntrypoint<'a> {
             ProofType::Session => None,
         };
 
-        self.execute_nullifier_query(
+        let query = self.nullifier_query(
             result,
             oprf_seed,
             proof_request,
             NullifierQuery::Session { signed_action },
-        )
-        .await
+        );
+        query
+            .send(self.services, self.threshold, self.connector)
+            .await
     }
 
-    /// Sends a nullifier or session query to `module`'s route in this entrypoint's mode.
-    async fn execute_nullifier_query(
+    /// Builds the auth of a nullifier or session query for `module`'s route in this entrypoint's
+    /// mode.
+    fn nullifier_query(
         &self,
         result: QueryProofResult,
         action: FieldElement,
         proof_request: &ProofRequest,
         query: NullifierQuery,
-    ) -> Result<FullOprfOutput, ProofError> {
-        let module = self.mode().module(query.module());
+    ) -> PreparedNullifierQuery {
         let fields = NullifierAuthFields {
             action: *action,
             merkle_root: *self.authenticator_input.inclusion_proof.root,
@@ -419,28 +442,35 @@ impl<'a> OprfEntrypoint<'a> {
             query_hash,
             blinding_factor,
         } = result;
-        let verifiable_oprf_output = match (provekit_proof, query) {
-            (None, query) => {
-                let auth = fields.v1(groth16_proof, query.v1_verification());
-                self.execute(query_hash, blinding_factor, auth, module)
-                    .await?
+        let auth = match (provekit_proof, query) {
+            (None, query @ NullifierQuery::Nullifier { .. }) => {
+                NullifierQueryAuth::Nullifier(fields.v1(groth16_proof, query.v1_verification()))
+            }
+            (None, query @ NullifierQuery::Session { .. }) => {
+                NullifierQueryAuth::Session(fields.v1(groth16_proof, query.v1_verification()))
             }
             (Some(provekit_proof), NullifierQuery::Nullifier { billing }) => {
-                let auth = fields.v2_nullifier(groth16_proof, provekit_proof, billing);
-                self.execute(query_hash, blinding_factor, auth, module)
-                    .await?
+                NullifierQueryAuth::NullifierV2(fields.v2_nullifier(
+                    groth16_proof,
+                    provekit_proof,
+                    billing,
+                ))
             }
             (Some(provekit_proof), NullifierQuery::Session { signed_action }) => {
-                let auth = fields.v2_session(groth16_proof, provekit_proof, signed_action);
-                self.execute(query_hash, blinding_factor, auth, module)
-                    .await?
+                NullifierQueryAuth::SessionV2(fields.v2_session(
+                    groth16_proof,
+                    provekit_proof,
+                    signed_action,
+                ))
             }
         };
 
-        Ok(FullOprfOutput {
+        PreparedNullifierQuery {
             query_proof_input,
-            verifiable_oprf_output,
-        })
+            query_hash,
+            blinding_factor,
+            auth,
+        }
     }
 
     async fn execute<A: Clone + Serialize + Send + 'static>(
@@ -450,7 +480,7 @@ impl<'a> OprfEntrypoint<'a> {
         auth: A,
         module: OprfModule,
     ) -> Result<VerifiableOprfOutput, ProofError> {
-        Self::execute_distributed_oprf(
+        execute_distributed_oprf(
             self.services,
             self.threshold,
             query_hash,
@@ -460,6 +490,87 @@ impl<'a> OprfEntrypoint<'a> {
             self.connector.clone(),
         )
         .await
+    }
+}
+
+/// A nullifier query with its query proofs, ready to send to the OPRF nodes.
+///
+/// [`OprfEntrypoint::prepare_nullifier_query`] makes one.
+pub struct PreparedNullifierQuery {
+    query_proof_input: QueryProofCircuitInput<TREE_DEPTH>,
+    query_hash: ark_babyjubjub::Fq,
+    blinding_factor: BlindingFactor,
+    auth: NullifierQueryAuth,
+}
+
+impl PreparedNullifierQuery {
+    /// Runs the distributed OPRF protocol for this query with `threshold` of the OPRF nodes at
+    /// `services`.
+    ///
+    /// # Errors
+    /// Returns [`ProofError`] on network issues or unexpected responses from the OPRF nodes, or if
+    /// they reject the query.
+    pub async fn send(
+        self,
+        services: &[String],
+        threshold: usize,
+        connector: &Connector,
+    ) -> Result<FullOprfOutput, ProofError> {
+        let module = self.module();
+        let verifiable_oprf_output = execute_distributed_oprf(
+            services,
+            threshold,
+            self.query_hash,
+            self.blinding_factor,
+            self.auth,
+            module,
+            connector.clone(),
+        )
+        .await?;
+
+        Ok(FullOprfOutput {
+            query_proof_input: self.query_proof_input,
+            verifiable_oprf_output,
+        })
+    }
+
+    /// The OPRF module of the route this query goes to.
+    #[must_use]
+    pub const fn module(&self) -> OprfModule {
+        self.auth.module()
+    }
+
+    /// Splits this query into its blinded query and the auth for its route, for clients that run
+    /// the steps of the distributed OPRF protocol themselves instead of [`Self::send`].
+    #[must_use]
+    pub fn into_request_parts(self) -> (BlindedOprfRequest, NullifierQueryAuth) {
+        let blinded_query = blind_query(self.query_hash, self.blinding_factor);
+        (blinded_query, self.auth)
+    }
+}
+
+/// The auth of a nullifier or session query, one variant per route; serializes as the inner auth.
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+pub enum NullifierQueryAuth {
+    /// For [`OprfModule::Nullifier`].
+    Nullifier(NullifierOprfRequestAuthV1),
+    /// For [`OprfModule::Session`].
+    Session(NullifierOprfRequestAuthV1),
+    /// For [`OprfModule::NullifierV2`].
+    NullifierV2(NullifierOprfRequestAuthV2),
+    /// For [`OprfModule::SessionV2`].
+    SessionV2(SessionOprfRequestAuthV2),
+}
+
+impl NullifierQueryAuth {
+    const fn module(&self) -> OprfModule {
+        match self {
+            Self::Nullifier(_) => OprfModule::Nullifier,
+            Self::Session(_) => OprfModule::Session,
+            Self::NullifierV2(_) => OprfModule::NullifierV2,
+            Self::SessionV2(_) => OprfModule::SessionV2,
+        }
     }
 }
 
@@ -474,13 +585,6 @@ enum NullifierQuery {
 }
 
 impl NullifierQuery {
-    const fn module(&self) -> OprfModule {
-        match self {
-            Self::Nullifier { .. } => OprfModule::Nullifier,
-            Self::Session { .. } => OprfModule::Session,
-        }
-    }
-
     fn v1_verification(self) -> Option<RpSignatureVerification> {
         match self {
             Self::Nullifier { billing } => billing.map(|BillingVerification { action, scope }| {
@@ -708,36 +812,36 @@ impl<'a> OprfEntrypoint<'a> {
             blinding_factor,
         })
     }
+}
 
-    /// Executes the distributed OPRF protocol against the given
-    /// service endpoints.
-    async fn execute_distributed_oprf<A: Clone + Serialize + Send + 'static>(
-        services: &[String],
-        threshold: usize,
-        query_hash: ark_babyjubjub::Fq,
-        blinding_factor: BlindingFactor,
-        auth: A,
-        oprf_module: OprfModule,
-        connector: Connector,
-    ) -> Result<VerifiableOprfOutput, ProofError> {
-        tracing::debug!("executing distributed OPRF");
+/// Executes the distributed OPRF protocol against the given
+/// service endpoints.
+async fn execute_distributed_oprf<A: Clone + Serialize + Send + 'static>(
+    services: &[String],
+    threshold: usize,
+    query_hash: ark_babyjubjub::Fq,
+    blinding_factor: BlindingFactor,
+    auth: A,
+    oprf_module: OprfModule,
+    connector: Connector,
+) -> Result<VerifiableOprfOutput, ProofError> {
+    tracing::debug!("executing distributed OPRF");
 
-        let service_uris = taceo_oprf::client::to_oprf_uri_many(services, oprf_module)
-            .context("while building service URI")?;
+    let service_uris = taceo_oprf::client::to_oprf_uri_many(services, oprf_module)
+        .context("while building service URI")?;
 
-        let verifiable_oprf_output = taceo_oprf::client::distributed_oprf(
-            &service_uris,
-            threshold,
-            query_hash,
-            blinding_factor,
-            *ds::OPRF_PROOF.as_field_element(),
-            auth,
-            connector,
-        )
-        .await?;
+    let verifiable_oprf_output = taceo_oprf::client::distributed_oprf(
+        &service_uris,
+        threshold,
+        query_hash,
+        blinding_factor,
+        *ds::OPRF_PROOF.as_field_element(),
+        auth,
+        connector,
+    )
+    .await?;
 
-        Ok(verifiable_oprf_output)
-    }
+    Ok(verifiable_oprf_output)
 }
 
 /// Intermediate result from query proof generation.
