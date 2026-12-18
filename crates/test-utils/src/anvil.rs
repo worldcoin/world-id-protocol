@@ -96,6 +96,22 @@ sol!(
     )
 );
 
+const REGISTRY_V2_UPGRADE: (&str, &str) = (
+    "V2",
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../contracts/out/WorldIDRegistryV2.sol/WorldIDRegistryV2.json"
+    )),
+);
+
+const REGISTRY_V3_UPGRADE: (&str, &str) = (
+    "V3",
+    include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../contracts/out/WorldIDRegistryV3.sol/WorldIDRegistryV3.json"
+    )),
+);
+
 sol!(
     #[sol(rpc)]
     ERC1967Proxy,
@@ -596,11 +612,40 @@ impl TestAnvil {
         signer: PrivateKeySigner,
         tree_depth: u64,
     ) -> Result<Address> {
+        self.deploy_upgraded_world_id_registry(signer, tree_depth, &[REGISTRY_V2_UPGRADE])
+            .await
+    }
+
+    /// Deploys the V2 `WorldIDRegistry` (V1 → V2 upgrade) with default tree depth.
+    #[allow(dead_code)]
+    pub async fn deploy_world_id_registry_v2(&self, signer: PrivateKeySigner) -> Result<Address> {
+        self.deploy_world_id_registry_v2_with_depth(signer, TREE_DEPTH as u64)
+            .await
+    }
+
+    /// Deploys the V3 `WorldIDRegistry` (V1 → V2 → V3 upgrades) with default tree depth.
+    #[allow(dead_code)]
+    pub async fn deploy_world_id_registry_v3(&self, signer: PrivateKeySigner) -> Result<Address> {
+        self.deploy_upgraded_world_id_registry(
+            signer,
+            TREE_DEPTH as u64,
+            &[REGISTRY_V2_UPGRADE, REGISTRY_V3_UPGRADE],
+        )
+        .await
+    }
+
+    /// Deploys the V1 registry behind an ERC1967 proxy, then upgrades it to each
+    /// `(label, artifact JSON)` implementation in order, all linked against the same libraries.
+    async fn deploy_upgraded_world_id_registry(
+        &self,
+        signer: PrivateKeySigner,
+        tree_depth: u64,
+        upgrades: &[(&str, &str)],
+    ) -> Result<Address> {
         let provider = ProviderBuilder::new()
             .wallet(EthereumWallet::from(signer.clone()))
             .connect_http(self.rpc_url.parse().context("invalid anvil endpoint URL")?);
 
-        // 1. Deploy the libraries used by the registry bytecode.
         let packed_account_data = PackedAccountData::deploy(provider.clone())
             .await
             .context("failed to deploy PackedAccountData library")?;
@@ -608,7 +653,6 @@ impl TestAnvil {
             .await
             .context("failed to deploy FullStorageBinaryIMT library")?;
 
-        // 2. Deploy V1 implementation, link, and stand up the proxy.
         let v1_json = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../contracts/out/WorldIDRegistry.sol/WorldIDRegistry.json"
@@ -628,39 +672,27 @@ impl TestAnvil {
             .context("failed to deploy WorldIDRegistry proxy")?;
         let proxy_address = *proxy.address();
 
-        // 3. Deploy V2 implementation linked against the same libraries.
-        let v2_json = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../contracts/out/WorldIDRegistryV2.sol/WorldIDRegistryV2.json"
-        ));
-        let v2_impl = Self::deploy_linked_registry_impl(
-            provider.clone(),
-            v2_json,
-            *full_storage_binary_imt.address(),
-            *packed_account_data.address(),
-        )
-        .await
-        .context("failed to deploy WorldIDRegistry V2 implementation")?;
-
-        // 4. Upgrade the proxy to V2.
-        let proxy_v1 = WorldIDRegistry::new(proxy_address, provider);
-        proxy_v1
-            .upgradeToAndCall(v2_impl, Bytes::new())
-            .send()
+        let registry = WorldIDRegistry::new(proxy_address, provider.clone());
+        for (label, json) in upgrades {
+            let implementation = Self::deploy_linked_registry_impl(
+                provider.clone(),
+                json,
+                *full_storage_binary_imt.address(),
+                *packed_account_data.address(),
+            )
             .await
-            .context("failed to send upgradeToAndCall(V2)")?
-            .watch()
-            .await
-            .context("upgradeToAndCall(V2) transaction not mined")?;
+            .with_context(|| format!("failed to deploy WorldIDRegistry {label} implementation"))?;
+            registry
+                .upgradeToAndCall(implementation, Bytes::new())
+                .send()
+                .await
+                .with_context(|| format!("failed to send upgradeToAndCall({label})"))?
+                .watch()
+                .await
+                .with_context(|| format!("upgradeToAndCall({label}) transaction not mined"))?;
+        }
 
         Ok(proxy_address)
-    }
-
-    /// Deploys the V2 `WorldIDRegistry` (V1 → V2 upgrade) with default tree depth.
-    #[allow(dead_code)]
-    pub async fn deploy_world_id_registry_v2(&self, signer: PrivateKeySigner) -> Result<Address> {
-        self.deploy_world_id_registry_v2_with_depth(signer, TREE_DEPTH as u64)
-            .await
     }
 
     fn world_id_registry_init_data(tree_depth: u64) -> Bytes {
