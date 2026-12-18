@@ -45,11 +45,17 @@ pub struct OpsBatcherHandle {
 pub struct OpsEnvelope {
     pub id: String,
     pub calldata: Bytes,
+    /// Sent in a transaction of its own.
+    pub isolated: bool,
 }
 
 impl BatcherEnvelope for OpsEnvelope {
     fn request_id(&self) -> &str {
         &self.id
+    }
+
+    fn isolated(&self) -> bool {
+        self.isolated
     }
 }
 
@@ -275,13 +281,14 @@ mod tests {
                     .new_request_with_id(
                         id.to_string(),
                         GatewayRequestKind::InsertAuthenticator,
-                        vec![],
+                        Default::default(),
                     )
                     .await
                     .unwrap();
                 envelopes.push(OpsEnvelope {
                     id: id.to_string(),
                     calldata,
+                    isolated: false,
                 });
             }
             let (envelopes, ids) = claim_requests(&self.tracker, "ops", envelopes)

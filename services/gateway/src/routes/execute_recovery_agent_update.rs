@@ -32,7 +32,7 @@ pub(crate) async fn execute_recovery_agent_update(
             .submit(&state.ctx)
             .await
             .map(|r| Json(r.into_response())),
-        RegistryVersion::V2 => {
+        RegistryVersion::V2 | RegistryVersion::V3 => {
             // WIP-102 removes the explicit execute step. Record the terminal
             // no-op result so clients polling `/status/{request_id}` do not get
             // a 404 even though no transaction was needed.

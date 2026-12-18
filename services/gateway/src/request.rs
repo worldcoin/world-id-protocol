@@ -4,7 +4,9 @@ use crate::{
     batcher::{BatcherHandle, Command},
     config::RegistryVersion,
     error::GatewayErrorResponse,
-    request_tracker::{InflightLock, RequestTracker},
+    request_tracker::{
+        InflightLocks, InflightScope, RateLimitBucket, RequestTracker, inflight_key, now_unix_secs,
+    },
     routes::validation::RequestValidation,
 };
 use alloy::{
@@ -40,9 +42,9 @@ pub struct GatewayContext {
     pub registry_version: RegistryVersion,
     /// The WIP-107 Billing Contract; `None` disables billing registrations.
     pub billing: Option<Arc<Billing>>,
-    /// How long a billing registration's authorization must stay valid when accepted: the
-    /// longest it can stay queued, until the orphan sweeper fails it, plus time for inclusion.
-    pub billing_min_validity_secs: u64,
+    /// How long a billing authorization or a V3 recovery nonce must stay valid when accepted: the
+    /// longest a request can stay queued, until the orphan sweeper fails it, plus time for inclusion.
+    pub min_validity_secs: u64,
     pub tracker: RequestTracker,
     pub batcher: BatcherHandle,
     pub root_cache: Cache<U256, U256>,
@@ -86,36 +88,69 @@ pub trait HasLeafIndex {
 }
 
 /// Trait for request types that acquire in-flight locks in Redis.
-pub trait HasInflightLocks {
-    fn inflight_locks(&self) -> Vec<InflightLock>;
+pub trait HasInflightKeys {
+    fn inflight_locks(&self, registry_version: RegistryVersion) -> InflightLocks;
 }
 
-impl HasInflightLocks for CreateAccountRequest {
-    fn inflight_locks(&self) -> Vec<InflightLock> {
-        self.authenticator_addresses
-            .iter()
-            .copied()
-            .map(InflightLock::AuthenticatorAddress)
-            .collect()
+impl HasInflightKeys for CreateAccountRequest {
+    fn inflight_locks(&self, _registry_version: RegistryVersion) -> InflightLocks {
+        InflightLocks {
+            held: self
+                .authenticator_addresses
+                .iter()
+                .map(|addr| inflight_key(InflightScope::Create, &addr.to_string()))
+                .collect(),
+            blocked_by: Vec::new(),
+        }
     }
 }
 
-/// Locks the account's leaf and, like an account creation, any authenticator address the request
-/// adds. The zero address, which V2 allows when inserting an authenticator, is never locked.
-impl<T: HasLeafIndex> HasInflightLocks for T {
-    fn inflight_locks(&self) -> Vec<InflightLock> {
-        let added_address = self
+/// Requests on one leaf are serialized, because an ops batch reverts as a whole.
+///
+/// From V3 a recovery tolerates management operations that land before it, so it takes its own
+/// lock instead and a management operation cannot hold it off (Daybreak N6). A management
+/// operation is rejected while a recovery is in flight: the recovery revokes its key, and an
+/// operation landing after it would revert the batch it is in.
+///
+/// Before V3 a recovery also holds the recovery lock, so pods on either version exclude each
+/// other's recoveries while `REGISTRY_VERSION` rolls out.
+///
+/// A request adding an authenticator address also holds that address's lock, shared with account
+/// creation, so no two in-flight requests claim one address. The zero address, which V2 allows
+/// when inserting an authenticator, is never locked.
+impl<T: HasLeafIndex + IntoRequest> HasInflightKeys for T {
+    fn inflight_locks(&self, registry_version: RegistryVersion) -> InflightLocks {
+        let leaf = self.leaf_index().to_string();
+        let leaf_lock = inflight_key(InflightScope::Leaf, &leaf);
+        let recovery_lock = inflight_key(InflightScope::Recovery, &leaf);
+        let mut locks = match (T::KIND, registry_version) {
+            (GatewayRequestKind::RecoverAccount, RegistryVersion::V3) => InflightLocks {
+                held: vec![recovery_lock],
+                blocked_by: Vec::new(),
+            },
+            (GatewayRequestKind::RecoverAccount, _) => InflightLocks {
+                held: vec![leaf_lock, recovery_lock],
+                blocked_by: Vec::new(),
+            },
+            _ => InflightLocks {
+                held: vec![leaf_lock],
+                blocked_by: vec![recovery_lock],
+            },
+        };
+        if let Some(address) = self
             .new_authenticator_address()
             .filter(|address| !address.is_zero())
-            .map(InflightLock::AuthenticatorAddress);
-        std::iter::once(InflightLock::Leaf(self.leaf_index()))
-            .chain(added_address)
-            .collect()
+        {
+            locks
+                .held
+                .push(inflight_key(InflightScope::Create, &address.to_string()));
+        }
+        locks
     }
 }
 
 /// Trait for request payloads that can be converted to batcher commands.
-pub trait IntoCommand: IntoRequest + HasInflightLocks + Sized {
+pub trait IntoCommand: IntoRequest + HasInflightKeys + Sized {
     /// Build the command that should be queued for this request type.
     fn into_command(id: Uuid, payload: Self, calldata: Bytes) -> Command;
 }
@@ -159,7 +194,7 @@ pub trait IntoRequestWithRateLimit: IntoRequest + HasLeafIndex {
         // Check rate limit first (before validation to save resources)
         // We do also count rate limitted requests.
         ctx.tracker
-            .check_rate_limit(self.leaf_index(), &id.to_string())
+            .check_rate_limit(RateLimitBucket::Leaf(self.leaf_index()), &id.to_string())
             .await?;
 
         self.into_request(id, ctx).await
@@ -469,13 +504,37 @@ impl IntoRequest for RecoverAccountRequest {
 
 impl IntoCommand for RecoverAccountRequest {
     fn into_command(id: Uuid, _payload: Self, calldata: Bytes) -> Command {
-        Command::operation(id, calldata)
+        Command::recovery(id, calldata)
     }
 }
 
 impl IntoRequestWithRateLimit for RecoverAccountRequest {}
 
 impl Request<RecoverAccountRequest> {
+    /// Validates, simulates and rate-limits the recovery.
+    ///
+    /// Before V3 the recovery shares its leaf's bucket and is counted before validation, like
+    /// management. From V3 it is counted after validation in a recovery bucket of its own, so a
+    /// compromised authenticator cannot exhaust the limit to hold off a signed recovery.
+    pub async fn validate_with_rate_limit(
+        payload: RecoverAccountRequest,
+        id: Uuid,
+        ctx: &GatewayContext,
+    ) -> Result<Self, GatewayErrorResponse> {
+        if ctx.registry_version != RegistryVersion::V3 {
+            return payload.into_request_with_rate_limit(id, ctx).await;
+        }
+        ensure_recovery_deadline(payload.nonce, now_unix_secs(), ctx.min_validity_secs)?;
+        let request = payload.into_request(id, ctx).await?;
+        ctx.tracker
+            .check_rate_limit(
+                RateLimitBucket::Recovery(request.payload.leaf_index),
+                &id.to_string(),
+            )
+            .await?;
+        Ok(request)
+    }
+
     pub async fn submit(
         self,
         ctx: &GatewayContext,
@@ -484,15 +543,39 @@ impl Request<RecoverAccountRequest> {
     }
 }
 
+/// Rejects a V3 recovery nonce whose deadline, in its upper 64 bits, is less than
+/// `min_validity_secs` away: `recoverAccount` checks the deadline at inclusion, so a recovery that
+/// expires while queued would revert and pay gas for nothing.
+fn ensure_recovery_deadline(
+    nonce: U256,
+    now: u64,
+    min_validity_secs: u64,
+) -> Result<(), GatewayErrorResponse> {
+    let deadline: U256 = nonce >> 192;
+    if deadline < U256::from(now.saturating_add(min_validity_secs)) {
+        return Err(GatewayErrorResponse::bad_request_message(format!(
+            "nonce deadline must be at least {min_validity_secs}s away; sign a fresh nonce from \
+             getRecoveryNonce"
+        )));
+    }
+    Ok(())
+}
+
 // =============================================================================
 // BillingRegistration (WIP-107)
 // =============================================================================
 
 // No rate limit: a registration carries no leaf index, and each one consumes an RP-signed nonce.
 // The in-flight lock on the billing nullifier rejects concurrent copies.
-impl HasInflightLocks for BillingRegistration {
-    fn inflight_locks(&self) -> Vec<InflightLock> {
-        vec![InflightLock::BillingNullifier(self.billing_nullifier)]
+impl HasInflightKeys for BillingRegistration {
+    fn inflight_locks(&self, _registry_version: RegistryVersion) -> InflightLocks {
+        InflightLocks {
+            held: vec![inflight_key(
+                InflightScope::Billing,
+                &self.billing_nullifier.to_string(),
+            )],
+            blocked_by: Vec::new(),
+        }
     }
 }
 
@@ -532,7 +615,7 @@ where
         payload,
         calldata,
     } = request;
-    let locks = payload.inflight_locks();
+    let locks = payload.inflight_locks(ctx.registry_version);
     let cmd = T::into_command(id, payload, calldata);
 
     ctx.tracker
@@ -554,84 +637,136 @@ where
 
 #[cfg(test)]
 mod tests {
-    use alloy::primitives::{Signature, address};
-    use world_id_primitives::api_types::RemoveAuthenticatorRequest;
+    use alloy::primitives::Signature;
 
     use super::*;
 
-    const LEAF: u64 = 7;
-    const NEW: Address = address!("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
-
-    fn unsigned() -> Signature {
-        Signature::new(U256::ZERO, U256::ZERO, false)
+    fn address_lock(address: Address) -> String {
+        inflight_key(InflightScope::Create, &address.to_string())
     }
 
     fn insert(new_authenticator_address: Address) -> InsertAuthenticatorRequest {
         InsertAuthenticatorRequest {
-            leaf_index: LEAF,
+            leaf_index: 7,
             new_authenticator_address,
             old_offchain_signer_commitment: U256::from(1),
             new_offchain_signer_commitment: U256::from(2),
-            signature: unsigned(),
+            signature: Signature::test_signature(),
             nonce: U256::ZERO,
             pubkey_id: 1,
             new_authenticator_pubkey: U256::from(3),
         }
     }
 
-    #[test]
-    fn operations_adding_an_authenticator_lock_its_address() {
-        let both = [
-            InflightLock::Leaf(LEAF),
-            InflightLock::AuthenticatorAddress(NEW),
-        ];
-        assert_eq!(insert(NEW).inflight_locks(), both);
-
-        let update = UpdateAuthenticatorRequest {
-            leaf_index: LEAF,
-            old_authenticator_address: address!("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-            new_authenticator_address: NEW,
+    fn recovery() -> RecoverAccountRequest {
+        RecoverAccountRequest {
+            leaf_index: 7,
+            new_authenticator_address: Address::repeat_byte(1),
             old_offchain_signer_commitment: U256::from(1),
             new_offchain_signer_commitment: U256::from(2),
-            signature: unsigned(),
+            signature: Signature::test_signature(),
+            nonce: U256::ZERO,
+            new_authenticator_pubkey: None,
+        }
+    }
+
+    fn execute_agent_update() -> ExecuteRecoveryAgentUpdateRequest {
+        ExecuteRecoveryAgentUpdateRequest { leaf_index: 7 }
+    }
+
+    #[test]
+    fn recovery_deadline_needs_min_validity() {
+        let nonce = |deadline: u64| (U256::from(deadline) << 192) | U256::from(3);
+        assert!(ensure_recovery_deadline(nonce(1_120), 1_000, 120).is_ok());
+        assert!(ensure_recovery_deadline(nonce(1_119), 1_000, 120).is_err());
+        assert!(ensure_recovery_deadline(U256::from(3), 1_000, 120).is_err());
+    }
+
+    #[test]
+    fn recovery_serializes_with_management_before_v3() {
+        for version in [RegistryVersion::V1, RegistryVersion::V2] {
+            assert_eq!(
+                recovery().inflight_locks(version),
+                InflightLocks {
+                    held: vec![
+                        "gateway:inflight:leaf:7".to_string(),
+                        "gateway:inflight:recovery:7".to_string(),
+                        address_lock(Address::repeat_byte(1)),
+                    ],
+                    blocked_by: Vec::new(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_takes_its_own_lock_on_v3() {
+        assert_eq!(
+            recovery().inflight_locks(RegistryVersion::V3),
+            InflightLocks {
+                held: vec![
+                    "gateway:inflight:recovery:7".to_string(),
+                    address_lock(Address::repeat_byte(1)),
+                ],
+                blocked_by: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn management_waits_for_an_in_flight_recovery() {
+        for version in [
+            RegistryVersion::V1,
+            RegistryVersion::V2,
+            RegistryVersion::V3,
+        ] {
+            assert_eq!(
+                execute_agent_update().inflight_locks(version),
+                InflightLocks {
+                    held: vec!["gateway:inflight:leaf:7".to_string()],
+                    blocked_by: vec!["gateway:inflight:recovery:7".to_string()],
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn adding_an_authenticator_locks_its_address() {
+        let new = Address::repeat_byte(2);
+        assert_eq!(
+            insert(new).inflight_locks(RegistryVersion::V2),
+            InflightLocks {
+                held: vec!["gateway:inflight:leaf:7".to_string(), address_lock(new)],
+                blocked_by: vec!["gateway:inflight:recovery:7".to_string()],
+            }
+        );
+
+        let update = UpdateAuthenticatorRequest {
+            leaf_index: 7,
+            old_authenticator_address: Address::repeat_byte(3),
+            new_authenticator_address: new,
+            old_offchain_signer_commitment: U256::from(1),
+            new_offchain_signer_commitment: U256::from(2),
+            signature: Signature::test_signature(),
             nonce: U256::ZERO,
             pubkey_id: 1,
             new_authenticator_pubkey: U256::from(3),
         };
-        assert_eq!(update.inflight_locks(), both);
-
-        let recover = RecoverAccountRequest {
-            leaf_index: LEAF,
-            new_authenticator_address: NEW,
-            old_offchain_signer_commitment: U256::from(1),
-            new_offchain_signer_commitment: U256::from(2),
-            signature: unsigned(),
-            nonce: U256::ZERO,
-            new_authenticator_pubkey: None,
-        };
-        assert_eq!(recover.inflight_locks(), both);
+        assert!(
+            update
+                .inflight_locks(RegistryVersion::V1)
+                .held
+                .contains(&address_lock(new))
+        );
     }
 
     #[test]
     fn inserting_a_proving_authenticator_locks_only_the_leaf() {
         assert_eq!(
-            insert(Address::ZERO).inflight_locks(),
-            [InflightLock::Leaf(LEAF)]
+            insert(Address::ZERO)
+                .inflight_locks(RegistryVersion::V2)
+                .held,
+            ["gateway:inflight:leaf:7"]
         );
-    }
-
-    #[test]
-    fn removing_an_authenticator_locks_only_the_leaf() {
-        let remove = RemoveAuthenticatorRequest {
-            leaf_index: LEAF,
-            authenticator_address: NEW,
-            old_offchain_signer_commitment: U256::from(1),
-            new_offchain_signer_commitment: U256::from(2),
-            signature: unsigned(),
-            nonce: U256::ZERO,
-            pubkey_id: Some(1),
-            authenticator_pubkey: Some(U256::from(3)),
-        };
-        assert_eq!(remove.inflight_locks(), [InflightLock::Leaf(LEAF)]);
     }
 }

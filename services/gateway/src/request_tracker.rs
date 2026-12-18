@@ -4,7 +4,9 @@ use alloy::{network::Ethereum, providers::PendingTransactionBuilder};
 use tokio::time::Instant;
 use world_id_primitives::api_types::{GatewayErrorCode, GatewayRequestKind, GatewayRequestState};
 
-pub use crate::storage::request_store::{InflightLock, RequestRecord};
+pub use crate::storage::request_store::{
+    InflightLocks, InflightScope, RateLimitBucket, RequestRecord, inflight_key,
+};
 use crate::{
     batch_policy::BacklogUrgencyStats,
     config::RateLimitConfig,
@@ -103,7 +105,7 @@ impl RequestTracker {
         &self,
         id: String,
         kind: GatewayRequestKind,
-        locks: Vec<InflightLock>,
+        locks: InflightLocks,
     ) -> Result<(), GatewayErrorResponse> {
         match self
             .store
@@ -341,7 +343,7 @@ impl RequestTracker {
     // Rate limiting
     // =========================================================================
 
-    /// Checks if a request for the given leaf_index should be allowed.
+    /// Checks if a request counted in `bucket` should be allowed.
     ///
     /// Returns `Ok(())` if the request is allowed.
     /// Returns `Err(GatewayErrorResponse)` with rate limit error if exceeded.
@@ -349,7 +351,7 @@ impl RequestTracker {
     /// If rate limiting is not configured, always returns `Ok(())`.
     pub async fn check_rate_limit(
         &self,
-        leaf_index: u64,
+        bucket: RateLimitBucket,
         request_id: &str,
     ) -> Result<(), GatewayErrorResponse> {
         let Some(ref rl) = self.rate_limit else {
@@ -360,7 +362,7 @@ impl RequestTracker {
         let result = self
             .store
             .check_rate_limit(
-                leaf_index,
+                bucket,
                 request_id,
                 now_unix_secs(),
                 window_secs,
@@ -370,11 +372,7 @@ impl RequestTracker {
 
         match result {
             Ok(RateLimitOutcome::Exceeded) => {
-                tracing::warn!(
-                    leaf_index = leaf_index,
-                    request_id = request_id,
-                    "Rate limit exceeded"
-                );
+                tracing::warn!(?bucket, request_id, "Rate limit exceeded");
                 metrics::increment_request_rejected("rate_limited");
                 Err(GatewayErrorResponse::rate_limit_exceeded(
                     window_secs,
@@ -383,7 +381,7 @@ impl RequestTracker {
             }
             Ok(RateLimitOutcome::Allowed(count)) => {
                 tracing::debug!(
-                    leaf_index,
+                    ?bucket,
                     request_id,
                     count,
                     max = max_requests,

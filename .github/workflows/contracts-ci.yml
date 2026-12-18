@@ -49,6 +49,9 @@ jobs:
       - name: Install dependencies
         run: forge install
 
+      - name: Check contract sizes
+        run: forge build --sizes --skip test --skip script
+
       - name: Run tests
         run: forge test -vvv
 

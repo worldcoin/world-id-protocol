@@ -25,6 +25,14 @@ sol!(
     "abi/WorldIDRegistryV2Abi.json"
 );
 
+sol!(
+    /// V3 of the World ID registry: recovery signatures use a nonce from `getRecoveryNonce`
+    #[allow(clippy::too_many_arguments)]
+    #[sol(rpc, ignore_unlinked)]
+    WorldIdRegistryV3,
+    "abi/WorldIDRegistryV3Abi.json"
+);
+
 /// These structs are created in a private module to avoid confusion with their exports.
 ///
 /// They are only used to compute the EIP-712 typed data for signature.
@@ -216,6 +224,9 @@ pub fn sign_remove_authenticator<S: SignerSync + Sync>(
 /// by Recovery Agents, who may implement different signing systems requiring
 /// async processing. This is different from other operations that only
 /// use a local keypair and can hence be done synchronously.
+///
+/// On V1 and V2 `nonce` is the management nonce from `getSignatureNonce`. From V3 it must
+/// come from `getRecoveryNonce`, which also sets a deadline of 30 minutes.
 ///
 /// # Errors
 /// Will error if the signer unexpectedly fails to sign the hash.

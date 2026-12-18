@@ -21,6 +21,15 @@ pub mod defaults {
 pub enum RegistryVersion {
     V1,
     V2,
+    /// V2 plus a recovery nonce separate from authenticator management (Daybreak N6).
+    V3,
+}
+
+impl RegistryVersion {
+    /// Whether the registry uses WIP-102 Recovery Agent updates instead of the V1 timelock.
+    pub const fn has_wip102(self) -> bool {
+        !matches!(self, Self::V1)
+    }
 }
 
 impl std::str::FromStr for RegistryVersion {
@@ -30,8 +39,9 @@ impl std::str::FromStr for RegistryVersion {
         match value.to_ascii_lowercase().as_str() {
             "v1" => Ok(Self::V1),
             "v2" => Ok(Self::V2),
+            "v3" => Ok(Self::V3),
             _ => Err(format!(
-                "invalid registry version: {value}; expected v1 or v2"
+                "invalid registry version: {value}; expected v1, v2 or v3"
             )),
         }
     }
@@ -348,6 +358,13 @@ mod tests {
         ])
         .expect("valid config should parse");
         assert_eq!(config.registry_version, RegistryVersion::V2);
+    }
+
+    #[test]
+    fn registry_version_parses_v3() {
+        assert_eq!("V3".parse(), Ok(RegistryVersion::V3));
+        assert!(RegistryVersion::V3.has_wip102());
+        assert!(!RegistryVersion::V1.has_wip102());
     }
 
     #[test]
