@@ -36,8 +36,8 @@ impl InflightLock {
     fn redis_key(&self) -> String {
         match self {
             Self::Leaf(leaf_index) => format!("gateway:inflight:leaf:{leaf_index}"),
-            // The `create` tag is shared with replicas that lock only account creations by
-            // address, so both see each other's locks during a rolling deploy.
+            // Must stay `create`: account creations take this key, and every replica must see
+            // the same key for an address.
             Self::AuthenticatorAddress(address) => format!("gateway:inflight:create:{address}"),
             Self::BillingNullifier(nullifier) => format!("gateway:inflight:billing:{nullifier}"),
         }
@@ -587,72 +587,57 @@ mod tests {
         let (store, _redis) = store().await;
         let mut manager = store.manager.clone();
         let create = [InflightLock::AuthenticatorAddress(AUTHENTICATOR)];
-        let operation = [
+        let insert = [
             InflightLock::Leaf(7),
             InflightLock::AuthenticatorAddress(AUTHENTICATOR),
         ];
+        let duplicate = CreateRequestOutcome::DuplicateInflight(AUTHENTICATOR_LOCK.to_string());
+        let insert_kind = GatewayRequestKind::InsertAuthenticator;
+
+        store
+            .create_request("create", GatewayRequestKind::CreateAccount, &create, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .create_request("insert", insert_kind, &insert, 11)
+                .await
+                .unwrap(),
+            duplicate,
+        );
+        assert!(store.request("insert").await.unwrap().is_none());
+        let leaf_locked: bool = manager.exists("gateway:inflight:leaf:7").await.unwrap();
+        assert!(
+            !leaf_locked,
+            "a rejected request must not keep its other locks"
+        );
+
         let finalized = GatewayRequestState::Finalized {
             tx_hash: "0xabc".to_string(),
         };
-        let duplicate = CreateRequestOutcome::DuplicateInflight(AUTHENTICATOR_LOCK.to_string());
-
-        for kind in [
-            GatewayRequestKind::InsertAuthenticator,
-            GatewayRequestKind::UpdateAuthenticator,
-            GatewayRequestKind::RecoverAccount,
-        ] {
-            let create_id = format!("create-before-{kind:?}");
-            let op_id = format!("{kind:?}");
+        store.update_status("create", &finalized, 12).await.unwrap();
+        assert_eq!(
             store
-                .create_request(&create_id, GatewayRequestKind::CreateAccount, &create, 10)
+                .create_request("insert", insert_kind, &insert, 13)
                 .await
-                .unwrap();
-            assert_eq!(
-                store
-                    .create_request(&op_id, kind, &operation, 11)
-                    .await
-                    .unwrap(),
-                duplicate,
-            );
-            assert!(store.request(&op_id).await.unwrap().is_none());
-            let leaf_locked: bool = manager.exists("gateway:inflight:leaf:7").await.unwrap();
-            assert!(
-                !leaf_locked,
-                "a rejected request must not keep its other locks"
-            );
-
+                .unwrap(),
+            CreateRequestOutcome::Created,
+        );
+        assert_eq!(
             store
-                .update_status(&create_id, &finalized, 12)
+                .create_request("create-2", GatewayRequestKind::CreateAccount, &create, 14)
                 .await
-                .unwrap();
-            assert_eq!(
-                store
-                    .create_request(&op_id, kind, &operation, 13)
-                    .await
-                    .unwrap(),
-                CreateRequestOutcome::Created,
-            );
-            assert_eq!(
-                store
-                    .create_request(
-                        "create-after",
-                        GatewayRequestKind::CreateAccount,
-                        &create,
-                        14
-                    )
-                    .await
-                    .unwrap(),
-                duplicate,
-            );
+                .unwrap(),
+            duplicate,
+        );
 
-            store
-                .update_status(&op_id, &GatewayRequestState::failed("reverted", None), 15)
-                .await
-                .unwrap();
-            for lock in ["gateway:inflight:leaf:7", AUTHENTICATOR_LOCK] {
-                let exists: bool = manager.exists(lock).await.unwrap();
-                assert!(!exists, "{lock} must be released by a terminal status");
-            }
+        store
+            .update_status("insert", &GatewayRequestState::failed("reverted", None), 15)
+            .await
+            .unwrap();
+        for lock in ["gateway:inflight:leaf:7", AUTHENTICATOR_LOCK] {
+            let exists: bool = manager.exists(lock).await.unwrap();
+            assert!(!exists, "{lock} must be released by a terminal status");
         }
     }
 

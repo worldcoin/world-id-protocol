@@ -75,7 +75,7 @@ impl BillingSender {
             .with_input(envelope.calldata);
         let send = async {
             let sent = self.provider.send_transaction(request).await;
-            BatchSend::sent(sent.map(PendingBatchTx::new).map_err(Into::into))
+            BatchSend::unsimulated(sent.map(PendingBatchTx::new).map_err(Into::into))
         };
         send_claimed(&self.tracker, &self.tx_send_lock, BATCH_TYPE, ids, send).await;
     }

@@ -150,33 +150,54 @@ impl PendingBatchTx {
 
 /// What a [`BatchSubmitStrategy::send_batch`] call did with a batch.
 pub(crate) struct BatchSend {
-    /// Requests left out of the transaction because simulation showed they revert.
+    /// Requests left out of the transaction, each failed with its own error.
     pub rejected: Vec<RejectedRequest>,
     /// The transaction carrying every request not rejected, or `None` when all were rejected.
     pub outcome: Result<Option<PendingBatchTx>, alloy::contract::Error>,
+    /// Time spent simulating the batch before sending it.
+    pub simulation: Duration,
 }
 
 impl BatchSend {
-    pub fn sent(outcome: Result<PendingBatchTx, alloy::contract::Error>) -> Self {
+    /// A batch sent without simulation.
+    pub fn unsimulated(outcome: Result<PendingBatchTx, alloy::contract::Error>) -> Self {
         Self {
             rejected: Vec::new(),
             outcome: outcome.map(Some),
+            simulation: Duration::ZERO,
         }
     }
 }
 
-/// A request that reverts on its own, so it was failed instead of sent.
+/// A request left out of its batch's transaction.
 pub(crate) struct RejectedRequest {
     pub id: String,
     pub error: String,
     pub code: GatewayErrorCode,
+    /// Metrics label for why the request was left out.
+    reason: &'static str,
 }
 
 impl RejectedRequest {
     /// Rejects a request whose simulation reverted with `error`.
     pub fn reverted(id: String, error: String) -> Self {
         let code = parse_contract_error(&error);
-        Self { id, error, code }
+        Self {
+            id,
+            error,
+            code,
+            reason: "simulation_reverted",
+        }
+    }
+
+    /// Rejects a request that simulation ran out of time or probes to vouch for.
+    pub fn undetermined(id: String, error: String) -> Self {
+        Self {
+            id,
+            error,
+            code: GatewayErrorCode::InternalServerError,
+            reason: "simulation_undetermined",
+        }
     }
 }
 
@@ -194,17 +215,6 @@ pub(crate) trait BatchSubmitStrategy<E: BatcherEnvelope>: Send + 'static {
         batch: Vec<E>,
     ) -> impl Future<Output = BatchSend> + Send;
 }
-
-/// Returns the error's message when the node reports that the call reverted, and `None` for
-/// transport and other RPC failures, which say nothing about the call itself.
-pub(crate) fn revert_message(error: &alloy::contract::Error) -> Option<String> {
-    let alloy::contract::Error::TransportError(RpcError::ErrorResp(payload)) = error else {
-        return None;
-    };
-    let reverted = payload.as_revert_data().is_some() || payload.message.contains("revert");
-    reverted.then(|| error.to_string())
-}
-
 struct TimedEnvelope<T> {
     enqueued_at: Instant,
     envelope: T,
@@ -469,7 +479,7 @@ pub(crate) async fn claim_requests<E: BatcherEnvelope>(
 /// it rejected, marks the rest `Submitted` and tracks the receipt, or fails them if the send fails.
 ///
 /// Every sender shares one signer, so `tx_send_lock` keeps their nonces in order. Simulation runs
-/// under the lock too, so no other transaction of ours lands between it and the send.
+/// under the lock too, so no other batch of ours is sent between a simulation and its send.
 pub(crate) async fn send_claimed(
     tracker: &RequestTracker,
     tx_send_lock: &Mutex<()>,
@@ -479,19 +489,26 @@ pub(crate) async fn send_claimed(
 ) {
     let _send_guard = tx_send_lock.lock().await;
     let start = Instant::now();
-    let BatchSend { rejected, outcome } = send.await;
+    let BatchSend {
+        rejected,
+        outcome,
+        simulation,
+    } = send.await;
+    if !simulation.is_zero() {
+        metrics::record_batch_simulation_latency(batch_type, simulation.as_millis() as f64);
+    }
     let ids = fail_rejected(tracker, batch_type, ids, rejected).await;
     if ids.is_empty() {
         return;
     }
-    metrics::record_batch_submitted(batch_type, ids.len());
+    // Only the RPC send: simulation latency is recorded on its own above.
+    let send_latency_ms = start.elapsed().saturating_sub(simulation).as_millis() as f64;
 
     match outcome {
         Ok(Some(sent)) => {
-            // Record only the RPC send latency here.  The on-chain outcome
-            // (success / failure / confirmation latency) is recorded later
+            metrics::record_batch_submitted(batch_type, ids.len());
+            // The on-chain outcome (success / failure / confirmation latency) is recorded later
             // in `spawn_receipt_tracker` once the receipt is obtained.
-            let send_latency_ms = start.elapsed().as_millis() as f64;
             metrics::record_batch_send_latency(batch_type, send_latency_ms);
 
             tracing::info!(
@@ -520,20 +537,17 @@ pub(crate) async fn send_claimed(
             );
         }
         Ok(None) => {
-            tracing::error!(
-                batch_type,
-                request_ids = ?ids,
-                "{batch_type} batch sent no transaction but did not reject every request"
-            );
+            let error = "batch sent no transaction for requests it did not reject";
+            tracing::error!(batch_type, request_ids = ?ids, "{error}");
             tracker
                 .set_status_batch(
                     &ids,
-                    GatewayRequestState::failed_from_code(GatewayErrorCode::InternalServerError),
+                    GatewayRequestState::failed(error, Some(GatewayErrorCode::InternalServerError)),
                 )
                 .await;
         }
         Err(err) => {
-            let send_latency_ms = start.elapsed().as_millis() as f64;
+            metrics::record_batch_submitted(batch_type, ids.len());
             metrics::record_batch_send_failed(batch_type, send_latency_ms);
 
             let error_str = err.to_string();
@@ -541,7 +555,7 @@ pub(crate) async fn send_claimed(
                 error = %error_str,
                 batch_type,
                 send_latency_ms,
-                "{batch_type} batch failed to submit to RPC node"
+                "{batch_type} batch failed to simulate or submit to RPC node"
             );
             let code = match revert_message(&err) {
                 Some(message) => parse_contract_error(&message),
@@ -567,9 +581,8 @@ async fn fail_rejected(
     tracing::warn!(
         batch_type,
         rejected = ?rejected.iter().map(|r| (&r.id, &r.code, &r.error)).collect::<Vec<_>>(),
-        "leaving requests that revert in simulation out of the batch"
+        "leaving requests out of the batch transaction"
     );
-    metrics::record_batch_requests_skipped(batch_type, "simulation_reverted", rejected.len());
 
     let rejected_ids: HashSet<&str> = rejected.iter().map(|r| r.id.as_str()).collect();
     let remaining = ids
@@ -577,6 +590,7 @@ async fn fail_rejected(
         .filter(|id| !rejected_ids.contains(id.as_str()))
         .collect();
     for request in rejected {
+        metrics::record_batch_requests_skipped(batch_type, request.reason, 1);
         tracker
             .set_status(
                 &request.id,
@@ -585,6 +599,17 @@ async fn fail_rejected(
             .await;
     }
     remaining
+}
+
+/// Returns the error's message when the node reports that the call reverted, and `None` for
+/// transport and other RPC failures, which say nothing about the call itself.
+pub(crate) fn revert_message(error: &alloy::contract::Error) -> Option<String> {
+    let alloy::contract::Error::TransportError(RpcError::ErrorResp(payload)) = error else {
+        return None;
+    };
+    // Geth-style nodes answer a revert with code 3; others only say so in the message.
+    let reverted = payload.code == 3 || payload.message.to_ascii_lowercase().contains("revert");
+    reverted.then(|| error.to_string())
 }
 
 // ── Public handle & command routing ─────────────────────────────────────
@@ -634,7 +659,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(batch.into_iter().map(|e| e.0).collect());
-            BatchSend::sent(Err(alloy::contract::Error::ContractNotDeployed))
+            BatchSend::unsimulated(Err(alloy::contract::Error::ContractNotDeployed))
         }
     }
 

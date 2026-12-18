@@ -12,7 +12,7 @@ use alloy::{
     primitives::{Address, Bytes, address},
     providers::DynProvider,
 };
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
 use world_id_registries::world_id::WorldIdRegistry::WorldIdRegistryInstance;
 
 use crate::request_tracker::BacklogScope;
@@ -90,39 +90,35 @@ impl BatchSubmitStrategy<OpsEnvelope> for OpsStrategy {
                 .collect()
         };
 
+        let started = Instant::now();
         let simulated = mc
             .aggregate3(calls(&batch, true))
             .from(self.sender)
             .call()
             .await;
-        let results = match simulated {
-            Ok(results) => results,
-            Err(error) => {
-                return BatchSend {
-                    rejected: Vec::new(),
-                    outcome: Err(error),
-                };
-            }
-        };
-        let (batch, rejected) = drop_failed(batch, &results);
-        if batch.is_empty() {
-            return BatchSend {
-                rejected,
-                outcome: Ok(None),
-            };
-        }
+        let simulation = started.elapsed();
 
-        // Calls that fail now revert the whole batch, so its receipt status is each call's
-        // outcome. No explicit gas limit: the GasEstimateWithFallbackFiller estimates the batch.
-        let sent = mc.aggregate3(calls(&batch, false)).send().await;
+        let mut rejected = Vec::new();
+        let outcome = async {
+            let batch = drop_failed(batch, &simulated?, &mut rejected);
+            if batch.is_empty() {
+                return Ok(None);
+            }
+            // Calls that fail now revert the whole batch, so its receipt status is each call's
+            // outcome.
+            let builder = mc.aggregate3(calls(&batch, false)).send().await?;
+            Ok(Some(PendingBatchTx::new(builder)))
+        }
+        .await;
         BatchSend {
             rejected,
-            outcome: sent.map(|builder| Some(PendingBatchTx::new(builder))),
+            outcome,
+            simulation,
         }
     }
 }
 
-/// Splits `batch` into the operations that succeeded in simulation and rejections for those that
+/// Keeps the operations that succeeded in simulation and rejects into `rejected` those that
 /// failed.
 ///
 /// A failed call's state changes are rolled back, so the operations after it ran as if it was not
@@ -130,18 +126,18 @@ impl BatchSubmitStrategy<OpsEnvelope> for OpsStrategy {
 fn drop_failed(
     batch: Vec<OpsEnvelope>,
     results: &[Multicall3::Result],
-) -> (Vec<OpsEnvelope>, Vec<RejectedRequest>) {
+    rejected: &mut Vec<RejectedRequest>,
+) -> Vec<OpsEnvelope> {
     if results.len() != batch.len() {
         tracing::error!(
             batch_size = batch.len(),
             results = results.len(),
             "Multicall3 simulation returned a result count that does not match the batch; sending it unfiltered"
         );
-        return (batch, Vec::new());
+        return batch;
     }
 
     let mut kept = Vec::with_capacity(batch.len());
-    let mut rejected = Vec::new();
     for (envelope, result) in batch.into_iter().zip(results) {
         if result.success {
             kept.push(envelope);
@@ -153,7 +149,7 @@ fn drop_failed(
             rejected.push(RejectedRequest::reverted(envelope.id, error));
         }
     }
-    (kept, rejected)
+    kept
 }
 
 pub type OpsBatcherRunner = GenericBatcherRunner<OpsEnvelope, OpsStrategy>;

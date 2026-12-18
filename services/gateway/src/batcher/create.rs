@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use alloy::{primitives::Address, providers::DynProvider};
-use tokio::sync::mpsc;
+use tokio::{sync::mpsc, time::Instant};
 use world_id_primitives::{
     TREE_DEPTH,
     api_types::{CreateAccountRequest, GatewayErrorCode},
@@ -48,9 +48,13 @@ impl BatcherEnvelope for CreateReqEnvelope {
     }
 }
 
-/// Most `eth_estimateGas` probes one batch may spend isolating requests that revert. A batch with
-/// one bad request among the default 100 needs about 9.
-const MAX_SIMULATIONS_PER_BATCH: usize = 32;
+/// Most simulation calls isolating one batch's reverting requests may take. A batch with one bad
+/// request among the default 100 needs 9.
+const MAX_PROBES_PER_BATCH: usize = 64;
+
+/// Longest one batch's simulation may hold the send lock, which every other batch waits on. Kept
+/// well below the orphan sweeper's default 60s threshold for requests stuck in `Batching`.
+const SIMULATION_DEADLINE: Duration = Duration::from_secs(15);
 
 pub(crate) struct CreateStrategy {
     /// The gateway's signer, which pays any registration fee `createManyAccounts` charges.
@@ -77,148 +81,48 @@ impl BatchSubmitStrategy<CreateReqEnvelope> for CreateStrategy {
         registry: &WorldIdRegistryInstance<Arc<DynProvider>>,
         batch: Vec<CreateReqEnvelope>,
     ) -> BatchSend {
+        let started = Instant::now();
         let mut rejected = Vec::new();
-        let estimated = match self.drop_reverting(registry, batch, &mut rejected).await {
-            Ok(estimated) => estimated,
-            Err(error) => {
-                return BatchSend {
-                    rejected,
-                    outcome: Err(error),
-                };
-            }
-        };
-        let Some((batch, estimate)) = estimated else {
-            return BatchSend {
-                rejected,
-                outcome: Ok(None),
-            };
-        };
+        let isolated = drop_reverting(
+            batch,
+            &mut rejected,
+            ProbeBudget {
+                left: MAX_PROBES_PER_BATCH,
+                deadline: started + SIMULATION_DEADLINE,
+            },
+            &RegistryProber {
+                strategy: self,
+                registry,
+            },
+        )
+        .await;
+        let simulation = started.elapsed();
 
-        let sent = self
-            .call(registry, &batch)
-            .gas(estimate.saturating_add(TREE_INSERT_HEADROOM))
-            .send()
-            .await;
+        let outcome = async {
+            let Some((batch, estimate)) = isolated? else {
+                return Ok(None);
+            };
+            let builder = self
+                .call(registry, &batch)
+                .gas(estimate.saturating_add(TREE_INSERT_HEADROOM))
+                .send()
+                .await?;
+            Ok(Some(PendingBatchTx::new(builder)))
+        }
+        .await;
         BatchSend {
             rejected,
-            outcome: sent.map(|builder| Some(PendingBatchTx::new(builder))),
+            outcome,
+            simulation,
         }
     }
-}
-
-/// Outcome of estimating gas for a candidate batch.
-enum Probe {
-    Passes(u64),
-    Reverts(String),
 }
 
 impl CreateStrategy {
-    /// Estimates gas for `batch`, rejecting into `rejected` each request that makes
-    /// `createManyAccounts` revert. Returns the rest with their estimate, or `None` when none is
-    /// left.
-    ///
-    /// `createManyAccounts` is all-or-nothing, so a revert does not say which request caused it.
-    /// The first reverting request is the one that turns a passing prefix into a reverting one,
-    /// found by bisecting the requests not yet known to pass; then the rest is probed again. Each
-    /// probe runs the requests in their final order, so conflicts between them are caught too.
-    async fn drop_reverting(
-        &self,
-        registry: &WorldIdRegistryInstance<Arc<DynProvider>>,
-        batch: Vec<CreateReqEnvelope>,
-        rejected: &mut Vec<RejectedRequest>,
-    ) -> Result<Option<(Vec<CreateReqEnvelope>, u64)>, alloy::contract::Error> {
-        // `passing` passed together, at `passing_estimate`, the last time it was probed.
-        let mut passing: Vec<CreateReqEnvelope> = Vec::new();
-        let mut passing_estimate = None;
-        let mut pending = batch;
-        let mut probes = 0;
-        loop {
-            if pending.is_empty() && passing.is_empty() {
-                return Ok(None);
-            }
-            if probes >= MAX_SIMULATIONS_PER_BATCH {
-                let error = format!(
-                    "could not isolate reverting account creations within {MAX_SIMULATIONS_PER_BATCH} simulations"
-                );
-                let undetermined = match passing_estimate {
-                    Some(estimate) if !passing.is_empty() => {
-                        rejected.extend(pending.into_iter().map(|e| exhausted(e, &error)));
-                        return Ok(Some((passing, estimate)));
-                    }
-                    _ => passing.into_iter().chain(pending),
-                };
-                rejected.extend(undetermined.map(|e| exhausted(e, &error)));
-                return Ok(None);
-            }
-
-            let candidate: Vec<&CreateReqEnvelope> = passing.iter().chain(&pending).collect();
-            probes += 1;
-            let mut revert = match self.probe(registry, &candidate).await? {
-                Probe::Passes(estimate) => {
-                    passing.extend(pending);
-                    return Ok(Some((passing, estimate)));
-                }
-                Probe::Reverts(revert) => revert,
-            };
-            if pending.is_empty() {
-                // State changed since `passing` passed; isolate again from scratch.
-                pending = std::mem::take(&mut passing);
-                passing_estimate = None;
-                continue;
-            }
-
-            // `passing` + `pending[..lo]` passes at `lo_estimate`, `passing` + `pending[..hi]`
-            // reverts with `revert`.
-            let (mut lo, mut hi, mut lo_estimate) = (0, pending.len(), passing_estimate);
-            while hi - lo > 1 && probes < MAX_SIMULATIONS_PER_BATCH {
-                let mid = lo + (hi - lo) / 2;
-                let candidate: Vec<&CreateReqEnvelope> =
-                    passing.iter().chain(&pending[..mid]).collect();
-                probes += 1;
-                match self.probe(registry, &candidate).await? {
-                    Probe::Passes(estimate) => {
-                        lo = mid;
-                        lo_estimate = Some(estimate);
-                    }
-                    Probe::Reverts(error) => {
-                        hi = mid;
-                        revert = error;
-                    }
-                }
-            }
-            if hi - lo > 1 {
-                continue;
-            }
-
-            let rest = pending.split_off(hi);
-            let culprit = pending.pop().expect("hi is at least 1");
-            rejected.push(RejectedRequest::reverted(culprit.id, revert));
-            passing.extend(pending);
-            passing_estimate = lo_estimate;
-            pending = rest;
-        }
-    }
-
-    /// Estimates gas for `createManyAccounts` over `batch`, telling a revert apart from an RPC
-    /// failure.
-    async fn probe(
-        &self,
-        registry: &WorldIdRegistryInstance<Arc<DynProvider>>,
-        batch: &[&CreateReqEnvelope],
-    ) -> Result<Probe, alloy::contract::Error> {
-        match self.call(registry, batch).estimate_gas().await {
-            Ok(estimate) => Ok(Probe::Passes(estimate)),
-            Err(error) => match revert_message(&error) {
-                Some(revert) => Ok(Probe::Reverts(revert)),
-                None => Err(error),
-            },
-        }
-    }
-
-    fn call<'a, E: std::borrow::Borrow<CreateReqEnvelope>>(
+    fn call<'a>(
         &self,
         registry: &'a WorldIdRegistryInstance<Arc<DynProvider>>,
-        batch: &[E],
+        batch: &[CreateReqEnvelope],
     ) -> alloy::contract::SolCallBuilder<
         &'a Arc<DynProvider>,
         WorldIdRegistry::createManyAccountsCall,
@@ -227,8 +131,7 @@ impl CreateStrategy {
         let mut auths = Vec::with_capacity(batch.len());
         let mut pubkeys = Vec::with_capacity(batch.len());
         let mut commits = Vec::with_capacity(batch.len());
-        for envelope in batch {
-            let req = &envelope.borrow().req;
+        for CreateReqEnvelope { req, .. } in batch {
             recovery_addresses.push(req.recovery_address.unwrap_or(Address::ZERO));
             auths.push(req.authenticator_addresses.clone());
             pubkeys.push(req.authenticator_pubkeys.clone());
@@ -240,11 +143,145 @@ impl CreateStrategy {
     }
 }
 
-fn exhausted(envelope: CreateReqEnvelope, error: &str) -> RejectedRequest {
-    RejectedRequest {
-        id: envelope.id,
-        error: error.to_owned(),
-        code: GatewayErrorCode::InternalServerError,
+/// Returns `batch` without the requests that make it revert, which are rejected into `rejected`,
+/// together with the gas [`Prober::estimate`] for the rest, or `None` when no request is left.
+///
+/// A batch is all-or-nothing, so a revert does not say which request caused it. The first
+/// reverting request is the one that turns a passing prefix of the batch into a reverting one: it
+/// is found by bisecting with [`Prober::check`], rejected, and the rest is estimated again. Every
+/// probe runs the requests in their final order, so conflicts between them are caught too. When
+/// the first request reverts on its own with an error no request can cause, such as a paused
+/// registry, the whole batch fails with it instead. Requests left when the budget is spent fail
+/// as undetermined.
+async fn drop_reverting<E: BatcherEnvelope>(
+    mut batch: Vec<E>,
+    rejected: &mut Vec<RejectedRequest>,
+    mut budget: ProbeBudget,
+    prober: &impl Prober<E>,
+) -> Result<Option<(Vec<E>, u64)>, alloy::contract::Error> {
+    // `batch[..passing]` passed together when last probed.
+    let mut passing = 0;
+    'isolate: loop {
+        if batch.is_empty() {
+            return Ok(None);
+        }
+        let mut revert = match budget.run(prober.estimate(&batch)).await? {
+            Some(Ok(estimate)) => return Ok(Some((batch, estimate))),
+            Some(Err(revert)) => revert,
+            None => break,
+        };
+        if passing == batch.len() {
+            // The state changed since the prefix passed.
+            passing = 0;
+        }
+
+        // `batch[..passing]` passes and `batch[..hi]` reverts with `revert`.
+        let mut hi = batch.len();
+        while hi - passing > 1 {
+            let mid = passing + (hi - passing) / 2;
+            match budget.run(prober.check(&batch[..mid])).await? {
+                Some(Ok(())) => passing = mid,
+                Some(Err(error)) => {
+                    hi = mid;
+                    revert = error;
+                }
+                None => break 'isolate,
+            }
+        }
+
+        let culprit = batch.remove(passing);
+        let culprit = RejectedRequest::reverted(culprit.request_id().to_owned(), revert);
+        if passing == 0 && matches!(culprit.code, GatewayErrorCode::BadRequest) {
+            rejected.extend(batch.iter().map(|e| {
+                RejectedRequest::reverted(e.request_id().to_owned(), culprit.error.clone())
+            }));
+            rejected.push(culprit);
+            return Ok(None);
+        }
+        rejected.push(culprit);
+    }
+
+    let error = format!(
+        "could not isolate reverting account creations within {MAX_PROBES_PER_BATCH} simulations \
+         and {SIMULATION_DEADLINE:?}"
+    );
+    rejected.extend(
+        batch
+            .iter()
+            .map(|e| RejectedRequest::undetermined(e.request_id().to_owned(), error.clone())),
+    );
+    Ok(None)
+}
+
+/// Simulates a batch of requests.
+trait Prober<E> {
+    /// Estimates the gas the batch needs, which fails if it reverts.
+    fn estimate(&self, batch: &[E]) -> impl Future<Output = Probed<u64>> + Send;
+
+    /// Checks whether the batch reverts, more cheaply than estimating it.
+    fn check(&self, batch: &[E]) -> impl Future<Output = Probed<()>> + Send;
+}
+
+struct RegistryProber<'a> {
+    strategy: &'a CreateStrategy,
+    registry: &'a WorldIdRegistryInstance<Arc<DynProvider>>,
+}
+
+impl Prober<CreateReqEnvelope> for RegistryProber<'_> {
+    async fn estimate(&self, batch: &[CreateReqEnvelope]) -> Probed<u64> {
+        probed(
+            self.strategy
+                .call(self.registry, batch)
+                .estimate_gas()
+                .await,
+        )
+    }
+
+    async fn check(&self, batch: &[CreateReqEnvelope]) -> Probed<()> {
+        probed(
+            self.strategy
+                .call(self.registry, batch)
+                .call()
+                .await
+                .map(drop),
+        )
+    }
+}
+
+/// A simulation's result: `Ok(Err(revert))` when the call reverted, `Err` when the RPC failed.
+type Probed<T> = Result<Result<T, String>, alloy::contract::Error>;
+
+fn probed<T>(result: Result<T, alloy::contract::Error>) -> Probed<T> {
+    match result {
+        Ok(value) => Ok(Ok(value)),
+        Err(error) => match revert_message(&error) {
+            Some(revert) => Ok(Err(revert)),
+            None => Err(error),
+        },
+    }
+}
+
+/// The simulation calls and time left for isolating one batch's reverting requests.
+struct ProbeBudget {
+    left: usize,
+    deadline: Instant,
+}
+
+impl ProbeBudget {
+    /// Runs `probe`, or returns `None` once the budget is spent, including when `probe` runs past
+    /// the deadline.
+    async fn run<T>(
+        &mut self,
+        probe: impl Future<Output = Probed<T>>,
+    ) -> Result<Option<Result<T, String>>, alloy::contract::Error> {
+        if self.left == 0 {
+            return Ok(None);
+        }
+        self.left -= 1;
+        match tokio::time::timeout_at(self.deadline, probe).await {
+            Ok(probed) => probed.map(Some),
+            Err(_elapsed) => Ok(None),
+        }
     }
 }
 
@@ -483,5 +520,181 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(nonce_before, nonce_after);
+    }
+
+    mod isolation {
+        use std::{
+            collections::HashSet,
+            sync::atomic::{AtomicUsize, Ordering},
+        };
+
+        use alloy::sol_types::SolError as _;
+        use world_id_registries::world_id::WorldIdRegistry::AuthenticatorAddressAlreadyInUse;
+
+        use super::super::*;
+
+        struct Request(&'static str);
+
+        impl BatcherEnvelope for Request {
+            fn request_id(&self) -> &str {
+                self.0
+            }
+        }
+
+        fn revert(selector: [u8; 4]) -> String {
+            format!("execution reverted, data: \"0x{}\"", hex::encode(selector))
+        }
+
+        /// Reverts whenever `reverts` says the candidate does, counting every probe. Estimates a
+        /// batch's gas as its length.
+        struct FakeProber<F> {
+            reverts: F,
+            probes: AtomicUsize,
+        }
+
+        impl<F: Fn(&[&str]) -> Option<String> + Sync> FakeProber<F> {
+            fn outcome(&self, batch: &[Request]) -> Result<(), String> {
+                self.probes.fetch_add(1, Ordering::Relaxed);
+                let ids: Vec<&str> = batch.iter().map(|r| r.0).collect();
+                (self.reverts)(&ids).map_or(Ok(()), Err)
+            }
+        }
+
+        impl<F: Fn(&[&str]) -> Option<String> + Sync> Prober<Request> for FakeProber<F> {
+            async fn estimate(&self, batch: &[Request]) -> Probed<u64> {
+                Ok(self.outcome(batch).map(|()| batch.len() as u64))
+            }
+
+            async fn check(&self, batch: &[Request]) -> Probed<()> {
+                Ok(self.outcome(batch))
+            }
+        }
+
+        fn budget(probes: usize) -> ProbeBudget {
+            ProbeBudget {
+                left: probes,
+                deadline: Instant::now() + Duration::from_secs(60),
+            }
+        }
+
+        async fn isolate(
+            ids: &[&'static str],
+            probes: usize,
+            reverts: impl Fn(&[&str]) -> Option<String> + Sync,
+        ) -> (Option<Vec<String>>, Vec<RejectedRequest>, usize) {
+            let mut rejected = Vec::new();
+            let prober = FakeProber {
+                reverts,
+                probes: AtomicUsize::new(0),
+            };
+            let kept = drop_reverting(
+                ids.iter().copied().map(Request).collect(),
+                &mut rejected,
+                budget(probes),
+                &prober,
+            )
+            .await
+            .unwrap();
+            let kept = kept.map(|(batch, estimate)| {
+                assert_eq!(estimate, batch.len() as u64, "estimate of the batch sent");
+                batch.into_iter().map(|r| r.0.to_string()).collect()
+            });
+            (kept, rejected, prober.probes.into_inner())
+        }
+
+        /// Reverts with `AuthenticatorAddressAlreadyInUse` when a candidate contains any of `bad`.
+        fn any_of(bad: &'static [&'static str]) -> impl Fn(&[&str]) -> Option<String> {
+            move |ids| {
+                ids.iter()
+                    .any(|id| bad.contains(id))
+                    .then(|| revert(AuthenticatorAddressAlreadyInUse::SELECTOR))
+            }
+        }
+
+        fn rejected_ids(rejected: &[RejectedRequest]) -> HashSet<&str> {
+            rejected.iter().map(|r| r.id.as_str()).collect()
+        }
+
+        const IDS: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
+
+        #[tokio::test]
+        async fn passing_batch_costs_one_probe() {
+            let (kept, rejected, probes) = isolate(&IDS, 64, any_of(&[])).await;
+            assert_eq!(kept.unwrap(), IDS);
+            assert!(rejected.is_empty());
+            assert_eq!(probes, 1);
+        }
+
+        #[tokio::test]
+        async fn rejects_only_reverting_requests_wherever_they_are() {
+            for bad in [&["a"][..], &["h"], &["d", "e"], &["a", "h"]] {
+                let bad: &'static [&'static str] = Box::leak(bad.to_vec().into_boxed_slice());
+                let (kept, rejected, _) = isolate(&IDS, 64, any_of(bad)).await;
+                let expected: Vec<&str> = IDS.into_iter().filter(|id| !bad.contains(id)).collect();
+                assert_eq!(kept.unwrap(), expected, "bad: {bad:?}");
+                assert_eq!(rejected_ids(&rejected), bad.iter().copied().collect());
+                assert!(
+                    rejected
+                        .iter()
+                        .all(|r| matches!(r.code, GatewayErrorCode::AuthenticatorAlreadyExists))
+                );
+            }
+        }
+
+        /// Two requests that only revert together lose the later one.
+        #[tokio::test]
+        async fn rejects_the_later_of_two_conflicting_requests() {
+            let conflict = |ids: &[&str]| {
+                (ids.contains(&"b") && ids.contains(&"f"))
+                    .then(|| revert(AuthenticatorAddressAlreadyInUse::SELECTOR))
+            };
+            let (kept, rejected, _) = isolate(&IDS, 64, conflict).await;
+            assert_eq!(kept.unwrap(), ["a", "b", "c", "d", "e", "g", "h"]);
+            assert_eq!(rejected_ids(&rejected), HashSet::from(["f"]));
+        }
+
+        /// A revert no request can cause fails the batch without bisecting every request.
+        #[tokio::test]
+        async fn unrecognized_revert_of_the_first_request_fails_the_batch() {
+            let paused = |_: &[&str]| Some(revert([0xde, 0xad, 0xbe, 0xef]));
+            let (kept, rejected, probes) = isolate(&IDS, 64, paused).await;
+            assert!(kept.is_none());
+            assert_eq!(rejected_ids(&rejected), IDS.into_iter().collect());
+            assert_eq!(probes, 4, "one estimate and three bisection steps");
+        }
+
+        #[tokio::test]
+        async fn spent_budget_fails_the_rest_as_undetermined() {
+            let (kept, rejected, probes) = isolate(&IDS, 3, any_of(&["h"])).await;
+            assert!(kept.is_none());
+            assert_eq!(probes, 3);
+            assert_eq!(rejected_ids(&rejected), IDS.into_iter().collect());
+            assert!(
+                rejected
+                    .iter()
+                    .all(|r| matches!(r.code, GatewayErrorCode::InternalServerError))
+            );
+        }
+
+        struct Unreachable;
+
+        impl Prober<Request> for Unreachable {
+            async fn estimate(&self, _: &[Request]) -> Probed<u64> {
+                Err(alloy::contract::Error::ContractNotDeployed)
+            }
+
+            async fn check(&self, _: &[Request]) -> Probed<()> {
+                Err(alloy::contract::Error::ContractNotDeployed)
+            }
+        }
+
+        #[tokio::test]
+        async fn rpc_failure_is_not_a_revert() {
+            let mut rejected = Vec::new();
+            let result =
+                drop_reverting(vec![Request("a")], &mut rejected, budget(64), &Unreachable).await;
+            assert!(result.is_err());
+            assert!(rejected.is_empty());
+        }
     }
 }
