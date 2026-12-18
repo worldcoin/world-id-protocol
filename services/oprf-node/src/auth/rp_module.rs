@@ -39,11 +39,10 @@ use taceo_oprf::types::{
 use tracing::instrument;
 use world_id_primitives::{
     FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
-    billing::{BILLED_ACTION_PREFIX, BillingContext, BillingPeriod},
+    billing::{BILLED_ACTION_PREFIX, BillingContext},
     oprf::{NullifierOprfRequestAuthV1, RpSignatureVerification, WorldIdRequestAuthError},
     rp::RpId,
 };
-use world_id_registries::world_id_billing::WorldIdBilling;
 
 pub(crate) mod wip101;
 
@@ -397,13 +396,17 @@ impl RpModuleAuth {
         Ok(rp.oprf_key_id)
     }
 
-    /// Checks local scope and action bindings before authenticating the request.
+    /// Checks a billing query (WIP-107 §4.5) at `now` before its RP signature and query proof: the
+    /// signed action is a Proof of Embedding Similarity's, `scope` names this node's Billing
+    /// Contract, the request's RP and a canonical period active at `now`, and `action` is the
+    /// `billingAction` of `scope`.
     fn check_billing_query(
         &self,
         action: FieldElement,
         signed_action: FieldElement,
         scope: &BillingContext,
         rp_id: RpId,
+        now: u64,
     ) -> Result<(), RpModuleError> {
         let billing = self.billing.ok_or(RpModuleError::BillingQueriesDisabled)?;
         let invalid = |context| Err(RpModuleError::InvalidBillingQuery { context });
@@ -417,6 +420,10 @@ impl RpModuleAuth {
         }
         if scope.rp_id != rp_id {
             return invalid("scope names another RP");
+        }
+        // Also rejects a noncanonical `period_start`.
+        if !scope.is_active_at(now) {
+            return invalid("period_start is not a canonical period active now");
         }
         if action != scope.billing_action() {
             return invalid("action is not the billing action of scope");
@@ -478,11 +485,14 @@ impl RpModuleAuth {
                         scope,
                     }) => {
                         metrics::auth_module::inc_billing();
+                        let now = u64::try_from(Utc::now().timestamp())
+                            .map_err(|_| eyre::eyre!("system clock is before the Unix epoch"))?;
                         self.check_billing_query(
                             action,
                             signed_action,
                             &scope,
                             request.auth.rp_id,
+                            now,
                         )?;
                         NonceScope::Billing
                     }
@@ -503,11 +513,6 @@ impl RpModuleAuth {
 
         let oprf_key_id = verify_rp_signature_check?;
         merkle_check?;
-        if let Some(RpSignatureVerification::Billing { scope, .. }) =
-            request.auth.rp_signature_verification
-        {
-            self.check_current_period(&scope).await?;
-        }
 
         let valid = super::verify_query_proof(
             &self.query_vk,
@@ -530,39 +535,6 @@ impl RpModuleAuth {
         } else {
             Err(RpModuleError::InvalidQueryProof)
         }
-    }
-
-    /// Check the contract after the signature and Merkle root, before spending the nonce.
-    async fn check_current_period(&self, scope: &BillingContext) -> Result<(), RpModuleError> {
-        let contract = WorldIdBilling::new(scope.billing_contract, self.rpc_provider.inner());
-        let call = contract.getBillingPeriods(scope.rp_id.into_inner());
-        let response = tokio::time::timeout(self.timeout_external_eth_call, call.call()).await;
-        let schedule = response
-            .map_err(|_| eyre::eyre!("billing period lookup timed out"))?
-            .map_err(|error| eyre::eyre!("billing period lookup failed: {error}"))?;
-        let now = u64::try_from(Utc::now().timestamp())
-            .map_err(|_| eyre::eyre!("system clock is before the Unix epoch"))?;
-        Self::validate_period(
-            scope,
-            BillingPeriod {
-                start: schedule.current.start,
-                end: schedule.current.end,
-            },
-            now,
-        )
-    }
-
-    fn validate_period(
-        scope: &BillingContext,
-        period: BillingPeriod,
-        now: u64,
-    ) -> Result<(), RpModuleError> {
-        if scope.period_start != period.start || !period.contains(now) {
-            return Err(RpModuleError::InvalidBillingQuery {
-                context: "period_start is not the current RP period",
-            });
-        }
-        Ok(())
     }
 }
 

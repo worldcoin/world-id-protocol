@@ -15,7 +15,7 @@ use taceo_oprf::types::api::{OprfRequest, OprfRequestAuthenticator as _};
 use uuid::Uuid;
 use world_id_primitives::{
     FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
-    billing::{BillingContext, BillingPeriod},
+    billing::{self, BillingContext},
     oprf::{NullifierOprfRequestAuthV1, RpSignatureVerification, error_codes},
     rp::RpId,
 };
@@ -155,7 +155,8 @@ impl RpModuleTestSetup {
     /// carried as verification data.
     async fn new_billing() -> eyre::Result<Self> {
         let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
-        let (request_authenticator, request) = billing_auth_and_request(&infra).await?;
+        let request_authenticator = RpModuleAuth::new_uniqueness(infra.rp_module_args());
+        let request = billing_request(&infra)?;
         Ok(Self {
             setup: infra.setup,
             request_authenticator,
@@ -235,35 +236,15 @@ fn uniqueness_request(
 
 /// A valid billing query for the current period, signed by the fixture RP over an action with
 /// MSB `0x03` and the fixture nonce.
-async fn billing_auth_and_request(
+fn billing_request(
     infra: &AuthModulesTestSetup,
-) -> eyre::Result<(RpModuleAuth, OprfRequest<NullifierOprfRequestAuthV1>)> {
-    use alloy::providers::ext::AnvilApi as _;
-
+) -> eyre::Result<OprfRequest<NullifierOprfRequestAuthV1>> {
     let rp_id = infra.setup.rp_fixture.world_rp_id;
-    let anvil = &infra.setup.anvil;
-    let address = anvil
-        .deploy_world_id_billing(
-            anvil.signer(0)?,
-            infra.setup.world_id_registry,
-            infra.setup.rp_registry,
-        )
-        .await?
-        .billing;
-    let rp_signer = LocalSigner::from_signing_key(infra.setup.rp_fixture.signing_key.clone());
-    // The fixture RP manages its own schedule and needs gas for the initial setup.
-    anvil
-        .provider()?
-        .anvil_set_balance(rp_signer.address(), U256::from(10u64.pow(18)))
-        .await?;
-    let period = anvil
-        .set_billing_anniversary(rp_signer.clone(), address, rp_id, 10, 52_223)
-        .await?;
     let scope = BillingContext {
         chain_id: U256::from(TEST_BILLING_CHAIN_ID),
-        billing_contract: address,
+        billing_contract: TEST_BILLING_CONTRACT,
         rp_id,
-        period_start: period.start,
+        period_start: billing::period_start(chrono::Utc::now().timestamp().try_into()?)?,
     };
     let billing_action = scope.billing_action();
     let bundle = infra.generate_query_proof(billing_action, rp_id.into())?;
@@ -271,6 +252,7 @@ async fn billing_auth_and_request(
     let signed_action = action_with_msb(OprfPrefix::EmbeddingSimilarity as u8);
     let created_at = infra.setup.rp_fixture.current_timestamp;
     let expires_at = infra.setup.rp_fixture.expiration_timestamp;
+    let rp_signer = LocalSigner::from_signing_key(infra.setup.rp_fixture.signing_key.clone());
     let msg = world_id_primitives::rp::compute_rp_signature_msg(
         bundle.nonce,
         created_at,
@@ -295,14 +277,11 @@ async fn billing_auth_and_request(
         }),
     };
 
-    let mut args = infra.rp_module_args();
-    args.billing = Some(BillingContractConfig::new(TEST_BILLING_CHAIN_ID, address));
-    let request = OprfRequest {
+    Ok(OprfRequest {
         request_id: Uuid::new_v4(),
         blinded_query: bundle.blinded_query,
         auth,
-    };
-    Ok((RpModuleAuth::new_uniqueness(args), request))
+    })
 }
 
 // ── Shared test helpers ──────────────────────────────────────────────────
@@ -757,8 +736,9 @@ async fn test_billing_replay() -> eyre::Result<()> {
 async fn test_billing_nonce_scope_is_separate_from_uniqueness() -> eyre::Result<()> {
     // One RP request authorizes one application query and one billing query, each once.
     let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
+    let authenticator = RpModuleAuth::new_uniqueness(infra.rp_module_args());
     let uniqueness = uniqueness_request(&infra)?;
-    let (authenticator, billing) = billing_auth_and_request(&infra).await?;
+    let billing = billing_request(&infra)?;
     assert_eq!(uniqueness.auth.nonce, billing.auth.nonce);
 
     authenticator
@@ -834,7 +814,7 @@ async fn test_session_seed_rejects_billing_verification() -> eyre::Result<()> {
             chain_id: U256::from(TEST_BILLING_CHAIN_ID),
             billing_contract: TEST_BILLING_CONTRACT,
             rp_id: setup.request.auth.rp_id,
-            period_start: NOVEMBER_2026,
+            period_start: billing::period_start(chrono::Utc::now().timestamp().try_into()?)?,
         },
     });
     setup
@@ -847,9 +827,9 @@ async fn test_session_seed_rejects_billing_verification() -> eyre::Result<()> {
 
 // ── Billing query checks at a fixed time ─────────────────────────────────
 
-/// Example RP renewal at noon UTC on 1 November 2026.
+/// Midnight Anywhere on Earth on 1 November 2026, a canonical period start.
 const NOVEMBER_2026: u64 = 1_793_534_400;
-/// Next renewal at noon UTC on 1 December 2026.
+/// Midnight Anywhere on Earth on 1 December 2026, the next period start.
 const DECEMBER_2026: u64 = NOVEMBER_2026 + 30 * 24 * 60 * 60;
 const BILLED_RP: u64 = 7;
 
@@ -883,13 +863,6 @@ fn check_billing(
         action_with_msb(OprfPrefix::EmbeddingSimilarity as u8).into(),
         scope,
         RpId::new(BILLED_RP),
-    )?;
-    RpModuleAuth::validate_period(
-        scope,
-        BillingPeriod {
-            start: NOVEMBER_2026,
-            end: DECEMBER_2026,
-        },
         now,
     )
 }
@@ -902,7 +875,7 @@ fn assert_invalid_billing(result: Result<(), RpModuleError>, expected: &str) {
     }
 }
 
-const INACTIVE_PERIOD: &str = "period_start is not the current RP period";
+const INACTIVE_PERIOD: &str = "period_start is not a canonical period active now";
 
 #[tokio::test]
 async fn test_billing_check_accepts_the_current_period() {
@@ -917,13 +890,14 @@ async fn test_billing_check_accepts_the_current_period() {
 }
 
 #[tokio::test]
-async fn test_billing_check_rejects_the_next_period_even_one_second_early() {
+async fn test_billing_check_accepts_the_next_period_during_the_overlap() {
+    let scope = billing_scope(DECEMBER_2026);
+    for now in [DECEMBER_2026 - billing::PERIOD_OVERLAP, DECEMBER_2026 - 1] {
+        check_billing(&billing_auth(), &scope, now).expect("next period is active");
+    }
+    let before_overlap = DECEMBER_2026 - billing::PERIOD_OVERLAP - 1;
     assert_invalid_billing(
-        check_billing(
-            &billing_auth(),
-            &billing_scope(DECEMBER_2026),
-            DECEMBER_2026 - 1,
-        ),
+        check_billing(&billing_auth(), &scope, before_overlap),
         INACTIVE_PERIOD,
     );
 }
@@ -941,7 +915,7 @@ async fn test_billing_check_rejects_an_ended_period() {
 }
 
 #[tokio::test]
-async fn test_billing_check_rejects_a_start_inside_the_current_period() {
+async fn test_billing_check_rejects_a_noncanonical_period() {
     assert_invalid_billing(
         check_billing(
             &billing_auth(),
@@ -989,6 +963,7 @@ async fn test_billing_check_rejects_a_signed_uniqueness_action() {
             action_with_msb(0x00).into(),
             &scope,
             RpId::new(BILLED_RP),
+            NOVEMBER_2026 + 60,
         ),
         "signed action MSB must be 0x03",
     );
@@ -1003,6 +978,7 @@ async fn test_billing_check_rejects_another_action() {
             action_with_msb(OprfPrefix::EmbeddingSimilarity as u8).into(),
             &scope,
             RpId::new(BILLED_RP),
+            NOVEMBER_2026 + 60,
         ),
         "action is not the billing action of scope",
     );
@@ -1188,15 +1164,15 @@ fn session_seed_request(
 /// rejects a replay of each, so the test cannot pass with replay protection off.
 async fn assert_one_nonce_across_modules(
     infra: &AuthModulesTestSetup,
-    nullifier_auth: &RpModuleAuth,
     nullifier_query: &OprfRequest<NullifierOprfRequestAuthV1>,
     seed_query: &OprfRequest<NullifierOprfRequestAuthV1>,
 ) {
     assert_eq!(nullifier_query.auth.nonce, seed_query.auth.nonce);
     // Cloned args hand both modules the same `NonceHistory`.
+    let nullifier_auth = RpModuleAuth::new_uniqueness(infra.rp_module_args());
     let session_auth = RpModuleAuth::new_session(infra.rp_module_args());
     let queries = [
-        (nullifier_auth, nullifier_query),
+        (&nullifier_auth, nullifier_query),
         (&session_auth, seed_query),
     ];
 
@@ -1227,8 +1203,7 @@ async fn test_create_and_bind_shares_one_nonce_across_modules() -> eyre::Result<
             action: infra.setup.rp_fixture.action.into(),
         },
     )?;
-    let authenticator = RpModuleAuth::new_uniqueness(infra.rp_module_args());
-    assert_one_nonce_across_modules(&infra, &authenticator, &uniqueness, &seed).await;
+    assert_one_nonce_across_modules(&infra, &uniqueness, &seed).await;
     Ok(())
 }
 
@@ -1236,7 +1211,7 @@ async fn test_create_and_bind_shares_one_nonce_across_modules() -> eyre::Result<
 async fn test_billed_embedding_similarity_shares_one_nonce_across_modules() -> eyre::Result<()> {
     // WIP-107 billing query plus session seed, both signed over one action with MSB 0x03.
     let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
-    let (authenticator, billing) = billing_auth_and_request(&infra).await?;
+    let billing = billing_request(&infra)?;
     let Some(RpSignatureVerification::Billing { action, .. }) =
         billing.auth.rp_signature_verification
     else {
@@ -1247,6 +1222,6 @@ async fn test_billed_embedding_similarity_shares_one_nonce_across_modules() -> e
         billing.auth.signature.expect("billing query is signed"),
         RpSignatureVerification::EmbeddingSimilarityAction { action },
     )?;
-    assert_one_nonce_across_modules(&infra, &authenticator, &billing, &seed).await;
+    assert_one_nonce_across_modules(&infra, &billing, &seed).await;
     Ok(())
 }

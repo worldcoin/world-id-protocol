@@ -42,7 +42,7 @@ use world_id_primitives::{
     POH_ISSUER_SCHEMA_ID, ProofResponse, SELFIE_CHECK_ISSUER_SCHEMA_ID, ServiceEndpoint,
     SessionRef, TREE_DEPTH,
     api_types::GatewayRequestState,
-    billing::{BillingContext, BillingPeriod, BillingWitness},
+    billing::{BillingContext, BillingWitness},
     merkle::AccountInclusionProof,
 };
 
@@ -110,8 +110,6 @@ pub struct FixtureBilling {
     pub deploy_block: u64,
     /// The context the account registers in, active now.
     pub scope: BillingContext,
-    /// Inclusive start and exclusive end returned by the billing contract.
-    pub period: BillingPeriod,
 }
 
 struct Services {
@@ -295,8 +293,8 @@ impl EmbeddingSimilarityFixture {
                         anvil.signer(3)?,
                         deployment.billing,
                         rp_fixture.world_rp_id,
-                        10,
-                        14 * 60 * 60,
+                        1,
+                        12 * 60 * 60,
                     )
                     .await?;
                 let scope = BillingContext {
@@ -323,7 +321,6 @@ impl EmbeddingSimilarityFixture {
                     chain_id,
                     contract: deployment.billing,
                     deploy_block,
-                    period,
                     scope,
                 })
             }
@@ -463,13 +460,7 @@ impl EmbeddingSimilarityFixture {
             .ok_or_else(|| eyre!("the fixture was spawned without billing"))?;
         let query = self
             .authenticator
-            .generate_billing_nullifier(
-                &self.proof_request,
-                &billing.scope,
-                billing.period,
-                now_secs(),
-                None,
-            )
+            .generate_billing_nullifier(&self.proof_request, &billing.scope, now_secs(), None)
             .await?;
         let witness = query.billing_witness();
         let registration = self.authenticator.generate_billing_registration(
