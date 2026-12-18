@@ -61,12 +61,12 @@ impl BatcherHandle {
             Command::Operation {
                 id,
                 calldata,
-                runs_last,
+                isolated,
             } => {
                 let envelope = OpsEnvelope {
                     id: id.to_string(),
                     calldata,
-                    runs_last,
+                    isolated,
                 };
                 self.ops.tx.send(envelope).await.is_ok()
             }
@@ -77,7 +77,7 @@ impl BatcherHandle {
                 let envelope = OpsEnvelope {
                     id: id.to_string(),
                     calldata,
-                    runs_last: false,
+                    isolated: true,
                 };
                 // Shed instead of waiting for room: a registration queued behind a full channel
                 // would outlive the orphan sweeper's `Queued` threshold (see
@@ -104,8 +104,8 @@ pub enum Command {
     Operation {
         id: Uuid,
         calldata: Bytes,
-        /// Placed after the other calls of its batch.
-        runs_last: bool,
+        /// Sent in a transaction of its own.
+        isolated: bool,
     },
     /// A `WorldIDBilling.register` call, sent on its own as soon as it arrives.
     RegisterBilling {
@@ -125,17 +125,17 @@ impl Command {
         Self::Operation {
             id,
             calldata,
-            runs_last: false,
+            isolated: false,
         }
     }
 
-    /// Create a `recoverAccount` command. It runs after the management operations of its batch,
-    /// which on V3 cannot invalidate it, while a management call placed after it would revert.
+    /// Create a `recoverAccount` command. It is sent in a transaction of its own, so a reverting
+    /// call of another request cannot take a signed recovery down with it.
     pub fn recovery(id: Uuid, calldata: Bytes) -> Self {
         Self::Operation {
             id,
             calldata,
-            runs_last: true,
+            isolated: true,
         }
     }
 
@@ -151,6 +151,11 @@ impl Command {
 /// status updates.
 pub(crate) trait BatcherEnvelope: Send + 'static {
     fn request_id(&self) -> &str;
+
+    /// Whether the envelope must be sent in a transaction of its own.
+    fn isolated(&self) -> bool {
+        false
+    }
 }
 
 /// Return value from a successful [`BatchSubmitStrategy::send_batch`] call.
@@ -358,8 +363,10 @@ where
                     }
 
                     let take_n = decision.target_batch_size.min(queue.len()).max(1);
-                    let batch = queue.drain(..take_n).map(|timed| timed.envelope).collect();
-                    self.submit_common(batch).await;
+                    let batch = queue.drain(..take_n).map(|timed| timed.envelope);
+                    for transaction in split_isolated(batch) {
+                        self.submit_common(transaction).await;
+                    }
 
                     next_eval = Instant::now() + reeval_interval;
                 }
@@ -381,6 +388,23 @@ where
             }
         }
     }
+}
+
+/// Splits `batch` into transactions in queue order: each isolated envelope alone, and every run
+/// of the others between them together.
+fn split_isolated<E: BatcherEnvelope>(batch: impl IntoIterator<Item = E>) -> Vec<Vec<E>> {
+    let mut transactions: Vec<Vec<E>> = Vec::new();
+    for envelope in batch {
+        match transactions.last_mut() {
+            Some(shared)
+                if !envelope.isolated() && shared.first().is_some_and(|e| !e.isolated()) =>
+            {
+                shared.push(envelope);
+            }
+            _ => transactions.push(vec![envelope]),
+        }
+    }
+    transactions
 }
 
 // ── Shared submission path ──────────────────────────────────────────────
@@ -531,6 +555,31 @@ mod tests {
         fn request_id(&self) -> &str {
             &self.0
         }
+
+        fn isolated(&self) -> bool {
+            self.0.starts_with("isolated")
+        }
+    }
+
+    #[test]
+    fn isolated_envelopes_get_their_own_transaction_in_queue_order() {
+        let batch = ["a", "isolated-1", "isolated-2", "b", "c", "isolated-3", "d"]
+            .map(|id| TestEnvelope(id.to_string()));
+        let transactions: Vec<Vec<String>> = split_isolated(batch)
+            .into_iter()
+            .map(|tx| tx.into_iter().map(|e| e.0).collect())
+            .collect();
+        assert_eq!(
+            transactions,
+            vec![
+                vec!["a"],
+                vec!["isolated-1"],
+                vec!["isolated-2"],
+                vec!["b", "c"],
+                vec!["isolated-3"],
+                vec!["d"],
+            ]
+        );
     }
 
     /// Records the request IDs of every batch it is asked to send, then fails

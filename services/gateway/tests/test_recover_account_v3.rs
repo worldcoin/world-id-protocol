@@ -131,10 +131,14 @@ async fn recovery_is_accepted_while_management_operation_is_in_flight() {
         .await
         .expect("recovery should not wait for the in-flight management operation");
 
-    for id in [&management_id, &recovery_id] {
-        let tx_hash = wait_for_finalized(&account.gw.client, &account.gw.base_url, id).await;
-        assert!(!tx_hash.is_empty(), "request {id:?} should be finalized");
-    }
+    let management_tx =
+        wait_for_finalized(&account.gw.client, &account.gw.base_url, &management_id).await;
+    let recovery_tx =
+        wait_for_finalized(&account.gw.client, &account.gw.base_url, &recovery_id).await;
+    assert_ne!(
+        management_tx, recovery_tx,
+        "a recovery is sent in a transaction of its own"
+    );
     wait_for_authenticator(&account.registry, new_authenticator).await;
     assert_eq!(
         account
@@ -147,8 +151,8 @@ async fn recovery_is_accepted_while_management_operation_is_in_flight() {
     );
 }
 
-// A management operation accepted while a recovery is in flight could land after it and revert
-// the shared batch, so it is rejected until the recovery is done.
+// A management operation accepted while a recovery is in flight could land after it and revert,
+// taking the other calls of its batch down with it, so it is rejected until the recovery is done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn management_operation_is_rejected_while_recovery_is_in_flight() {
     let account = Account::create(spawn_test_gateway_v3(Some(3_000)).await).await;

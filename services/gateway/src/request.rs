@@ -5,7 +5,7 @@ use crate::{
     config::RegistryVersion,
     error::GatewayErrorResponse,
     request_tracker::{
-        InflightLocks, InflightScope, RateLimitBucket, RequestTracker, inflight_key,
+        InflightLocks, InflightScope, RateLimitBucket, RequestTracker, inflight_key, now_unix_secs,
     },
     routes::validation::RequestValidation,
 };
@@ -42,9 +42,9 @@ pub struct GatewayContext {
     pub registry_version: RegistryVersion,
     /// The WIP-107 Billing Contract; `None` disables billing registrations.
     pub billing: Option<Arc<Billing>>,
-    /// How long a billing registration's authorization must stay valid when accepted: the
-    /// longest it can stay queued, until the orphan sweeper fails it, plus time for inclusion.
-    pub billing_min_validity_secs: u64,
+    /// How long a billing authorization or a V3 recovery nonce must stay valid when accepted: the
+    /// longest a request can stay queued, until the orphan sweeper fails it, plus time for inclusion.
+    pub min_validity_secs: u64,
     pub tracker: RequestTracker,
     pub batcher: BatcherHandle,
     pub root_cache: Cache<U256, U256>,
@@ -475,16 +475,23 @@ impl IntoCommand for RecoverAccountRequest {
     }
 }
 
+impl IntoRequestWithRateLimit for RecoverAccountRequest {}
+
 impl Request<RecoverAccountRequest> {
-    /// Validates and simulates the recovery, then counts it in its leaf's recovery bucket.
+    /// Validates, simulates and rate-limits the recovery.
     ///
-    /// Counting after validation keeps requests without a valid Recovery Agent signature from
-    /// exhausting the bucket, which is separate from the management bucket for the same reason.
+    /// Before V3 the recovery shares its leaf's bucket and is counted before validation, like
+    /// management. From V3 it is counted after validation in a recovery bucket of its own, so a
+    /// compromised authenticator cannot exhaust the limit to hold off a signed recovery.
     pub async fn validate_with_rate_limit(
         payload: RecoverAccountRequest,
         id: Uuid,
         ctx: &GatewayContext,
     ) -> Result<Self, GatewayErrorResponse> {
+        if ctx.registry_version != RegistryVersion::V3 {
+            return payload.into_request_with_rate_limit(id, ctx).await;
+        }
+        ensure_recovery_deadline(payload.nonce, now_unix_secs(), ctx.min_validity_secs)?;
         let request = payload.into_request(id, ctx).await?;
         ctx.tracker
             .check_rate_limit(
@@ -501,6 +508,24 @@ impl Request<RecoverAccountRequest> {
     ) -> Result<SubmittedRequest, GatewayErrorResponse> {
         submit_request(self, ctx).await
     }
+}
+
+/// Rejects a V3 recovery nonce whose deadline, in its upper 64 bits, is less than
+/// `min_validity_secs` away: `recoverAccount` checks the deadline at inclusion, so a recovery that
+/// expires while queued would revert and pay gas for nothing.
+fn ensure_recovery_deadline(
+    nonce: U256,
+    now: u64,
+    min_validity_secs: u64,
+) -> Result<(), GatewayErrorResponse> {
+    let deadline: U256 = nonce >> 192;
+    if deadline < U256::from(now.saturating_add(min_validity_secs)) {
+        return Err(GatewayErrorResponse::bad_request_message(format!(
+            "nonce deadline must be at least {min_validity_secs}s away; sign a fresh nonce from \
+             getRecoveryNonce"
+        )));
+    }
+    Ok(())
 }
 
 // =============================================================================
@@ -597,6 +622,14 @@ mod tests {
 
     fn execute_agent_update() -> ExecuteRecoveryAgentUpdateRequest {
         ExecuteRecoveryAgentUpdateRequest { leaf_index: 7 }
+    }
+
+    #[test]
+    fn recovery_deadline_needs_min_validity() {
+        let nonce = |deadline: u64| (U256::from(deadline) << 192) | U256::from(3);
+        assert!(ensure_recovery_deadline(nonce(1_120), 1_000, 120).is_ok());
+        assert!(ensure_recovery_deadline(nonce(1_119), 1_000, 120).is_err());
+        assert!(ensure_recovery_deadline(U256::from(3), 1_000, 120).is_err());
     }
 
     #[test]
