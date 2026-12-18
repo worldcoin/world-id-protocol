@@ -27,9 +27,10 @@ const CREATE_ACCOUNT_BUCKET_KEY: &str = "gateway:ratelimit:create_account";
 /// `units_per_token` (the window in milliseconds), so a millisecond refills
 /// exactly `capacity` units and all arithmetic stays in exact integers. A
 /// missing or malformed bucket, including non-finite or negative fields,
-/// starts full; a level stored with another window
-/// is rescaled, then clamped to the current capacity. Time running backwards
-/// refills nothing and never moves `last_refill_ms` back.
+/// starts full. A level stored with another window is rescaled, then clamped
+/// to the current capacity; when the window grew, the key's expiry is extended
+/// to the new window so it cannot expire into a full bucket early. Time running
+/// backwards refills nothing and never moves `last_refill_ms` back.
 const TOKEN_BUCKET_LUA: &str = r#"
 local function stored_number(value)
     local number = tonumber(value)
@@ -51,6 +52,9 @@ local function refill_bucket(bucket_key, capacity, window_ms, now_ms)
 
     if units_per_token ~= window_ms then
         units = math.floor(units * window_ms / units_per_token)
+        if units_per_token < window_ms then
+            redis.call('PEXPIRE', bucket_key, string.format('%.0f', window_ms))
+        end
     end
     local elapsed_ms = math.min(math.max(now_ms - last_refill_ms, 0), window_ms)
     units = math.max(math.min(units + elapsed_ms * capacity, full), 0)
@@ -291,7 +295,7 @@ impl RequestStore {
     }
 
     /// Returns whether the account creation bucket holds at least one token,
-    /// without taking it.
+    /// without taking it. Only the key's expiry may change.
     pub(crate) async fn create_account_bucket_has_token(
         &self,
         bucket: TokenBucket,
@@ -1238,6 +1242,40 @@ mod tests {
         assert_eq!(
             create_account_with_bucket(&store, "request-0", bucket(1, 0)).await,
             CreateRequestOutcome::Created
+        );
+    }
+
+    #[tokio::test]
+    async fn create_account_bucket_expiry_follows_window_increase() {
+        let (store, _redis) = store().await;
+
+        assert_eq!(
+            create_account_with_bucket(&store, "request-0", bucket(1, 0)).await,
+            CreateRequestOutcome::Created
+        );
+
+        // The empty bucket is only read, never written, under the longer window.
+        let longer_window_ms = 3_600_000;
+        let longer_window = TokenBucket {
+            window_ms: longer_window_ms,
+            ..bucket(1, 0)
+        };
+        assert!(
+            !store
+                .create_account_bucket_has_token(longer_window)
+                .await
+                .unwrap()
+        );
+
+        let mut manager = store.manager.clone();
+        let ttl_ms: i64 = redis::cmd("PTTL")
+            .arg(CREATE_ACCOUNT_BUCKET_KEY)
+            .query_async(&mut manager)
+            .await
+            .unwrap();
+        assert!(
+            ttl_ms > BUCKET_WINDOW_MS as i64 && ttl_ms <= longer_window_ms as i64,
+            "ttl: {ttl_ms}"
         );
     }
 }
