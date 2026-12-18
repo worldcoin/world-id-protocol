@@ -216,8 +216,8 @@ async fn e2e_billing_registration() -> Result<()> {
             anvil.signer(3)?,
             billing.billing,
             rp_fixture.world_rp_id,
-            10,
-            14 * 60 * 60,
+            1,
+            12 * 60 * 60,
         )
         .await?;
     let scope = BillingContext {
@@ -307,7 +307,7 @@ async fn e2e_billing_registration() -> Result<()> {
 
     // Billing query, registration proof, and relay.
     let billing_query = authenticator
-        .generate_billing_nullifier(&proof_request, &scope, period, now_secs(), None)
+        .generate_billing_nullifier(&proof_request, &scope, now_secs(), None)
         .await?;
     let witness = billing_query.billing_witness();
     let registration = authenticator.generate_billing_registration(
