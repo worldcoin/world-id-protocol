@@ -41,7 +41,8 @@ pub enum RateLimitBucket {
 /// Scope of an in-flight lock key.
 #[derive(Debug, Clone, Copy)]
 pub enum InflightScope {
-    /// An authenticator address in account creation.
+    /// An authenticator address, held by account creation and by every request adding an
+    /// authenticator, so no two in-flight requests claim one address.
     Create,
     /// A billing nullifier.
     Billing,
@@ -717,6 +718,75 @@ mod tests {
                 let exists: bool = manager.exists(lock).await.unwrap();
                 assert!(!exists, "{lock} should be released");
             }
+        }
+    }
+
+    /// An account creation and an operation adding an authenticator share one lock per address,
+    /// whichever comes first, and a terminal status releases every lock its request holds.
+    #[tokio::test]
+    async fn authenticator_address_lock_is_shared_with_account_creation() {
+        let (store, _redis) = store().await;
+        let mut manager = store.manager.clone();
+        let address_lock = inflight_key(
+            InflightScope::Create,
+            "0x00000000000000000000000000000000000A11cE",
+        );
+        let leaf_lock = inflight_key(InflightScope::Leaf, "7");
+        let create = InflightLocks {
+            held: vec![address_lock.clone()],
+            blocked_by: Vec::new(),
+        };
+        let insert = InflightLocks {
+            held: vec![leaf_lock.clone(), address_lock.clone()],
+            blocked_by: Vec::new(),
+        };
+        let duplicate = CreateRequestOutcome::DuplicateInflight(address_lock.clone());
+        let insert_kind = GatewayRequestKind::InsertAuthenticator;
+
+        store
+            .create_request("create", GatewayRequestKind::CreateAccount, &create, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .create_request("insert", insert_kind, &insert, 11)
+                .await
+                .unwrap(),
+            duplicate,
+        );
+        assert!(store.request("insert").await.unwrap().is_none());
+        let leaf_locked: bool = manager.exists(&leaf_lock).await.unwrap();
+        assert!(
+            !leaf_locked,
+            "a rejected request must not keep its other locks"
+        );
+
+        let finalized = GatewayRequestState::Finalized {
+            tx_hash: "0xabc".to_string(),
+        };
+        store.update_status("create", &finalized, 12).await.unwrap();
+        assert_eq!(
+            store
+                .create_request("insert", insert_kind, &insert, 13)
+                .await
+                .unwrap(),
+            CreateRequestOutcome::Created,
+        );
+        assert_eq!(
+            store
+                .create_request("create-2", GatewayRequestKind::CreateAccount, &create, 14)
+                .await
+                .unwrap(),
+            duplicate,
+        );
+
+        store
+            .update_status("insert", &GatewayRequestState::failed("reverted", None), 15)
+            .await
+            .unwrap();
+        for lock in [&leaf_lock, &address_lock] {
+            let exists: bool = manager.exists(lock).await.unwrap();
+            assert!(!exists, "{lock} must be released by a terminal status");
         }
     }
 

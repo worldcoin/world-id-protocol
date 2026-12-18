@@ -40,6 +40,13 @@ const LEAF_OPS: [GatewayRequestKind; 4] = [
     GatewayRequestKind::RecoverAccount,
 ];
 
+/// Leaf operations that add an authenticator address to the account.
+const ADDRESS_OPS: [GatewayRequestKind; 3] = [
+    GatewayRequestKind::InsertAuthenticator,
+    GatewayRequestKind::UpdateAuthenticator,
+    GatewayRequestKind::RecoverAccount,
+];
+
 // ---------------------------------------------------------------------------
 // Helper utilities
 // ---------------------------------------------------------------------------
@@ -268,6 +275,7 @@ fn dummy_zk_source() -> Arc<dyn ZkArtifactSource> {
 ///
 /// - create-account -> `gateway:inflight:create:{addr}`
 /// - insert/update/remove/recover -> `gateway:inflight:leaf:{leaf_index}`
+/// - insert/update/recover also -> `gateway:inflight:create:{new_authenticator_address}`
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_lock_created_on_submit() {
     ensure_crypto_provider();
@@ -304,6 +312,46 @@ async fn test_lock_created_on_submit() {
         assert!(
             redis_key_exists(&gw, &leaf_key).await,
             "leaf lock key should exist after {op:?} on leaf {leaf_index}",
+        );
+        let (_, aux_addr) = derive_keys_from_seed(aux_seed);
+        let address_key = format!("gateway:inflight:create:{aux_addr}");
+        assert_eq!(
+            redis_key_exists(&gw, &address_key).await,
+            !matches!(op, GatewayRequestKind::RemoveAuthenticator),
+            "address lock after {op:?} on leaf {leaf_index}",
+        );
+    }
+}
+
+/// While an account creation for an authenticator address is in flight, an operation adding the
+/// same address to another account is rejected without acquiring its leaf lock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_address_conflict_with_inflight_create() {
+    ensure_crypto_provider();
+    let gw = spawn_test_gateway(Some(30_000)).await;
+
+    for op in &ADDRESS_OPS {
+        let op_seed: [u8; 32] = rand::random();
+        let recovery_signer = PrivateKeySigner::from_bytes(&op_seed.into()).unwrap();
+        let (mut auth, _stub) =
+            register_and_init(&gw, op_seed, Some(recovery_signer.address())).await;
+        let leaf_index = auth.leaf_index();
+
+        let contested_seed: [u8; 32] = rand::random();
+        let config = make_config(&gw, "http://127.0.0.1:0");
+        let _initializing = Authenticator::register(&contested_seed, config, None)
+            .await
+            .expect("register failed");
+
+        let err = dispatch_op(&mut auth, *op, contested_seed, &recovery_signer)
+            .await
+            .expect_err(&format!(
+                "{op:?} of an address being created: expected rejection"
+            ));
+        assert_duplicate_in_flight(err, &format!("{op:?} of an address being created"));
+        assert!(
+            !redis_key_exists(&gw, &format!("gateway:inflight:leaf:{leaf_index}")).await,
+            "a rejected {op:?} must not hold its leaf lock",
         );
     }
 }

@@ -18,7 +18,7 @@ use tokio::sync::{Mutex, mpsc};
 
 use crate::RequestTracker;
 
-use super::{OpsEnvelope, PendingBatchTx, claim_requests, send_claimed};
+use super::{BatchSend, OpsEnvelope, PendingBatchTx, claim_requests, send_claimed};
 
 /// Label of billing transactions in metrics and logs.
 const BATCH_TYPE: &str = "billing";
@@ -74,8 +74,8 @@ impl BillingSender {
             .with_to(self.billing_contract)
             .with_input(envelope.calldata);
         let send = async {
-            let builder = self.provider.send_transaction(request).await?;
-            Ok(PendingBatchTx::new(builder))
+            let sent = self.provider.send_transaction(request).await;
+            BatchSend::unsimulated(sent.map(PendingBatchTx::new).map_err(Into::into))
         };
         send_claimed(&self.tracker, &self.tx_send_lock, BATCH_TYPE, ids, send).await;
     }
