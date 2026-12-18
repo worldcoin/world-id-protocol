@@ -13,6 +13,19 @@ Longer values produce a startup warning and are capped at 10 minutes.
 Cache hits do not extend the lifetime. The first request after expiry reads
 the registry again.
 
+## Billing periods
+
+For WIP-107 billing queries, set both `TACEO_OPRF_NODE__SERVICE__BILLING__CHAIN_ID`
+and `TACEO_OPRF_NODE__SERVICE__BILLING__CONTRACT`. Use the billing proxy on the
+node's RPC chain. Before switching nodes, check that the proxy supports
+`getBillingPeriods(uint64)`. Leave both settings unset to reject billing queries.
+
+After checking the RP signature and Merkle root, the node reads the RP's current
+period directly from the proxy. The requested start must match and the node's
+UTC clock must fall within `[start, end)`. An unset schedule, RPC failure or
+timeout rejects the query without spending the nonce. Monitor the RPC duration
+with `taceo.oprf.node.billing.period_lookup_seconds`.
+
 ## Releases
 
 `world-id-oprf-node` is released independently from the published Rust crates. Releases are
