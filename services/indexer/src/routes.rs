@@ -5,8 +5,9 @@ use world_id_primitives::api_types::{
     AccountInclusionProofSchema, IndexerAuthenticatorPubkeysResponse,
     IndexerAuthenticatorsResponse, IndexerBilledRpsResponse, IndexerBillingCapacityResponse,
     IndexerPackedAccountRequest, IndexerPackedAccountResponse, IndexerPendingRecoveryAgentResponse,
-    IndexerQueryRequest, IndexerRecoveryAgentResponse, IndexerSignatureNonceResponse,
-    IndexerVerifyInputs, IndexerVerifyRequest, IndexerVerifyResponse,
+    IndexerQueryRequest, IndexerRecoveryAgentResponse, IndexerRecoveryNonceResponse,
+    IndexerSignatureNonceResponse, IndexerVerifyInputs, IndexerVerifyRequest,
+    IndexerVerifyResponse,
 };
 use world_id_services_common::V1RecoveryAgentMethodsDeprecationLayer;
 
@@ -18,6 +19,7 @@ mod get_billing_capacity;
 mod get_packed_account;
 mod get_pending_recovery_agent;
 mod get_recovery_agent;
+mod get_recovery_nonce;
 mod get_signature_nonce;
 mod health;
 mod inclusion_proof;
@@ -32,6 +34,7 @@ mod verify;
         get_billing_capacity::handler,
         get_packed_account::handler,
         get_signature_nonce::handler,
+        get_recovery_nonce::handler,
         get_recovery_agent::handler,
         get_pending_recovery_agent::handler,
         inclusion_proof::handler,
@@ -46,6 +49,7 @@ mod verify;
         IndexerPackedAccountResponse,
         IndexerQueryRequest,
         IndexerSignatureNonceResponse,
+        IndexerRecoveryNonceResponse,
         IndexerRecoveryAgentResponse,
         IndexerPendingRecoveryAgentResponse,
         AccountInclusionProofSchema,
@@ -86,6 +90,10 @@ pub(crate) fn handler(state: AppState, request_timeout_secs: u64) -> Router {
         .route(
             "/signature-nonce",
             axum::routing::post(get_signature_nonce::handler),
+        )
+        .route(
+            "/recovery-nonce",
+            axum::routing::post(get_recovery_nonce::handler),
         )
         .route(
             "/recovery-agent",

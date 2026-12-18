@@ -31,6 +31,15 @@ impl TestSetup {
     }
 
     pub async fn new_with_tree_depth(tree_depth: u64) -> Self {
+        Self::spawn(tree_depth, false).await
+    }
+
+    /// Like [`Self::new`], with the registry upgraded to V3.
+    pub async fn new_v3() -> Self {
+        Self::spawn(TREE_DEPTH as u64, true).await
+    }
+
+    async fn spawn(tree_depth: u64, v3: bool) -> Self {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
             .try_init();
@@ -41,10 +50,14 @@ impl TestSetup {
 
         let anvil = TestAnvil::spawn().expect("failed to spawn anvil");
         let deployer = anvil.signer(0).expect("failed to obtain deployer signer");
-        let registry_address = anvil
-            .deploy_world_id_registry_with_depth(deployer.clone(), tree_depth)
-            .await
-            .expect("failed to deploy WorldIDRegistry");
+        let registry_address = if v3 {
+            anvil.deploy_world_id_registry_v3(deployer.clone()).await
+        } else {
+            anvil
+                .deploy_world_id_registry_with_depth(deployer.clone(), tree_depth)
+                .await
+        }
+        .expect("failed to deploy WorldIDRegistry");
 
         // Other endpoint tests need an initialized verifier pointing to this registry.
         // Issuer/OPRF dependencies are unused there; real-proof tests supply their own fixtures.
