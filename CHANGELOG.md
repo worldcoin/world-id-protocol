@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.30.0...world-id-primitives-v0.31.0) - 2026-12-18
+
+### Fixed
+
+- separate recovery nonce from authenticator management ([#1379](https://github.com/worldcoin/world-id-protocol/pull/1379))
+- *(contracts)* bind core proxy ownership to CREATE2 initialization ([#1371](https://github.com/worldcoin/world-id-protocol/pull/1371))
+- reject out-of-range genesis cutoff in Noir nullifier verifier ([#1360](https://github.com/worldcoin/world-id-protocol/pull/1360))
+
 ## [0.30.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.29.0...world-id-primitives-v0.30.0) - 2026-12-10
 
 ### Added
