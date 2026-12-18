@@ -92,19 +92,21 @@ abstract contract WorldIDBase is Initializable, Ownable2StepUpgradeable, UUPSUpg
 
     /// @notice Initializes base upgradeable state (ownership + EIP-712 domain + fee config).
     /// @dev Must be called from the inheriting contract's initializer.
+    /// @param initialOwner The owner of the proxy.
     /// @param name The EIP-712 signing domain name.
     /// @param version The EIP-712 signing domain version.
     /// @param feeRecipient The initial fee recipient.
     /// @param feeToken The initial ERC20 token used for fees.
     /// @param registrationFee The initial fee amount.
     function __BaseUpgradeable_init(
+        address initialOwner,
         string memory name,
         string memory version,
         address feeRecipient,
         address feeToken,
         uint256 registrationFee
     ) internal onlyInitializing {
-        __Ownable_init(msg.sender);
+        __Ownable_init(initialOwner);
         __Ownable2Step_init();
         __EIP712_init(name, version);
 

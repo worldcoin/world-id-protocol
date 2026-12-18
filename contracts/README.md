@@ -20,3 +20,13 @@ The original V1 registry artifacts can be reproduced from commit `f387e0100f1f17
 git checkout f387e0100f1f17414c13438059015c80cebe3977
 cd contracts && forge build --contracts src/core/WorldIDRegistry.sol
 ```
+
+### Deploying core proxies on a new chain
+
+Set `deployer` in `script/core/config/<env>.json` to the intended initial owner of all four proxies. The broadcaster pays for deployment and can be a different account. Confirm that the chain has Foundry's standard CREATE2 factory at `0x4e59b44847b379578588920cA78FbF26c0B4956C`.
+
+Run `just core-deploy-dry-run <env>` and review the owner and predicted addresses before broadcasting. The script calls `initializeWithOwner` in each proxy constructor. Changing the owner changes the CREATE2 address even with the same salt. Recompute any preselected addresses before deploying. The original `initialize` functions still assign ownership to their caller and are intended for direct deployments.
+
+If a deployment is interrupted, rerun with the same build, configuration and salts. The script checks the proxy bytecode, implementation, owner, pending owner and initial settings before reuse. Investigate any mismatch before proceeding. A dry run leaves deployment files untouched. A broadcast records both the broadcaster (`deployer`) and `initialOwner` in the deployment file.
+
+This script bootstraps new chains. Existing deployments need no migration or ownership transfer.

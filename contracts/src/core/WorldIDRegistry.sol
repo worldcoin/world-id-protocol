@@ -112,9 +112,19 @@ contract WorldIDRegistry is WorldIDBase, IWorldIDRegistry {
     function initialize(uint256 initialTreeDepth, address feeRecipient, address feeToken, uint256 registrationFee)
         public
         virtual
-        initializer
     {
-        __BaseUpgradeable_init(EIP712_NAME, EIP712_VERSION, feeRecipient, feeToken, registrationFee);
+        initializeWithOwner(msg.sender, initialTreeDepth, feeRecipient, feeToken, registrationFee);
+    }
+
+    /// @notice Initializes the proxy with an explicit owner when deployed through a factory.
+    function initializeWithOwner(
+        address initialOwner,
+        uint256 initialTreeDepth,
+        address feeRecipient,
+        address feeToken,
+        uint256 registrationFee
+    ) public virtual initializer {
+        __BaseUpgradeable_init(initialOwner, EIP712_NAME, EIP712_VERSION, feeRecipient, feeToken, registrationFee);
 
         _treeDepth = initialTreeDepth;
         _tree.initWithDefaultZeroes(_treeDepth);

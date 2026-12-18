@@ -2,34 +2,16 @@
 pragma solidity ^0.8.13;
 
 import {Script, console2} from "forge-std/Script.sol";
-import {WorldIDRegistry} from "../../src/core/WorldIDRegistry.sol";
+import {VmSafe} from "forge-std/Vm.sol";
 import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
-import {Ownable2StepUpgradeable} from "@openzeppelin/contracts-upgradeable/access/Ownable2StepUpgradeable.sol";
+import {ERC1967Utils} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol";
+import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
+import {WorldIDBase} from "../../src/core/abstract/WorldIDBase.sol";
+import {WorldIDRegistry} from "../../src/core/WorldIDRegistry.sol";
 import {CredentialSchemaIssuerRegistry} from "../../src/core/CredentialSchemaIssuerRegistry.sol";
 import {RpRegistry} from "../../src/core/RpRegistry.sol";
 import {WorldIDVerifier} from "../../src/core/WorldIDVerifier.sol";
 import {Verifier} from "../../src/core/Verifier.sol";
-
-/// @title WorldIDDeployer
-/// @notice Helper contract that deploys proxies via CREATE2 and transfers ownership to the caller.
-contract WorldIDDeployer {
-    /// @notice Deploys a contract using CREATE2 and initiates ownership transfer to msg.sender.
-    /// @param salt The salt to use for the CREATE2 deployment.
-    /// @param initCode The init code of the contract to deploy.
-    /// @return addr The address of the deployed contract.
-    function deploy(bytes32 salt, bytes memory initCode) external returns (address addr) {
-        assembly {
-            addr := create2(0, add(initCode, 0x20), mload(initCode), salt)
-            if iszero(extcodesize(addr)) {
-                mstore(0x00, 0x2f8f8019)
-                revert(0x1c, 0x04)
-            }
-        }
-        // The proxy's owner is this contract (msg.sender in initialize = address(this)).
-        // Initiate 2-step transfer to the caller (the EOA).
-        Ownable2StepUpgradeable(addr).transferOwnership(msg.sender);
-    }
-}
 
 /// @title Deploy
 /// @notice Bootstraps and deploys all World ID contracts for a given environment.
@@ -45,47 +27,30 @@ contract Deploy is Script {
     address public rpRegistryImplAddress;
     address public worldIDVerifierImplAddress;
 
-    WorldIDDeployer internal _deployer = WorldIDDeployer(0x7f170d4E2EB55F170fd67d247e03B2973Bf34085);
+    // Foundry sends salted deployments through the deterministic deployment proxy at CREATE2_FACTORY.
+    bytes32 internal constant FACTORY_CODE_HASH = 0x2fa86add0aed31f33a762c9d88e807c475bd51d0f52bd0955754b2608f7e4989;
 
-    /// @notice Deploy all contracts for the given environment.
-    /// @dev Usage: forge script script/Deploy.s.sol --sig "run(string)" "staging" --broadcast --private-key $PK
-    /// @param env The environment name matching a file in script/config/ (e.g. "local", "staging", "production").
+    /// @notice Deploy core contracts with the configured deployer as the initial owner.
     function run(string calldata env) public {
         string memory config = _loadConfig(env);
-
         vm.startBroadcast();
-
-        if (address(_deployer).code.length == 0) {
-            _deployer = new WorldIDDeployer{salt: bytes32(0)}();
-            console2.log("Deployed WorldIDDeployer at:", address(_deployer));
-        } else {
-            console2.log("WorldIDDeployer found at:", address(_deployer));
-        }
-
         _run(config);
-
-        // Accept ownership on all proxies (completing the 2-step transfer)
-        _acceptOwnership();
-
         vm.stopBroadcast();
 
-        _writeDeployment(env);
+        if (vm.isContext(VmSafe.ForgeContext.ScriptBroadcast) || vm.isContext(VmSafe.ForgeContext.ScriptResume)) {
+            _writeDeployment(env);
+        }
     }
 
     function _run(string memory config) internal virtual {
-        deployWorldIdRegistry(config);
-        deployCredentialSchemaIssuerRegistry(config);
-        deployRpRegistry(config);
-        deployWorldIdVerifier(config);
-    }
-
-    /// @notice Accepts ownership on all deployed proxies, completing the 2-step transfer
-    ///         from the WorldIDDeployer to the broadcaster (PRIVATE_KEY address).
-    function _acceptOwnership() internal virtual {
-        Ownable2StepUpgradeable(worldIDRegistryAddress).acceptOwnership();
-        Ownable2StepUpgradeable(credentialSchemaIssuerRegistryAddress).acceptOwnership();
-        Ownable2StepUpgradeable(rpRegistryAddress).acceptOwnership();
-        Ownable2StepUpgradeable(worldIDVerifierAddress).acceptOwnership();
+        require(CREATE2_FACTORY.codehash == FACTORY_CODE_HASH, "Unexpected CREATE2 factory");
+        address initialOwner = vm.parseJsonAddress(config, ".deployer");
+        require(initialOwner != address(0), "Missing initial owner");
+        console2.log("Initial owner:", initialOwner);
+        deployWorldIdRegistry(config, initialOwner);
+        deployCredentialSchemaIssuerRegistry(config, initialOwner);
+        deployRpRegistry(config, initialOwner);
+        deployWorldIdVerifier(config, initialOwner);
     }
 
     /// @notice Returns a salt, preferring the environment variable if set over the JSON config value.
@@ -96,7 +61,7 @@ contract Deploy is Script {
         return vm.envOr(envVar, vm.parseJsonBytes32(config, string.concat(".salts.", key)));
     }
 
-    function deployWorldIdRegistry(string memory config) public {
+    function deployWorldIdRegistry(string memory config, address initialOwner) internal {
         uint256 treeDepth = vm.parseJsonUint(config, ".worldIDRegistry.treeDepth");
         address feeRecipient = vm.parseJsonAddress(config, ".worldIDRegistry.feeRecipient");
         address feeToken = vm.parseJsonAddress(config, ".worldIDRegistry.feeToken");
@@ -111,22 +76,27 @@ contract Deploy is Script {
         console2.log("  proxy salt:       ");
         console2.logBytes32(salt);
 
-        WorldIDRegistry implementation = new WorldIDRegistry{salt: bytes32(uint256(3))}();
-        worldIDRegistryImplAddress = address(implementation);
-        console2.log("  implementation:   ", worldIDRegistryImplAddress);
-
-        bytes memory initData = abi.encodeWithSelector(
-            WorldIDRegistry.initialize.selector, treeDepth, feeRecipient, feeToken, registrationFee
+        bytes32 implSalt = bytes32(uint256(3));
+        worldIDRegistryImplAddress = vm.computeCreate2Address(implSalt, keccak256(type(WorldIDRegistry).creationCode));
+        if (worldIDRegistryImplAddress.code.length == 0) {
+            require(
+                address(new WorldIDRegistry{salt: implSalt}()) == worldIDRegistryImplAddress,
+                "Unexpected implementation address"
+            );
+        }
+        bytes memory initData = abi.encodeCall(
+            WorldIDRegistry.initializeWithOwner, (initialOwner, treeDepth, feeRecipient, feeToken, registrationFee)
         );
-        bytes memory initCode = abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(implementation, initData));
-        console2.log("  proxy init code hash:");
-        console2.logBytes32(keccak256(initCode));
-
-        worldIDRegistryAddress = deploy(salt, initCode);
-        console2.log("  proxy:            ", worldIDRegistryAddress);
+        worldIDRegistryAddress = _deployProxy(salt, worldIDRegistryImplAddress, initData, initialOwner);
+        _checkFees(worldIDRegistryAddress, feeRecipient, feeToken, registrationFee);
+        WorldIDRegistry registry = WorldIDRegistry(worldIDRegistryAddress);
+        require(registry.getTreeDepth() == treeDepth, "Unexpected tree depth");
+        require(registry.getMaxAuthenticators() == 7, "Unexpected authenticator limit");
+        require(registry.getRootValidityWindow() == 1 hours, "Unexpected root validity window");
+        require(registry.getRecoveryAgentUpdateCooldown() == 14 days, "Unexpected recovery cooldown");
     }
 
-    function deployCredentialSchemaIssuerRegistry(string memory config) public {
+    function deployCredentialSchemaIssuerRegistry(string memory config, address initialOwner) internal {
         address feeRecipient = vm.parseJsonAddress(config, ".credentialSchemaIssuerRegistry.feeRecipient");
         address feeToken = vm.parseJsonAddress(config, ".credentialSchemaIssuerRegistry.feeToken");
         uint256 registrationFee = vm.parseJsonUint(config, ".credentialSchemaIssuerRegistry.registrationFee");
@@ -141,26 +111,31 @@ contract Deploy is Script {
         console2.log("  proxy salt:       ");
         console2.logBytes32(salt);
 
-        CredentialSchemaIssuerRegistry implementation = new CredentialSchemaIssuerRegistry{salt: bytes32(uint256(1))}();
-        credentialSchemaIssuerRegistryImplAddress = address(implementation);
-        console2.log("  implementation:   ", credentialSchemaIssuerRegistryImplAddress);
-
-        bytes memory initData = abi.encodeWithSelector(
-            CredentialSchemaIssuerRegistry.initialize.selector,
-            feeRecipient,
-            feeToken,
-            registrationFee,
-            oprfKeyRegistryAddress
+        bytes32 implSalt = bytes32(uint256(1));
+        credentialSchemaIssuerRegistryImplAddress =
+            vm.computeCreate2Address(implSalt, keccak256(type(CredentialSchemaIssuerRegistry).creationCode));
+        if (credentialSchemaIssuerRegistryImplAddress.code.length == 0) {
+            require(
+                address(new CredentialSchemaIssuerRegistry{salt: implSalt}())
+                    == credentialSchemaIssuerRegistryImplAddress,
+                "Unexpected implementation address"
+            );
+        }
+        bytes memory initData = abi.encodeCall(
+            CredentialSchemaIssuerRegistry.initializeWithOwner,
+            (initialOwner, feeRecipient, feeToken, registrationFee, oprfKeyRegistryAddress)
         );
-        bytes memory initCode = abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(implementation, initData));
-        console2.log("  proxy init code hash:");
-        console2.logBytes32(keccak256(initCode));
-
-        credentialSchemaIssuerRegistryAddress = deploy(salt, initCode);
-        console2.log("  proxy:            ", credentialSchemaIssuerRegistryAddress);
+        credentialSchemaIssuerRegistryAddress =
+            _deployProxy(salt, credentialSchemaIssuerRegistryImplAddress, initData, initialOwner);
+        _checkFees(credentialSchemaIssuerRegistryAddress, feeRecipient, feeToken, registrationFee);
+        require(
+            CredentialSchemaIssuerRegistry(credentialSchemaIssuerRegistryAddress).getOprfKeyRegistry()
+                == oprfKeyRegistryAddress,
+            "Unexpected issuer OPRF registry"
+        );
     }
 
-    function deployRpRegistry(string memory config) public {
+    function deployRpRegistry(string memory config, address initialOwner) internal {
         address feeRecipient = vm.parseJsonAddress(config, ".rpRegistry.feeRecipient");
         address feeToken = vm.parseJsonAddress(config, ".rpRegistry.feeToken");
         uint256 registrationFee = vm.parseJsonUint(config, ".rpRegistry.registrationFee");
@@ -175,31 +150,38 @@ contract Deploy is Script {
         console2.log("  proxy salt:       ");
         console2.logBytes32(salt);
 
-        RpRegistry implementation = new RpRegistry{salt: bytes32(uint256(1))}();
-        rpRegistryImplAddress = address(implementation);
-        console2.log("  implementation:   ", rpRegistryImplAddress);
-
-        bytes memory initData = abi.encodeWithSelector(
-            RpRegistry.initialize.selector, feeRecipient, feeToken, registrationFee, oprfKeyRegistryAddress
+        bytes32 implSalt = bytes32(uint256(1));
+        rpRegistryImplAddress = vm.computeCreate2Address(implSalt, keccak256(type(RpRegistry).creationCode));
+        if (rpRegistryImplAddress.code.length == 0) {
+            require(
+                address(new RpRegistry{salt: implSalt}()) == rpRegistryImplAddress, "Unexpected implementation address"
+            );
+        }
+        bytes memory initData = abi.encodeCall(
+            RpRegistry.initializeWithOwner,
+            (initialOwner, feeRecipient, feeToken, registrationFee, oprfKeyRegistryAddress)
         );
-        bytes memory initCode = abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(implementation, initData));
-        console2.log("  proxy init code hash:");
-        console2.logBytes32(keccak256(initCode));
-
-        rpRegistryAddress = deploy(salt, initCode);
-        console2.log("  proxy:            ", rpRegistryAddress);
+        rpRegistryAddress = _deployProxy(salt, rpRegistryImplAddress, initData, initialOwner);
+        _checkFees(rpRegistryAddress, feeRecipient, feeToken, registrationFee);
+        require(
+            RpRegistry(rpRegistryAddress).getOprfKeyRegistry() == oprfKeyRegistryAddress, "Unexpected RP OPRF registry"
+        );
     }
 
-    function deployWorldIdVerifier(string memory config) public {
+    function deployWorldIdVerifier(string memory config, address initialOwner) internal {
         address oprfKeyRegistryAddress = vm.parseJsonAddress(config, ".externalDependencies.oprfKeyRegistry");
-        uint64 minExpirationThreshold = uint64(vm.parseJsonUint(config, ".worldIDVerifier.minExpirationThreshold"));
+        uint64 minExpirationThreshold =
+            SafeCast.toUint64(vm.parseJsonUint(config, ".worldIDVerifier.minExpirationThreshold"));
         bytes32 verifierSalt = _getSalt(config, "verifier", "SALT_VERIFIER");
         bytes32 salt = _getSalt(config, "worldIDVerifier", "SALT_WORLD_ID_VERIFIER");
 
         console2.log("--- Verifier ---");
         console2.log("  salt:             ");
         console2.logBytes32(verifierSalt);
-        verifierAddress = address(new Verifier{salt: verifierSalt}());
+        verifierAddress = vm.computeCreate2Address(verifierSalt, keccak256(type(Verifier).creationCode));
+        if (verifierAddress.code.length == 0) {
+            require(address(new Verifier{salt: verifierSalt}()) == verifierAddress, "Unexpected verifier address");
+        }
         console2.log("  address:          ", verifierAddress);
 
         console2.log("--- WorldIDVerifier ---");
@@ -211,24 +193,74 @@ contract Deploy is Script {
         console2.log("  proxy salt:       ");
         console2.logBytes32(salt);
 
-        WorldIDVerifier implementation = new WorldIDVerifier{salt: bytes32(uint256(1))}();
-        worldIDVerifierImplAddress = address(implementation);
-        console2.log("  implementation:   ", worldIDVerifierImplAddress);
-
-        bytes memory initData = abi.encodeWithSelector(
-            WorldIDVerifier.initialize.selector,
-            credentialSchemaIssuerRegistryAddress,
-            worldIDRegistryAddress,
-            oprfKeyRegistryAddress,
-            verifierAddress,
-            minExpirationThreshold
+        bytes32 implSalt = bytes32(uint256(1));
+        worldIDVerifierImplAddress = vm.computeCreate2Address(implSalt, keccak256(type(WorldIDVerifier).creationCode));
+        if (worldIDVerifierImplAddress.code.length == 0) {
+            require(
+                address(new WorldIDVerifier{salt: implSalt}()) == worldIDVerifierImplAddress,
+                "Unexpected implementation address"
+            );
+        }
+        bytes memory initData = abi.encodeCall(
+            WorldIDVerifier.initializeWithOwner,
+            (
+                initialOwner,
+                credentialSchemaIssuerRegistryAddress,
+                worldIDRegistryAddress,
+                oprfKeyRegistryAddress,
+                verifierAddress,
+                minExpirationThreshold
+            )
         );
-        bytes memory initCode = abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(implementation, initData));
-        console2.log("  proxy init code hash:");
-        console2.logBytes32(keccak256(initCode));
+        worldIDVerifierAddress = _deployProxy(salt, worldIDVerifierImplAddress, initData, initialOwner);
+        _checkFees(worldIDVerifierAddress, address(0), address(0), 0);
+        WorldIDVerifier verifier = WorldIDVerifier(worldIDVerifierAddress);
+        require(
+            verifier.getCredentialSchemaIssuerRegistry() == credentialSchemaIssuerRegistryAddress,
+            "Unexpected issuer registry"
+        );
+        require(verifier.getWorldIDRegistry() == worldIDRegistryAddress, "Unexpected World ID registry");
+        require(
+            verifier.getTreeDepth() == WorldIDRegistry(worldIDRegistryAddress).getTreeDepth(),
+            "Unexpected verifier tree depth"
+        );
+        require(verifier.getOprfKeyRegistry() == oprfKeyRegistryAddress, "Unexpected verifier OPRF registry");
+        require(verifier.getVerifier() == verifierAddress, "Unexpected verifier");
+        require(verifier.getMinExpirationThreshold() == minExpirationThreshold, "Unexpected expiration threshold");
+    }
 
-        worldIDVerifierAddress = deploy(salt, initCode);
-        console2.log("  proxy:            ", worldIDVerifierAddress);
+    function _deployProxy(bytes32 salt, address implementation, bytes memory initData, address initialOwner)
+        internal
+        returns (address proxy)
+    {
+        bytes32 initCodeHash =
+            keccak256(abi.encodePacked(type(ERC1967Proxy).creationCode, abi.encode(implementation, initData)));
+        proxy = vm.computeCreate2Address(salt, initCodeHash);
+        console2.log("  implementation:   ", implementation);
+        console2.log("  proxy init code hash:");
+        console2.logBytes32(initCodeHash);
+        console2.log("  proxy:            ", proxy);
+
+        if (proxy.code.length == 0) {
+            require(
+                address(new ERC1967Proxy{salt: salt}(implementation, initData)) == proxy, "Unexpected proxy address"
+            );
+        }
+
+        require(proxy.codehash == keccak256(type(ERC1967Proxy).runtimeCode), "Unexpected proxy code");
+        require(
+            vm.load(proxy, ERC1967Utils.IMPLEMENTATION_SLOT) == bytes32(uint256(uint160(implementation))),
+            "Unexpected implementation"
+        );
+        require(WorldIDBase(proxy).owner() == initialOwner, "Unexpected owner");
+        require(WorldIDBase(proxy).pendingOwner() == address(0), "Unexpected pending owner");
+    }
+
+    function _checkFees(address proxy, address recipient, address token, uint256 fee) internal view {
+        WorldIDBase registry = WorldIDBase(proxy);
+        require(registry.getFeeRecipient() == recipient, "Unexpected fee recipient");
+        require(registry.getFeeToken() == token, "Unexpected fee token");
+        require(registry.getRegistrationFee() == fee, "Unexpected registration fee");
     }
 
     /// @notice Loads a JSON config file for the given environment.
@@ -264,6 +296,7 @@ contract Deploy is Script {
         string memory root = "root";
         vm.serializeUint(root, "chainId", block.chainid);
         vm.serializeAddress(root, "deployer", msg.sender);
+        vm.serializeAddress(root, "initialOwner", WorldIDBase(worldIDRegistryAddress).owner());
         vm.serializeUint(root, "timestamp", block.timestamp);
         vm.serializeString(root, "commitSha", vm.envOr("GIT_COMMIT", string("")));
         vm.serializeAddress(root, "verifier", verifierAddress);
@@ -275,15 +308,6 @@ contract Deploy is Script {
         string memory path = string.concat("deployments/core/", env, ".json");
         vm.writeJson(json, path);
         console2.log("Deployment written to", path);
-    }
-
-    /// @notice Deploys a contract using CREATE2 via the WorldIDDeployer.
-    /// @dev The deployer creates the proxy and initiates ownership transfer to the broadcaster.
-    ///      Call `_acceptOwnership()` after all deploys to complete the transfer.
-    /// @param salt The salt to use for the CREATE2 deployment.
-    /// @param initCode The init code of the contract to deploy.
-    function deploy(bytes32 salt, bytes memory initCode) public returns (address addr) {
-        addr = _deployer.deploy(salt, initCode);
     }
 
     /// @notice Updates the WorldIDRegistry address on a deployed WorldIDVerifier proxy.

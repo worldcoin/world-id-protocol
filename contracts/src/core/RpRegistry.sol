@@ -68,11 +68,21 @@ contract RpRegistry is WorldIDBase, IRpRegistry {
     function initialize(address feeRecipient, address feeToken, uint256 registrationFee, address oprfKeyRegistry)
         public
         virtual
-        initializer
     {
+        initializeWithOwner(msg.sender, feeRecipient, feeToken, registrationFee, oprfKeyRegistry);
+    }
+
+    /// @notice Initializes the proxy with an explicit owner when deployed through a factory.
+    function initializeWithOwner(
+        address initialOwner,
+        address feeRecipient,
+        address feeToken,
+        uint256 registrationFee,
+        address oprfKeyRegistry
+    ) public virtual initializer {
         if (oprfKeyRegistry == address(0)) revert ZeroAddress();
 
-        __BaseUpgradeable_init(EIP712_NAME, EIP712_VERSION, feeRecipient, feeToken, registrationFee);
+        __BaseUpgradeable_init(initialOwner, EIP712_NAME, EIP712_VERSION, feeRecipient, feeToken, registrationFee);
         _oprfKeyRegistry = IOprfKeyRegistry(oprfKeyRegistry);
     }
 

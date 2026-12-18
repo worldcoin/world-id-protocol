@@ -150,7 +150,7 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
         if (feeToken == address(0)) revert ZeroAddress();
         if (feeRecipient == address(0)) revert ZeroAddress();
 
-        __BaseUpgradeable_init(EIP712_NAME, EIP712_VERSION, feeRecipient, feeToken, 0);
+        __BaseUpgradeable_init(msg.sender, EIP712_NAME, EIP712_VERSION, feeRecipient, feeToken, 0);
         __Pausable_init();
 
         if (IERC20Metadata(feeToken).decimals() != TOKEN_DECIMALS) revert InvalidTokenDecimals();
