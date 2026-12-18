@@ -813,7 +813,7 @@ async fn test_create_account_rate_limit() {
     wait_http_ready(&client, gw_addr.port()).await;
     let base = format!("http://{}:{}", gw_addr.ip(), gw_addr.port());
 
-    let create_account = |seed: u32, offchain_signer_commitment: &str| {
+    let submit = |seed: u32, offchain_signer_commitment: &str| {
         let body = serde_json::json!({
             "authenticator_addresses": [Address::from([seed as u8; 20]).to_string()],
             "authenticator_pubkeys": [authenticator_pubkey(seed).to_string()],
@@ -827,22 +827,22 @@ async fn test_create_account_rate_limit() {
 
     // Requests failing pre-flight checks take no tokens.
     for _ in 0..3 {
-        let resp = create_account(1, "0x0").await.unwrap();
+        let resp = submit(1, "0x0").await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
-    let resp = create_account(1, "0x1").await.unwrap();
+    let resp = submit(1, "0x1").await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let accepted: GatewayStatusResponse = resp.json().await.unwrap();
     wait_for_finalized(&client, &base, &accepted.request_id).await;
 
     // Requests failing simulation take no tokens.
     for _ in 0..3 {
-        let resp = create_account(1, "0x1").await.unwrap();
+        let resp = submit(1, "0x1").await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
-    let resp = create_account(2, "0x1").await.unwrap();
+    let resp = submit(2, "0x1").await.unwrap();
     assert_eq!(
         resp.status(),
         StatusCode::OK,
@@ -850,7 +850,7 @@ async fn test_create_account_rate_limit() {
         resp.text().await.unwrap_or_default()
     );
 
-    let resp = create_account(3, "0x1").await.unwrap();
+    let resp = submit(3, "0x1").await.unwrap();
     assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
     let error_body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(error_body["code"], "rate_limit_exceeded");
