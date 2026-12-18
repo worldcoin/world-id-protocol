@@ -13,7 +13,7 @@ use crate::{
     credential::{deserialize_public_key, serialize_public_key},
 };
 
-/// Encoded World ID Proof.
+/// Encoded Groth16 World ID Proof; see [`ProveKitNullifierProof`] for the ProveKit counterpart.
 ///
 /// Internally, the first 4 elements are a compressed Groth16 proof
 /// [a (G1), b (G2), b (G2), c (G1)]. Proofs also require the root hash of the Merkle tree
@@ -112,6 +112,18 @@ impl From<ZeroKnowledgeProof> for [U256; 5] {
 /// doesn't initially provide.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OwnershipProof {
+    /// The WHIR R1CS proof from ProveKit.
+    pub proof: provekit_common::WhirR1CSProof,
+    /// Merkle tree root used for inclusion within the circuit.
+    pub merkle_root: FieldElement,
+}
+
+/// A Uniqueness or Session proof made with the Noir OPRF Nullifier circuit and ProveKit.
+///
+/// Like [`ZeroKnowledgeProof`], it carries the `WorldIDRegistry` root it proves against. The
+/// verifier supplies every other public input from its request and the response item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProveKitNullifierProof {
     /// The WHIR R1CS proof from ProveKit.
     pub proof: provekit_common::WhirR1CSProof,
     /// Merkle tree root used for inclusion within the circuit.

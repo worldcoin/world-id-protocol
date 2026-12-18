@@ -360,7 +360,11 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
                 .unwrap_or_default()
                 .try_into()
                 .expect("u64 fits into U256"),
-            response_item.proof.as_ethereum_representation(),
+            response_item
+                .proof
+                .as_groth16()
+                .expect("a Groth16 proof")
+                .as_ethereum_representation(),
         )
         .call()
         .await?;
@@ -426,7 +430,11 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
                 .unwrap_or_default()
                 .try_into()
                 .expect("u64 fits into U256"),
-            create_item.proof.as_ethereum_representation(),
+            create_item
+                .proof
+                .as_groth16()
+                .expect("a Groth16 proof")
+                .as_ethereum_representation(),
         )
         .call()
         .await;
@@ -450,7 +458,11 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
                 .try_into()
                 .expect("u64 fits into U256"),
             created_session_id.commitment.into(),
-            create_item.proof.as_ethereum_representation(),
+            create_item
+                .proof
+                .as_groth16()
+                .expect("a Groth16 proof")
+                .as_ethereum_representation(),
         )
         .call()
         .await?;
