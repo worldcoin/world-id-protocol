@@ -9,7 +9,7 @@ import {PausableUpgradeable} from "@openzeppelin/contracts-upgradeable/utils/Pau
 import {ReentrancyGuardTransient} from "@openzeppelin/contracts/utils/ReentrancyGuardTransient.sol";
 import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
 import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
-import {DateTimeLib} from "solady/utils/DateTimeLib.sol";
+import {BillingCalendar} from "./libraries/BillingCalendar.sol";
 import {OprfKeyRegistry} from "oprf-key-registry/src/OprfKeyRegistry.sol";
 import {BabyJubJub} from "oprf-key-registry/src/BabyJubJub.sol";
 import {WorldIDBase} from "./abstract/WorldIDBase.sol";
@@ -21,7 +21,7 @@ import {RpRequestAuth} from "./libraries/RpRequestAuth.sol";
 
 /// @title WorldIDBilling
 /// @author World Contributors
-/// @notice Sells prorated monthly registration capacity in WLD with a 26-hour overlap (WIP-107).
+/// @notice Sells registration capacity in WLD for each RP's anniversary periods (WIP-107).
 /// @custom:security-contact security@toolsforhumanity.com
 contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTransient, IWorldIDBilling {
     using SafeERC20 for IERC20;
@@ -75,6 +75,10 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
     /// @dev RPs whose Proofs of Embedding Similarity are billed (WIP-107 §4.2).
     mapping(uint64 rpId => bool) internal _billedRps;
 
+    /// @dev Keep the actual current interval because a new anniversary alone cannot determine
+    /// the start of a transition period. At most one change may be pending per RP.
+    mapping(uint64 rpId => Schedule) internal _schedules;
+
     ////////////////////////////////////////////////////////////
     //                        Constants                       //
     ////////////////////////////////////////////////////////////
@@ -105,13 +109,6 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
     uint8 public constant TOKEN_DECIMALS = 18;
 
     uint256 internal constant TOKEN_UNIT = 10 ** TOKEN_DECIMALS;
-
-    uint256 internal constant AOE_OFFSET = 12 hours;
-
-    uint256 internal constant PERIOD_OVERLAP = 26 hours;
-
-    /// @dev Longest AoE month; bounds `duration * usdPerWld` in `quotePurchase`.
-    uint256 internal constant MAX_PERIOD_DURATION = 31 days;
 
     ////////////////////////////////////////////////////////////
     //                        Constructor                     //
@@ -170,7 +167,16 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
     ////////////////////////////////////////////////////////////
 
     /// @inheritdoc IWorldIDBilling
-    function purchaseCapacity(BillingContext calldata scope, uint256 capacityAmount, uint256 maxWldAmount)
+    function setAnniversaryDay(uint64 rpId, uint8 day, uint32 secondsUTC) external virtual onlyProxy onlyInitialized {
+        if (msg.sender != RP_REGISTRY.getRp(rpId).manager) revert NotRpManager();
+        (Schedule memory schedule, bool initial) =
+            BillingCalendar.preview(_schedules[rpId], day, secondsUTC, block.timestamp);
+        _schedules[rpId] = schedule;
+        emit AnniversarySet(rpId, day, secondsUTC, initial ? SafeCast.toUint64(block.timestamp) : schedule.current.end);
+    }
+
+    /// @inheritdoc IWorldIDBilling
+    function buyCapacity(BillingContext calldata scope, uint256 amount, uint64 expectedEnd, uint256 maxWldAmount)
         external
         virtual
         onlyProxy
@@ -182,10 +188,10 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
         // key change, which reject every registration until they end (WIP-107 §4.9).
         (uint160 oprfKeyId,) = RP_REGISTRY.getOprfKeyIdAndSigner(scope.rpId);
         _requireCurrentKeyMatchesPin(scope, oprfKeyId);
-        (uint256 wldPaid, uint256 usdPerWld) = _quotePurchase(scope, capacityAmount);
+        (uint256 wldPaid, uint256 usdPerWld) = _quoteCapacity(scope, amount, expectedEnd);
         if (wldPaid > maxWldAmount) revert MaxWldAmountExceeded(wldPaid, maxWldAmount);
 
-        _capacities[scope.rpId][scope.periodStart].capacity += capacityAmount;
+        _capacities[scope.rpId][scope.periodStart].capacity += amount;
 
         address recipient = _feeRecipient;
         uint256 balanceBefore = _feeToken.balanceOf(recipient);
@@ -193,9 +199,7 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
         uint256 received = _feeToken.balanceOf(recipient) - balanceBefore;
         if (received != wldPaid) revert FeeTransferMismatch(wldPaid, received);
 
-        emit CapacityPurchased(
-            scope.rpId, scope.periodStart, msg.sender, capacityAmount, wldPaid, usdPerWld, _pricePerWorldID
-        );
+        emit CapacityPurchased(scope.rpId, scope.periodStart, msg.sender, amount, wldPaid, usdPerWld, _pricePerWorldID);
     }
 
     /// @inheritdoc IWorldIDBilling
@@ -206,8 +210,8 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
         uint256 billingNullifier,
         uint256[5] calldata proof
     ) external virtual onlyProxy onlyInitialized nonReentrant returns (bool success) {
-        uint256 billingAction = _validateRegistrationContext(scope);
-        return _register(scope, billingAction, authorization, expiresAtMin, billingNullifier, proof);
+        (uint256 billingAction, uint64 periodEnd) = _validateRegistrationContext(scope);
+        return _register(scope, billingAction, periodEnd, authorization, expiresAtMin, billingNullifier, proof);
     }
 
     /// @inheritdoc IWorldIDBilling
@@ -220,13 +224,14 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
         returns (bool[] memory successes)
     {
         // Validated once for the batch, so an empty batch still rejects an invalid or inactive context.
-        uint256 billingAction = _validateRegistrationContext(scope);
+        (uint256 billingAction, uint64 periodEnd) = _validateRegistrationContext(scope);
         successes = new bool[](registrations.length);
         for (uint256 i = 0; i < registrations.length; ++i) {
             Registration calldata registration = registrations[i];
             successes[i] = _register(
                 scope,
                 billingAction,
+                periodEnd,
                 registration.authorization,
                 registration.expiresAtMin,
                 registration.billingNullifier,
@@ -240,31 +245,44 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
     ////////////////////////////////////////////////////////////
 
     /// @inheritdoc IWorldIDBilling
-    function quotePurchase(BillingContext calldata scope, uint256 capacityAmount)
-        public
+    function previewAnniversaryDay(uint64 rpId, uint8 day, uint32 secondsUTC)
+        external
         view
         virtual
         onlyProxy
         onlyInitialized
-        returns (uint256 wldAmount)
+        returns (Schedule memory schedule, bool initial)
     {
-        (wldAmount,) = _quotePurchase(scope, capacityAmount);
+        return BillingCalendar.preview(_schedules[rpId], day, secondsUTC, block.timestamp);
     }
 
     /// @inheritdoc IWorldIDBilling
-    function getBillingPeriod(uint64 timestamp) external pure virtual returns (uint64 periodStart, uint64 periodEnd) {
-        periodStart = _monthStart(timestamp);
-        periodEnd = _addMonths(periodStart, 1);
-    }
-
-    /// @inheritdoc IWorldIDBilling
-    function getActivePeriods(uint64 timestamp)
+    function getBillingPeriods(uint64 rpId)
         external
-        pure
+        view
         virtual
-        returns (uint64 currentPeriodStart, uint64 nextPeriodStart)
+        onlyProxy
+        onlyInitialized
+        returns (Schedule memory schedule)
     {
-        return _activePeriods(timestamp);
+        return BillingCalendar.resolve(_schedules[rpId], block.timestamp);
+    }
+
+    /// @inheritdoc IWorldIDBilling
+    function quoteCapacity(BillingContext calldata scope, uint256 amount, uint64 expectedEnd)
+        external
+        view
+        virtual
+        onlyProxy
+        onlyInitialized
+        returns (uint256 cost)
+    {
+        (cost,) = _quoteCapacity(scope, amount, expectedEnd);
+    }
+
+    /// @inheritdoc IWorldIDBilling
+    function unitPrice() external view virtual onlyProxy onlyInitialized returns (uint256) {
+        return _cost(1, _verifiedUsdPerWld());
     }
 
     /// @inheritdoc IWorldIDBilling
@@ -465,7 +483,7 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
         else _unpause();
     }
 
-    /// @notice Unsupported: billing charges only through `purchaseCapacity`, never a per-call registration fee.
+    /// @notice Unsupported: billing charges only through `buyCapacity`, never a per-call registration fee.
     function setRegistrationFee(uint256) external virtual override onlyOwner onlyProxy onlyInitialized {
         revert RegistrationFeeUnsupported();
     }
@@ -474,53 +492,50 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
     //                   INTERNAL FUNCTIONS                   //
     ////////////////////////////////////////////////////////////
 
-    /// @dev Validates the context shared by every entry of a call and returns its billing action.
-    function _validateRegistrationContext(BillingContext calldata scope) internal view virtual returns (uint256) {
-        _validateScope(scope);
-        // A canonical `periodStart` is never zero, so it cannot match an absent next period.
-        (uint64 currentPeriodStart, uint64 nextPeriodStart) = _activePeriods(block.timestamp);
-        if (scope.periodStart != currentPeriodStart && scope.periodStart != nextPeriodStart) revert PeriodNotCurrent();
-        return getBillingAction(scope);
-    }
-
-    /// @dev The period containing `timestamp` and, within `PERIOD_OVERLAP` of its end, the next period (WIP-107 §4.3).
-    function _activePeriods(uint256 timestamp)
-        internal
-        pure
-        virtual
-        returns (uint64 currentPeriodStart, uint64 nextPeriodStart)
-    {
-        currentPeriodStart = _monthStart(timestamp);
-        uint64 followingPeriodStart = _addMonths(currentPeriodStart, 1);
-        if (timestamp + PERIOD_OVERLAP >= followingPeriodStart) nextPeriodStart = followingPeriodStart;
-    }
-
-    /// @dev Validates `scope` and the purchase window, and quotes the prorated charge at the verified rate.
-    function _quotePurchase(BillingContext calldata scope, uint256 capacityAmount)
+    function _quoteCapacity(BillingContext calldata scope, uint256 amount, uint64 expectedEnd)
         internal
         view
         virtual
-        returns (uint256 wldAmount, uint256 usdPerWld)
+        returns (uint256, uint256)
     {
-        _validateScope(scope);
-        if (capacityAmount == 0) revert ZeroCapacityAmount();
+        Schedule memory schedule = _scheduleFor(scope);
+        if (amount == 0) revert ZeroCapacityAmount();
+        if (scope.periodStart != schedule.current.start && scope.periodStart != schedule.next.start) {
+            revert PeriodOutsidePurchaseWindow();
+        }
+        uint64 end = scope.periodStart == schedule.current.start ? schedule.current.end : schedule.next.end;
+        if (expectedEnd != end) revert PeriodChanged();
+        uint256 rate = _verifiedUsdPerWld();
+        return (_cost(amount, rate), rate);
+    }
 
-        uint256 currentStart = _monthStart(block.timestamp);
-        uint64 nextStart = _addMonths(currentStart, 1);
-        if (scope.periodStart < currentStart || scope.periodStart > nextStart) revert PeriodOutsidePurchaseWindow();
+    function _cost(uint256 amount, uint256 rate) internal view virtual returns (uint256) {
+        return Math.mulDiv(amount * _pricePerWorldID, TOKEN_UNIT, rate, Math.Rounding.Ceil);
+    }
 
-        usdPerWld = _verifiedUsdPerWld();
-        uint256 usdTotal = capacityAmount * _pricePerWorldID;
-        uint256 monthEnd = _addMonths(scope.periodStart, 1);
-        uint256 duration = monthEnd - scope.periodStart;
-        uint256 remaining = monthEnd - Math.max(block.timestamp, scope.periodStart);
-        wldAmount = Math.mulDiv(usdTotal, remaining * TOKEN_UNIT, duration * usdPerWld, Math.Rounding.Ceil);
+    function _validateRegistrationContext(BillingContext calldata scope)
+        internal
+        view
+        virtual
+        returns (uint256, uint64)
+    {
+        Period memory current = _scheduleFor(scope).current;
+        if (current.start != scope.periodStart) revert PeriodNotCurrent();
+        return (getBillingAction(scope), current.end);
+    }
+
+    function _scheduleFor(BillingContext calldata scope) internal view virtual returns (Schedule memory schedule) {
+        if (scope.chainId != block.chainid) revert InvalidChainId();
+        if (scope.billingContract != address(this)) revert InvalidBillingContract();
+        schedule = BillingCalendar.resolve(_schedules[scope.rpId], block.timestamp);
+        if (schedule.active.day == 0) revert AnniversaryNotSet();
     }
 
     /// @dev Registers one entry; `scope` must already pass `_validateRegistrationContext`.
     function _register(
         BillingContext calldata scope,
         uint256 billingAction,
+        uint64 periodEnd,
         RegistrationAuthorization calldata authorization,
         uint64 expiresAtMin,
         uint256 billingNullifier,
@@ -569,7 +584,7 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
         period.registeredCount += 1;
         _registrations[billingNullifier] =
             RegisteredContext(scope.rpId, scope.periodStart, SafeCast.toUint64(block.timestamp));
-        emit Registered(scope.rpId, scope.periodStart, billingNullifier);
+        emit RegisteredForPeriod(scope.rpId, scope.periodStart, billingNullifier, periodEnd);
         return true;
     }
 
@@ -635,17 +650,10 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
             revert PriceUnavailable();
         }
         if (feedDecimals != PRICE_DECIMALS) revert InvalidPriceDecimals(feedDecimals);
-        // The upper bound keeps `duration * usdPerWld` in `quotePurchase` from overflowing.
-        if (answer <= 0 || uint256(answer) > type(uint256).max / MAX_PERIOD_DURATION) revert InvalidPrice();
+        if (answer <= 0) revert InvalidPrice();
         if (observedAt > block.timestamp) revert PriceFromFuture(observedAt);
         if (block.timestamp - observedAt > _maxPriceAge) revert StalePrice(observedAt);
         return uint256(answer);
-    }
-
-    function _validateScope(BillingContext calldata scope) internal view virtual {
-        if (scope.chainId != block.chainid) revert InvalidChainId();
-        if (scope.billingContract != address(this)) revert InvalidBillingContract();
-        if (scope.periodStart != _monthStart(scope.periodStart)) revert NonCanonicalPeriodStart();
     }
 
     /// @dev Checks the request as OPRF nodes do, with `signedAction` as the action (WIP-107 §4.5).
@@ -676,21 +684,5 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
             authorization.signature,
             authorization.wip101Data
         );
-    }
-
-    ////////////////////////////////////////////////////////////
-    //                     CALENDAR MATH                      //
-    ////////////////////////////////////////////////////////////
-
-    /// @dev 00:00:00 AoE (12:00:00 UTC) on the first day of the month containing `timestamp`.
-    function _monthStart(uint256 timestamp) internal pure virtual returns (uint64) {
-        if (timestamp < AOE_OFFSET) revert BillingPeriodBeforeUnixEpoch();
-        (uint256 year, uint256 month,) = DateTimeLib.timestampToDate(timestamp - AOE_OFFSET);
-        return SafeCast.toUint64(DateTimeLib.dateToTimestamp(year, month, 1) + AOE_OFFSET);
-    }
-
-    /// @dev `periodStart + months`; exact because `periodStart` is always the 1st of a month.
-    function _addMonths(uint256 periodStart, uint256 months) internal pure virtual returns (uint64) {
-        return SafeCast.toUint64(DateTimeLib.addMonths(periodStart, months));
     }
 }

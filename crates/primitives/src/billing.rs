@@ -2,8 +2,8 @@
 //!
 //! A [`BillingContext`] names one RP's billing period. Its [`BillingContext::billing_action`]
 //! is the OPRF action of the period's billing query, and [`billing_nullifier`] finalizes that
-//! query into the `billingNullifier` the Billing Contract registers. Period boundaries follow
-//! the Anywhere on Earth (AoE) calendar months of WIP-107 §4.3.
+//! query into the `billingNullifier` the Billing Contract registers. The contract supplies
+//! the period boundaries for each RP (WIP-107 §4.3).
 //!
 //! Everything but [`BILLED_ACTION_PREFIX`] builds without the `protocol` feature, so a TEE
 //! Verifier can check billing state without the proof and OPRF dependencies.
@@ -44,6 +44,33 @@ const AOE_OFFSET: u64 = 12 * 60 * 60;
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 
+/// Immutable bounds of one current billing period. Both timestamps are UTC seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct BillingPeriod {
+    /// First covered second.
+    pub start: u64,
+    /// First second of the following period.
+    pub end: u64,
+}
+
+impl BillingPeriod {
+    /// Longest interval between consecutive monthly occurrences.
+    pub const MAX_DURATION: u64 = 31 * 86400;
+
+    /// Rejects unset, reversed and out-of-range intervals.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        self.start != 0 && self.start < self.end && self.end - self.start <= Self::MAX_DURATION
+    }
+
+    /// Whether this is a well-formed period covering the given UTC second.
+    #[must_use]
+    pub fn contains(self, now: u64) -> bool {
+        self.is_valid() && (self.start..self.end).contains(&now)
+    }
+}
+
 /// One RP's billing period on one Billing Contract, `BillingContext` in WIP-107 §4.2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct BillingContext {
@@ -53,7 +80,7 @@ pub struct BillingContext {
     pub billing_contract: Address,
     /// The billed RP.
     pub rp_id: RpId,
-    /// The period's start, 00:00:00 AoE on the first day of a month.
+    /// The period's start, in UTC seconds.
     pub period_start: u64,
 }
 
@@ -400,6 +427,17 @@ mod tests {
         // 29 Feb 2000 and 1 Mar 2000.
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
         assert_eq!(civil_from_days(11_017), (2000, 3, 1));
+    }
+
+    #[test]
+    fn periods_are_half_open_and_bounded() {
+        let period = BillingPeriod { start: 17, end: 18 };
+        assert!(period.contains(17));
+        assert!(!period.contains(18));
+        assert!(!period.contains(16));
+        for (start, end) in [(0, 1), (3, 3), (6, 2), (1, u64::MAX)] {
+            assert!(!BillingPeriod { start, end }.is_valid());
+        }
     }
 
     #[test]

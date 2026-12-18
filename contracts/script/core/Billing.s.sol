@@ -9,7 +9,6 @@ import {SafeCast} from "@openzeppelin/contracts/utils/math/SafeCast.sol";
 import {FixedPriceSource} from "../../src/core/FixedPriceSource.sol";
 import {WorldIDBilling} from "../../src/core/WorldIDBilling.sol";
 import {IChainlinkAggregator} from "../../src/core/interfaces/IChainlinkAggregator.sol";
-import {IWorldIDBilling} from "../../src/core/interfaces/IWorldIDBilling.sol";
 
 /// @notice Reads `script/core/config/billing-<env>.json`, shared by the Billing Contract scripts.
 abstract contract BillingScript is Script {
@@ -50,16 +49,11 @@ abstract contract BillingScript is Script {
         return vm.isContext(VmSafe.ForgeContext.ScriptBroadcast) || vm.isContext(VmSafe.ForgeContext.ScriptResume);
     }
 
-    /// @dev Quotes one seat for the whole next period, so a price source the Billing Contract rejects fails the script.
     function _logSeatQuote(WorldIDBilling billing) internal view {
-        (, uint64 nextPeriodStart) = billing.getBillingPeriod(uint64(block.timestamp));
-        IWorldIDBilling.BillingContext memory scope = IWorldIDBilling.BillingContext({
-            chainId: block.chainid, billingContract: address(billing), rpId: 0, periodStart: nextPeriodStart
-        });
-        uint256 feeTokenPerSeat = billing.quotePurchase(scope, 1);
+        uint256 feeTokenPerSeat = billing.unitPrice();
         (, int256 usdPerFeeToken,,,) = IChainlinkAggregator(billing.priceSource()).latestRoundData();
         console2.log("USD per fee token (1e18):", uint256(usdPerFeeToken));
-        console2.log("Fee token per seat, next period (1e18):", feeTokenPerSeat);
+        console2.log("Fee token per seat (1e18):", feeTokenPerSeat);
     }
 }
 
