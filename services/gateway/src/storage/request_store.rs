@@ -667,6 +667,59 @@ mod tests {
         assert_eq!(record.inflight_keys, management.held);
     }
 
+    /// While `REGISTRY_VERSION` rolls out, a pre-V3 recovery holds the leaf and recovery locks and
+    /// a V3 recovery the recovery lock, so neither version accepts a recovery the other has in
+    /// flight.
+    #[tokio::test]
+    async fn recoveries_exclude_each_other_across_registry_versions() {
+        let (store, _redis) = store().await;
+        let recovery_lock = inflight_key(InflightScope::Recovery, "7");
+        let pre_v3 = InflightLocks {
+            held: vec![
+                inflight_key(InflightScope::Leaf, "7"),
+                recovery_lock.clone(),
+            ],
+            blocked_by: Vec::new(),
+        };
+        let v3 = held(InflightScope::Recovery, "7");
+
+        for (round, (first, second)) in [(&pre_v3, &v3), (&v3, &pre_v3)].into_iter().enumerate() {
+            let first_id = format!("first-{round}");
+            let second_id = format!("second-{round}");
+            let kind = GatewayRequestKind::RecoverAccount;
+            assert_eq!(
+                store
+                    .create_request(&first_id, kind, first, 10)
+                    .await
+                    .unwrap(),
+                CreateRequestOutcome::Created
+            );
+            assert_eq!(
+                store
+                    .create_request(&second_id, kind, second, 11)
+                    .await
+                    .unwrap(),
+                CreateRequestOutcome::DuplicateInflight(recovery_lock.clone())
+            );
+
+            store
+                .update_status(
+                    &first_id,
+                    &GatewayRequestState::Finalized {
+                        tx_hash: "0xabc".to_string(),
+                    },
+                    12,
+                )
+                .await
+                .unwrap();
+            let mut manager = store.manager.clone();
+            for lock in &first.held {
+                let exists: bool = manager.exists(lock).await.unwrap();
+                assert!(!exists, "{lock} should be released");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn terminal_request_releases_legacy_inflight_lock() {
         let (store, _redis) = store().await;

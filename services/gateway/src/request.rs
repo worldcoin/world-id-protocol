@@ -106,6 +106,9 @@ impl HasInflightKeys for CreateAccountRequest {
 /// lock instead and a management operation cannot hold it off (Daybreak N6). A management
 /// operation is rejected while a recovery is in flight: the recovery revokes its key, and an
 /// operation landing after it would revert the batch it is in.
+///
+/// Before V3 a recovery also holds the recovery lock, so pods on either version exclude each
+/// other's recoveries while `REGISTRY_VERSION` rolls out.
 impl<T: HasLeafIndex + IntoRequest> HasInflightKeys for T {
     fn inflight_locks(&self, registry_version: RegistryVersion) -> InflightLocks {
         let leaf = self.leaf_index().to_string();
@@ -117,7 +120,7 @@ impl<T: HasLeafIndex + IntoRequest> HasInflightKeys for T {
                 blocked_by: Vec::new(),
             },
             (GatewayRequestKind::RecoverAccount, _) => InflightLocks {
-                held: vec![leaf_lock],
+                held: vec![leaf_lock, recovery_lock],
                 blocked_by: Vec::new(),
             },
             _ => InflightLocks {
@@ -638,7 +641,10 @@ mod tests {
             assert_eq!(
                 recovery().inflight_locks(version),
                 InflightLocks {
-                    held: vec!["gateway:inflight:leaf:7".to_string()],
+                    held: vec![
+                        "gateway:inflight:leaf:7".to_string(),
+                        "gateway:inflight:recovery:7".to_string(),
+                    ],
                     blocked_by: Vec::new(),
                 }
             );
