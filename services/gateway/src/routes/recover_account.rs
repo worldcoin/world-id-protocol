@@ -1,8 +1,7 @@
 //! Recover account handler.
 
 use crate::{
-    error::GatewayErrorResponse, request::IntoRequestWithRateLimit, routes::middleware::RequestId,
-    types::AppState,
+    error::GatewayErrorResponse, request::Request, routes::middleware::RequestId, types::AppState,
 };
 use axum::{Extension, Json, extract::State};
 use tracing::instrument;
@@ -17,8 +16,7 @@ pub(crate) async fn recover_account(
     Extension(RequestId(id)): Extension<RequestId>,
     Json(payload): Json<RecoverAccountRequest>,
 ) -> Result<Json<GatewayStatusResponse>, GatewayErrorResponse> {
-    payload
-        .into_request_with_rate_limit(id, &state.ctx)
+    Request::validate_with_rate_limit(payload, id, &state.ctx)
         .await?
         .submit(&state.ctx)
         .await

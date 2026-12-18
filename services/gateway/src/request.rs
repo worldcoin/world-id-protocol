@@ -4,7 +4,9 @@ use crate::{
     batcher::{BatcherHandle, Command},
     config::RegistryVersion,
     error::GatewayErrorResponse,
-    request_tracker::RequestTracker,
+    request_tracker::{
+        InflightLocks, InflightScope, RateLimitBucket, RequestTracker, inflight_key, now_unix_secs,
+    },
     routes::validation::RequestValidation,
 };
 use alloy::{
@@ -40,9 +42,9 @@ pub struct GatewayContext {
     pub registry_version: RegistryVersion,
     /// The WIP-107 Billing Contract; `None` disables billing registrations.
     pub billing: Option<Arc<Billing>>,
-    /// How long a billing registration's authorization must stay valid when accepted: the
-    /// longest it can stay queued, until the orphan sweeper fails it, plus time for inclusion.
-    pub billing_min_validity_secs: u64,
+    /// How long a billing authorization or a V3 recovery nonce must stay valid when accepted: the
+    /// longest a request can stay queued, until the orphan sweeper fails it, plus time for inclusion.
+    pub min_validity_secs: u64,
     pub tracker: RequestTracker,
     pub batcher: BatcherHandle,
     pub root_cache: Cache<U256, U256>,
@@ -80,23 +82,52 @@ pub trait HasLeafIndex {
     fn leaf_index(&self) -> u64;
 }
 
-/// Trait for request types that acquire in-flight lock keys in Redis.
+/// Trait for request types that acquire in-flight locks in Redis.
 pub trait HasInflightKeys {
-    fn inflight_keys(&self) -> Vec<String>;
+    fn inflight_locks(&self, registry_version: RegistryVersion) -> InflightLocks;
 }
 
 impl HasInflightKeys for CreateAccountRequest {
-    fn inflight_keys(&self) -> Vec<String> {
-        self.authenticator_addresses
-            .iter()
-            .map(|addr| addr.to_string())
-            .collect()
+    fn inflight_locks(&self, _registry_version: RegistryVersion) -> InflightLocks {
+        InflightLocks {
+            held: self
+                .authenticator_addresses
+                .iter()
+                .map(|addr| inflight_key(InflightScope::Create, &addr.to_string()))
+                .collect(),
+            blocked_by: Vec::new(),
+        }
     }
 }
 
-impl<T: HasLeafIndex> HasInflightKeys for T {
-    fn inflight_keys(&self) -> Vec<String> {
-        vec![self.leaf_index().to_string()]
+/// Requests on one leaf are serialized, because an ops batch reverts as a whole.
+///
+/// From V3 a recovery tolerates management operations that land before it, so it takes its own
+/// lock instead and a management operation cannot hold it off (Daybreak N6). A management
+/// operation is rejected while a recovery is in flight: the recovery revokes its key, and an
+/// operation landing after it would revert the batch it is in.
+///
+/// Before V3 a recovery also holds the recovery lock, so pods on either version exclude each
+/// other's recoveries while `REGISTRY_VERSION` rolls out.
+impl<T: HasLeafIndex + IntoRequest> HasInflightKeys for T {
+    fn inflight_locks(&self, registry_version: RegistryVersion) -> InflightLocks {
+        let leaf = self.leaf_index().to_string();
+        let leaf_lock = inflight_key(InflightScope::Leaf, &leaf);
+        let recovery_lock = inflight_key(InflightScope::Recovery, &leaf);
+        match (T::KIND, registry_version) {
+            (GatewayRequestKind::RecoverAccount, RegistryVersion::V3) => InflightLocks {
+                held: vec![recovery_lock],
+                blocked_by: Vec::new(),
+            },
+            (GatewayRequestKind::RecoverAccount, _) => InflightLocks {
+                held: vec![leaf_lock, recovery_lock],
+                blocked_by: Vec::new(),
+            },
+            _ => InflightLocks {
+                held: vec![leaf_lock],
+                blocked_by: vec![recovery_lock],
+            },
+        }
     }
 }
 
@@ -145,7 +176,7 @@ pub trait IntoRequestWithRateLimit: IntoRequest + HasLeafIndex {
         // Check rate limit first (before validation to save resources)
         // We do also count rate limitted requests.
         ctx.tracker
-            .check_rate_limit(self.leaf_index(), &id.to_string())
+            .check_rate_limit(RateLimitBucket::Leaf(self.leaf_index()), &id.to_string())
             .await?;
 
         self.into_request(id, ctx).await
@@ -443,19 +474,61 @@ impl IntoRequest for RecoverAccountRequest {
 
 impl IntoCommand for RecoverAccountRequest {
     fn into_command(id: Uuid, _payload: Self, calldata: Bytes) -> Command {
-        Command::operation(id, calldata)
+        Command::recovery(id, calldata)
     }
 }
 
 impl IntoRequestWithRateLimit for RecoverAccountRequest {}
 
 impl Request<RecoverAccountRequest> {
+    /// Validates, simulates and rate-limits the recovery.
+    ///
+    /// Before V3 the recovery shares its leaf's bucket and is counted before validation, like
+    /// management. From V3 it is counted after validation in a recovery bucket of its own, so a
+    /// compromised authenticator cannot exhaust the limit to hold off a signed recovery.
+    pub async fn validate_with_rate_limit(
+        payload: RecoverAccountRequest,
+        id: Uuid,
+        ctx: &GatewayContext,
+    ) -> Result<Self, GatewayErrorResponse> {
+        if ctx.registry_version != RegistryVersion::V3 {
+            return payload.into_request_with_rate_limit(id, ctx).await;
+        }
+        ensure_recovery_deadline(payload.nonce, now_unix_secs(), ctx.min_validity_secs)?;
+        let request = payload.into_request(id, ctx).await?;
+        ctx.tracker
+            .check_rate_limit(
+                RateLimitBucket::Recovery(request.payload.leaf_index),
+                &id.to_string(),
+            )
+            .await?;
+        Ok(request)
+    }
+
     pub async fn submit(
         self,
         ctx: &GatewayContext,
     ) -> Result<SubmittedRequest, GatewayErrorResponse> {
         submit_request(self, ctx).await
     }
+}
+
+/// Rejects a V3 recovery nonce whose deadline, in its upper 64 bits, is less than
+/// `min_validity_secs` away: `recoverAccount` checks the deadline at inclusion, so a recovery that
+/// expires while queued would revert and pay gas for nothing.
+fn ensure_recovery_deadline(
+    nonce: U256,
+    now: u64,
+    min_validity_secs: u64,
+) -> Result<(), GatewayErrorResponse> {
+    let deadline: U256 = nonce >> 192;
+    if deadline < U256::from(now.saturating_add(min_validity_secs)) {
+        return Err(GatewayErrorResponse::bad_request_message(format!(
+            "nonce deadline must be at least {min_validity_secs}s away; sign a fresh nonce from \
+             getRecoveryNonce"
+        )));
+    }
+    Ok(())
 }
 
 // =============================================================================
@@ -465,8 +538,14 @@ impl Request<RecoverAccountRequest> {
 // No rate limit: a registration carries no leaf index, and each one consumes an RP-signed nonce.
 // The in-flight lock on the billing nullifier rejects concurrent copies.
 impl HasInflightKeys for BillingRegistration {
-    fn inflight_keys(&self) -> Vec<String> {
-        vec![self.billing_nullifier.to_string()]
+    fn inflight_locks(&self, _registry_version: RegistryVersion) -> InflightLocks {
+        InflightLocks {
+            held: vec![inflight_key(
+                InflightScope::Billing,
+                &self.billing_nullifier.to_string(),
+            )],
+            blocked_by: Vec::new(),
+        }
     }
 }
 
@@ -506,11 +585,11 @@ where
         payload,
         calldata,
     } = request;
-    let inflight_keys = payload.inflight_keys();
+    let locks = payload.inflight_locks(ctx.registry_version);
     let cmd = T::into_command(id, payload, calldata);
 
     ctx.tracker
-        .new_request_with_id(id.to_string(), kind, inflight_keys)
+        .new_request_with_id(id.to_string(), kind, locks)
         .await?;
 
     if !ctx.batcher.submit(cmd).await {
@@ -524,4 +603,79 @@ where
     }
 
     Ok(SubmittedRequest { id, kind })
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy::primitives::{Address, Signature};
+
+    use super::*;
+
+    fn recovery() -> RecoverAccountRequest {
+        RecoverAccountRequest {
+            leaf_index: 7,
+            new_authenticator_address: Address::repeat_byte(1),
+            old_offchain_signer_commitment: U256::from(1),
+            new_offchain_signer_commitment: U256::from(2),
+            signature: Signature::test_signature(),
+            nonce: U256::ZERO,
+            new_authenticator_pubkey: None,
+        }
+    }
+
+    fn execute_agent_update() -> ExecuteRecoveryAgentUpdateRequest {
+        ExecuteRecoveryAgentUpdateRequest { leaf_index: 7 }
+    }
+
+    #[test]
+    fn recovery_deadline_needs_min_validity() {
+        let nonce = |deadline: u64| (U256::from(deadline) << 192) | U256::from(3);
+        assert!(ensure_recovery_deadline(nonce(1_120), 1_000, 120).is_ok());
+        assert!(ensure_recovery_deadline(nonce(1_119), 1_000, 120).is_err());
+        assert!(ensure_recovery_deadline(U256::from(3), 1_000, 120).is_err());
+    }
+
+    #[test]
+    fn recovery_serializes_with_management_before_v3() {
+        for version in [RegistryVersion::V1, RegistryVersion::V2] {
+            assert_eq!(
+                recovery().inflight_locks(version),
+                InflightLocks {
+                    held: vec![
+                        "gateway:inflight:leaf:7".to_string(),
+                        "gateway:inflight:recovery:7".to_string(),
+                    ],
+                    blocked_by: Vec::new(),
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn recovery_takes_its_own_lock_on_v3() {
+        assert_eq!(
+            recovery().inflight_locks(RegistryVersion::V3),
+            InflightLocks {
+                held: vec!["gateway:inflight:recovery:7".to_string()],
+                blocked_by: Vec::new(),
+            }
+        );
+    }
+
+    #[test]
+    fn management_waits_for_an_in_flight_recovery() {
+        for version in [
+            RegistryVersion::V1,
+            RegistryVersion::V2,
+            RegistryVersion::V3,
+        ] {
+            assert_eq!(
+                execute_agent_update().inflight_locks(version),
+                InflightLocks {
+                    held: vec!["gateway:inflight:leaf:7".to_string()],
+                    blocked_by: vec!["gateway:inflight:recovery:7".to_string()],
+                }
+            );
+        }
+    }
 }
