@@ -12,7 +12,9 @@ use std::{
 
 use alloy::{
     primitives::{U160, U256},
+    providers::Provider as _,
     signers::{SignerSync as _, local::LocalSigner},
+    sol_types::SolError as _,
 };
 use eyre::{Result, bail, eyre};
 use taceo_oprf::{
@@ -35,7 +37,7 @@ use world_id_primitives::{
     Config, EmbeddingSimilarityParams, FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
     ServiceEndpoint, SessionRef, TREE_DEPTH,
     api_types::{GatewayErrorCode, GatewayRequestState},
-    billing::{BillingContext, active_periods, registration_period_start},
+    billing::BillingContext,
     merkle::AccountInclusionProof,
 };
 use world_id_registries::world_id_billing::WorldIdBilling;
@@ -189,7 +191,7 @@ async fn e2e_billing_registration() -> Result<()> {
             rp_registry,
             deployer.clone(),
             rp_fixture.world_rp_id,
-            rp_signer.address(),
+            anvil.signer(3)?.address(),
             rp_signer.address(),
             "billed.rp".to_string(),
         )
@@ -209,12 +211,20 @@ async fn e2e_billing_registration() -> Result<()> {
 
     // The RP has bought no capacity for the period yet.
     let now = now_secs();
-    let active = active_periods(now)?;
+    let period = anvil
+        .set_billing_anniversary(
+            anvil.signer(3)?,
+            billing.billing,
+            rp_fixture.world_rp_id,
+            1,
+            12 * 60 * 60,
+        )
+        .await?;
     let scope = BillingContext {
         chain_id: U256::from(chain_id),
         billing_contract: billing.billing,
         rp_id: rp_fixture.world_rp_id,
-        period_start: registration_period_start(active, false),
+        period_start: period.start,
     };
 
     // Authenticator pointed at the indexer, gateway and OPRF nodes.
@@ -336,6 +346,29 @@ async fn e2e_billing_registration() -> Result<()> {
             1,
         )
         .await?;
+    // The same proof cannot be retargeted to a new period between generation and relay.
+    // Rewind the local chain to test successful submission without spending a second query.
+    let provider = anvil.provider()?;
+    let snapshot: U256 = provider.raw_request("evm_snapshot".into(), ()).await?;
+    let _: serde_json::Value = provider
+        .raw_request("evm_setNextBlockTimestamp".into(), (period.end,))
+        .await?;
+    let _: () = provider.raw_request("anvil_mine".into(), (1u64,)).await?;
+    let err = authenticator
+        .submit_billing_registration(&registration)
+        .await
+        .expect_err("the gateway must reject the expired period");
+    let AuthenticatorError::GatewayError { status, body } = err else {
+        bail!("unexpected error: {err}");
+    };
+    assert_eq!(status.as_u16(), 400);
+    let expired = alloy::hex::encode(WorldIdBilling::PeriodNotCurrent::SELECTOR);
+    assert!(body.contains(&expired), "{body}");
+    let restored: bool = provider
+        .raw_request("evm_revert".into(), (snapshot,))
+        .await?;
+    assert!(restored);
+
     let request_id = authenticator
         .submit_billing_registration(&registration)
         .await?;

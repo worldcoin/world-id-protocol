@@ -42,7 +42,7 @@ use world_id_primitives::{
     POH_ISSUER_SCHEMA_ID, ProofResponse, SELFIE_CHECK_ISSUER_SCHEMA_ID, ServiceEndpoint,
     SessionRef, TREE_DEPTH,
     api_types::GatewayRequestState,
-    billing::{BillingContext, BillingWitness, active_periods, registration_period_start},
+    billing::{BillingContext, BillingWitness},
     merkle::AccountInclusionProof,
 };
 
@@ -267,7 +267,7 @@ impl EmbeddingSimilarityFixture {
                 rp_registry,
                 deployer.clone(),
                 rp_fixture.world_rp_id,
-                rp_signer.address(),
+                anvil.signer(3)?.address(),
                 rp_signer.address(),
                 "poes.rp".to_string(),
             )
@@ -288,11 +288,20 @@ impl EmbeddingSimilarityFixture {
         // The RP is billed, with capacity for one registration in the current period.
         let billing = match deployment {
             Some((deployment, deploy_block)) => {
+                let period = anvil
+                    .set_billing_anniversary(
+                        anvil.signer(3)?,
+                        deployment.billing,
+                        rp_fixture.world_rp_id,
+                        1,
+                        12 * 60 * 60,
+                    )
+                    .await?;
                 let scope = BillingContext {
                     chain_id: U256::from(chain_id),
                     billing_contract: deployment.billing,
                     rp_id: rp_fixture.world_rp_id,
-                    period_start: registration_period_start(active_periods(now_secs())?, false),
+                    period_start: period.start,
                 };
                 anvil
                     .purchase_billing_capacity(
