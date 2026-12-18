@@ -1,11 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
-use alloy::{primitives::Address, providers::DynProvider};
+use alloy::{primitives::Address, providers::DynProvider, sol_types::SolError as _};
 use tokio::{sync::mpsc, time::Instant};
-use world_id_primitives::{
-    TREE_DEPTH,
-    api_types::{CreateAccountRequest, GatewayErrorCode},
-};
+use world_id_primitives::{TREE_DEPTH, api_types::CreateAccountRequest};
 use world_id_registries::world_id::WorldIdRegistry::{self, WorldIdRegistryInstance};
 
 use crate::request_tracker::BacklogScope;
@@ -143,24 +140,40 @@ impl CreateStrategy {
     }
 }
 
+alloy::sol! {
+    error ERC20InsufficientBalance(address sender, uint256 balance, uint256 needed);
+    error ERC20InsufficientAllowance(address spender, uint256 allowance, uint256 needed);
+    error SafeERC20FailedOperation(address token);
+}
+
+/// Reverts of paying the registration fee for a batch this long, which no request causes.
+const FEE_REVERTS: [[u8; 4]; 4] = [
+    WorldIdRegistry::InsufficientFunds::SELECTOR,
+    ERC20InsufficientBalance::SELECTOR,
+    ERC20InsufficientAllowance::SELECTOR,
+    SafeERC20FailedOperation::SELECTOR,
+];
+
 /// Returns `batch` without the requests that make it revert, which are rejected into `rejected`,
 /// together with the gas [`Prober::estimate`] for the rest, or `None` when no request is left.
 ///
 /// A batch is all-or-nothing, so a revert does not say which request caused it. The first
 /// reverting request is the one that turns a passing prefix of the batch into a reverting one: it
 /// is found by bisecting with [`Prober::check`], rejected, and the rest is estimated again. Every
-/// probe runs the requests in their final order, so conflicts between them are caught too.
+/// probe runs the requests in their final order, so conflicts between them are caught too, and
+/// the batch is sent only once an estimate of exactly that batch passes.
 ///
-/// A revert with an error no single request causes, such as the signer's fee balance or
-/// allowance running short for a batch this long, or a paused registry, fails the first
-/// reverting request and every one after it, and the prefix before them is still sent. Requests
-/// left when the budget is spent fail as undetermined.
+/// When the signer cannot pay the registration fee for the whole batch, the first request it
+/// cannot pay for and every one after it fail with that revert, and the prefix it covers is still
+/// sent. Requests left when the budget is spent fail as undetermined.
 async fn drop_reverting<E: BatcherEnvelope>(
     mut batch: Vec<E>,
     rejected: &mut Vec<RejectedRequest>,
     mut budget: ProbeBudget,
     prober: &impl Prober<E>,
 ) -> Result<Option<(Vec<E>, u64)>, alloy::contract::Error> {
+    // `batch[..passing]` passed together when last probed.
+    let mut passing = 0;
     'isolate: loop {
         if batch.is_empty() {
             return Ok(None);
@@ -170,9 +183,13 @@ async fn drop_reverting<E: BatcherEnvelope>(
             Some(Err(revert)) => revert,
             None => break,
         };
+        if passing == batch.len() {
+            // The state changed since the prefix passed.
+            passing = 0;
+        }
 
         // `batch[..passing]` passes and `batch[..hi]` reverts with `revert`.
-        let (mut passing, mut hi) = (0, batch.len());
+        let mut hi = batch.len();
         while hi - passing > 1 {
             let mid = passing + (hi - passing) / 2;
             match budget.run(prober.check(&batch[..mid])).await? {
@@ -186,7 +203,7 @@ async fn drop_reverting<E: BatcherEnvelope>(
         }
 
         let culprit = RejectedRequest::reverted(batch[passing].request_id().to_owned(), revert);
-        if matches!(culprit.code, GatewayErrorCode::BadRequest) {
+        if is_fee_revert(&culprit.error) {
             rejected.extend(batch.drain(passing + 1..).map(|e| {
                 RejectedRequest::reverted(e.request_id().to_owned(), culprit.error.clone())
             }));
@@ -205,6 +222,12 @@ async fn drop_reverting<E: BatcherEnvelope>(
             .map(|e| RejectedRequest::undetermined(e.request_id().to_owned(), error.clone())),
     );
     Ok(None)
+}
+
+fn is_fee_revert(revert: &str) -> bool {
+    FEE_REVERTS
+        .iter()
+        .any(|selector| revert.contains(&format!("0x{}", hex::encode(selector))))
 }
 
 /// Simulates a batch of requests.
@@ -288,6 +311,7 @@ mod tests {
         primitives::{Address, U256},
         providers::{Provider, ProviderBuilder},
     };
+    use world_id_primitives::api_types::GatewayErrorCode;
     use world_id_test_utils::anvil::TestAnvil;
 
     use super::*;
@@ -522,10 +546,12 @@ mod tests {
             sync::atomic::{AtomicUsize, Ordering},
         };
 
-        use alloy::sol_types::SolError as _;
+        use world_id_primitives::api_types::GatewayErrorCode;
         use world_id_registries::world_id::WorldIdRegistry::{
             AuthenticatorAddressAlreadyInUse, InsufficientFunds,
         };
+
+        use super::super::ERC20InsufficientAllowance;
 
         use super::super::*;
 
@@ -649,29 +675,53 @@ mod tests {
             assert_eq!(rejected_ids(&rejected), HashSet::from(["f"]));
         }
 
-        /// A revert no request can cause fails the batch without bisecting every request.
+        /// A revert without a recognised selector is blamed on the request alone, so the creates
+        /// after it are still sent.
         #[tokio::test]
-        async fn unrecognized_revert_of_the_first_request_fails_the_batch() {
-            let paused = |_: &[&str]| Some(revert([0xde, 0xad, 0xbe, 0xef]));
-            let (kept, rejected, probes) = isolate(&IDS, 64, paused).await;
-            assert!(kept.is_none());
-            assert_eq!(rejected_ids(&rejected), IDS.into_iter().collect());
-            assert_eq!(probes, 4, "one estimate and three bisection steps");
+        async fn unrecognised_revert_fails_only_its_request() {
+            let (kept, rejected, _) = isolate(&IDS, 64, |ids: &[&str]| {
+                ids.contains(&"c").then(|| "execution reverted".to_string())
+            })
+            .await;
+            assert_eq!(kept.unwrap(), ["a", "b", "d", "e", "f", "g", "h"]);
+            assert_eq!(rejected_ids(&rejected), HashSet::from(["c"]));
         }
 
-        /// A fee balance that covers only part of the batch sends that part and fails the rest
-        /// with the fee revert, in one round of bisection.
+        /// A fee balance or allowance that covers only part of the batch sends that part and
+        /// fails the rest with the fee revert, in one round of bisection.
         #[tokio::test]
         async fn fee_shortfall_sends_the_prefix_it_covers() {
-            let covers_five =
-                |ids: &[&str]| (ids.len() > 5).then(|| revert(InsufficientFunds::SELECTOR));
-            let (kept, rejected, probes) = isolate(&IDS, 64, covers_five).await;
-            assert_eq!(kept.unwrap(), ["a", "b", "c", "d", "e"]);
-            assert_eq!(rejected_ids(&rejected), HashSet::from(["f", "g", "h"]));
-            assert_eq!(
-                probes, 5,
-                "one estimate, three bisection steps, one final estimate"
+            for selector in [
+                InsufficientFunds::SELECTOR,
+                ERC20InsufficientAllowance::SELECTOR,
+            ] {
+                let covers_five = |ids: &[&str]| (ids.len() > 5).then(|| revert(selector));
+                let (kept, rejected, probes) = isolate(&IDS, 64, covers_five).await;
+                assert_eq!(kept.unwrap(), ["a", "b", "c", "d", "e"]);
+                assert_eq!(rejected_ids(&rejected), HashSet::from(["f", "g", "h"]));
+                assert_eq!(
+                    probes, 5,
+                    "one estimate, three bisection steps, one final estimate"
+                );
+            }
+        }
+
+        /// Later rounds bisect only past the prefix that already passed, so several bad
+        /// requests fit the budget of a full default batch.
+        #[tokio::test]
+        async fn later_rounds_skip_the_passing_prefix() {
+            let ids: Vec<&'static str> = (0..100)
+                .map(|i| &*Box::leak(format!("r{i}").into_boxed_str()))
+                .collect();
+            let bad: &'static [&'static str] = Box::leak(
+                ["r90", "r92", "r94", "r96", "r98", "r99"]
+                    .to_vec()
+                    .into_boxed_slice(),
             );
+            let (kept, rejected, probes) = isolate(&ids, MAX_PROBES_PER_BATCH, any_of(bad)).await;
+            assert_eq!(kept.unwrap().len(), 94);
+            assert_eq!(rejected_ids(&rejected), bad.iter().copied().collect());
+            assert!(probes <= 40, "used {probes} probes");
         }
 
         #[tokio::test]
