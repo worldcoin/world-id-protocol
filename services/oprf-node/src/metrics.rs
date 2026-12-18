@@ -23,9 +23,15 @@ pub(crate) mod auth_module {
     const METRICS_ATTR_NULLIFIER_MODULE: &str = "nullifier";
     const METRICS_ATTR_SESSION_MODULE: &str = "session";
     const METRICS_ATTR_CREDENTIAL_BLINDING: &str = "blinding";
+    const BILLING_LOOKUP: &str = "taceo.oprf.node.billing.period_lookup_seconds";
     const METRICS_ATTR_BILLING: &str = "billing";
 
     pub(super) fn describe_metrics() {
+        metrics::describe_histogram!(
+            BILLING_LOOKUP,
+            metrics::Unit::Seconds,
+            "Duration of the current billing period RPC including failures."
+        );
         metrics::describe_counter!(
             METRICS_ID_AUTHENTICATION_COUNTER,
             metrics::Unit::Count,
@@ -44,6 +50,10 @@ pub(crate) mod auth_module {
     /// Counts a billing query (WIP-107), which also counts as a nullifier-module hit.
     pub(crate) fn inc_billing() {
         metrics::counter!(METRICS_ID_AUTHENTICATION_COUNTER, METRICS_ATTRID_AUTH_MODULE => METRICS_ATTR_BILLING).increment(1);
+    }
+
+    pub(crate) fn record_billing_lookup(elapsed: std::time::Duration) {
+        metrics::histogram!(BILLING_LOOKUP).record(elapsed.as_secs_f64());
     }
 
     pub(crate) fn inc_issuer_blinding() {
