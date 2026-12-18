@@ -1,12 +1,13 @@
 #![cfg(feature = "integration-tests")]
 #![recursion_limit = "256"]
 
-use alloy::{primitives::U256, signers::local::PrivateKeySigner, sol_types::Eip712Domain};
+use alloy::{
+    primitives::U256, providers::ProviderBuilder, signers::local::PrivateKeySigner,
+    sol_types::Eip712Domain,
+};
 use reqwest::StatusCode;
 use serde::Serialize;
-use world_id_gateway::{
-    BatchPolicyConfig, GatewayConfig, RegistryVersion, defaults, spawn_gateway_for_tests,
-};
+use world_id_gateway::RegistryVersion;
 use world_id_primitives::api_types::{
     ExecuteRecoveryAgentUpdateRequest, GatewayStatusResponse, InsertAuthenticatorRequest,
     UpdateAuthenticatorRequest,
@@ -14,28 +15,34 @@ use world_id_primitives::api_types::{
 use world_id_registries::world_id::{
     WorldIdRegistry, domain, sign_insert_authenticator, sign_update_authenticator,
 };
-use world_id_services_common::{ProviderArgs, SignerArgs};
-use world_id_test_utils::anvil::TestAnvil;
 
 use crate::common::{
-    GW_PRIVATE_KEY, TestGateway, authenticator_pubkey, start_redis, wait_for_finalized,
-    wait_http_ready,
+    RateLimit, TestGateway, authenticator_pubkey, spawn_test_gateway_with_rate_limit,
+    wait_for_finalized,
 };
 
 mod common;
 
 #[tokio::test]
-async fn test_rejected_requests_do_not_consume_quota() {
-    let gw = spawn_rate_limited_gateway(RegistryVersion::V1, 60, 2).await;
+async fn test_rate_limit_ignores_rejected_requests() {
+    let gw = spawn_test_gateway_with_rate_limit(
+        RegistryVersion::V1,
+        RateLimit {
+            window_secs: 600,
+            max_requests: 2,
+        },
+    )
+    .await;
     let mut victim = Account::create(&gw).await;
     let attacker = PrivateKeySigner::random();
 
     for _ in 0..3 {
-        let forged = victim.insert_request(&gw, &attacker, victim.nonce);
+        let forged = victim.insert_request_signed(&gw, &attacker, victim.nonce);
         assert_rejected(post(&gw, "insert-authenticator", &forged).await).await;
 
-        let stale_nonce = victim.insert_request(&gw, &victim.signer, victim.nonce + U256::from(1));
-        assert_rejected(post(&gw, "insert-authenticator", &stale_nonce).await).await;
+        let wrong_nonce =
+            victim.insert_request_signed(&gw, &victim.signer, victim.nonce + U256::from(1));
+        assert_rejected(post(&gw, "insert-authenticator", &wrong_nonce).await).await;
 
         let premature_execute = ExecuteRecoveryAgentUpdateRequest {
             leaf_index: victim.leaf_index,
@@ -43,12 +50,8 @@ async fn test_rejected_requests_do_not_consume_quota() {
         assert_rejected(post(&gw, "execute-recovery-agent-update", &premature_execute).await).await;
     }
 
-    for _ in 0..2 {
-        let insert = victim.insert_request(&gw, &victim.signer, victim.nonce);
-        victim
-            .submit_and_finalize(&gw, "insert-authenticator", &insert)
-            .await;
-    }
+    victim.submit_insert(&gw).await;
+    victim.submit_insert(&gw).await;
 
     let update = victim.update_request(&gw);
     let resp = post(&gw, "update-authenticator", &update).await;
@@ -59,29 +62,28 @@ async fn test_rejected_requests_do_not_consume_quota() {
         body["message"]
             .as_str()
             .unwrap()
-            .contains("maximum 2 requests per 60 seconds")
+            .contains("maximum 2 requests per 600 seconds")
     );
 }
 
 #[tokio::test]
 async fn test_rate_limit_is_per_leaf_index() {
-    let gw = spawn_rate_limited_gateway(RegistryVersion::V2, 60, 1).await;
+    let gw = spawn_test_gateway_with_rate_limit(
+        RegistryVersion::V2,
+        RateLimit {
+            window_secs: 600,
+            max_requests: 1,
+        },
+    )
+    .await;
     let mut first = Account::create(&gw).await;
     let mut second = Account::create(&gw).await;
 
-    let insert = first.insert_request(&gw, &first.signer, first.nonce);
-    first
-        .submit_and_finalize(&gw, "insert-authenticator", &insert)
-        .await;
-
-    let insert = first.insert_request(&gw, &first.signer, first.nonce);
-    let resp = post(&gw, "insert-authenticator", &insert).await;
+    first.submit_insert(&gw).await;
+    let resp = post(&gw, "insert-authenticator", &first.insert_request(&gw)).await;
     assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
 
-    let insert = second.insert_request(&gw, &second.signer, second.nonce);
-    second
-        .submit_and_finalize(&gw, "insert-authenticator", &insert)
-        .await;
+    second.submit_insert(&gw).await;
 }
 
 /// An account created through the gateway, tracking the state its next valid request needs.
@@ -96,7 +98,7 @@ struct Account {
 impl Account {
     async fn create(gw: &TestGateway) -> Self {
         let signer = PrivateKeySigner::random();
-        let provider = alloy::providers::ProviderBuilder::new()
+        let provider = ProviderBuilder::new()
             .connect_http(gw.rpc_url.parse().expect("invalid anvil endpoint url"));
         let registry = WorldIdRegistry::new(gw.registry_addr, provider);
         let leaf_index = registry.getNextLeafIndex().call().await.unwrap();
@@ -121,7 +123,30 @@ impl Account {
         }
     }
 
-    fn insert_request(
+    /// Inserts a fresh authenticator, waits for it to land, and advances the account's state.
+    async fn submit_insert(&mut self, gw: &TestGateway) {
+        let resp = post(gw, "insert-authenticator", &self.insert_request(gw)).await;
+        if resp.status() != StatusCode::OK {
+            panic!(
+                "insert-authenticator failed: status={}, body={}",
+                resp.status(),
+                resp.text().await.unwrap_or_default()
+            );
+        }
+        let accepted: GatewayStatusResponse = resp.json().await.unwrap();
+        wait_for_finalized(&gw.client, &gw.base_url, &accepted.request_id).await;
+
+        self.nonce += U256::from(1);
+        self.offchain_signer_commitment += U256::from(1);
+        self.next_pubkey_id += 1;
+    }
+
+    /// A valid insert for the account's current state.
+    fn insert_request(&self, gw: &TestGateway) -> InsertAuthenticatorRequest {
+        self.insert_request_signed(gw, &self.signer, self.nonce)
+    }
+
+    fn insert_request_signed(
         &self,
         gw: &TestGateway,
         signer: &PrivateKeySigner,
@@ -184,25 +209,6 @@ impl Account {
             nonce: self.nonce,
         }
     }
-
-    /// Submits a request built from the account's current state, waits for it to land, and
-    /// advances that state.
-    async fn submit_and_finalize(&mut self, gw: &TestGateway, path: &str, body: &impl Serialize) {
-        let resp = post(gw, path, body).await;
-        if resp.status() != StatusCode::OK {
-            panic!(
-                "{path} failed: status={}, body={}",
-                resp.status(),
-                resp.text().await.unwrap_or_default()
-            );
-        }
-        let accepted: GatewayStatusResponse = resp.json().await.unwrap();
-        wait_for_finalized(&gw.client, &gw.base_url, &accepted.request_id).await;
-
-        self.nonce += U256::from(1);
-        self.offchain_signer_commitment += U256::from(1);
-        self.next_pubkey_id += 1;
-    }
 }
 
 fn registry_domain(gw: &TestGateway) -> Eip712Domain {
@@ -226,61 +232,4 @@ async fn assert_rejected(resp: reqwest::Response) {
         StatusCode::BAD_REQUEST,
         "unexpected response: {body}"
     );
-}
-
-async fn spawn_rate_limited_gateway(
-    registry_version: RegistryVersion,
-    window_secs: u64,
-    max_requests: u64,
-) -> TestGateway {
-    let anvil = TestAnvil::spawn_with_multicall3()
-        .await
-        .expect("failed to spawn anvil with Multicall3");
-    let deployer = anvil.signer(0).unwrap();
-    let registry_addr = match registry_version {
-        RegistryVersion::V1 => anvil.deploy_world_id_registry(deployer).await,
-        RegistryVersion::V2 => anvil.deploy_world_id_registry_v2(deployer).await,
-    }
-    .unwrap();
-    let rpc_url = anvil.endpoint().to_string();
-    let chain_id = anvil.instance.chain_id();
-    let (redis_url, redis) = start_redis().await;
-
-    let cfg = GatewayConfig {
-        registry_addr,
-        registry_version,
-        billing_addr: None,
-        provider: ProviderArgs {
-            http: vec![rpc_url.parse().unwrap()],
-            signer: SignerArgs::from_wallet(GW_PRIVATE_KEY.to_string()),
-            ..Default::default()
-        },
-        max_create_batch_size: 10,
-        max_ops_batch_size: 10,
-        listen_addr: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
-        redis_url: redis_url.clone(),
-        request_timeout_secs: 10,
-        rate_limit_window_secs: Some(window_secs),
-        rate_limit_max_requests: Some(max_requests),
-        sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
-        stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
-        stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
-        batch_policy: BatchPolicyConfig::default(),
-    };
-    let handle = spawn_gateway_for_tests(cfg).await.expect("spawn gateway");
-    let client = reqwest::Client::new();
-    wait_http_ready(&client, handle.listen_addr.port()).await;
-
-    TestGateway {
-        client,
-        base_url: format!("http://{}", handle.listen_addr),
-        registry_addr,
-        rpc_url,
-        chain_id,
-        redis_url,
-        billing_addr: None,
-        _handle: handle,
-        _anvil: anvil,
-        _redis: redis,
-    }
 }

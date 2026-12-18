@@ -173,13 +173,15 @@ pub trait IntoRequestWithRateLimit: IntoRequest + HasLeafIndex {
         id: Uuid,
         ctx: &GatewayContext,
     ) -> Result<Request<Self>, GatewayErrorResponse> {
-        // Leaf indexes are public, so only a request that passes simulation may spend a leaf's
-        // quota. Pre-flight only recovers the signer; the contract checks that it owns the leaf.
-        let leaf_index = self.leaf_index();
+        // Debit only after simulation: leaf indexes are public and only the contract checks that
+        // the signer owns the leaf, so an earlier debit lets anyone drain another leaf's quota.
         let request = self.into_request(id, ctx).await?;
 
         ctx.tracker
-            .check_rate_limit(RateLimitBucket::Leaf(leaf_index), &id.to_string())
+            .check_rate_limit(
+                RateLimitBucket::Leaf(request.payload.leaf_index()),
+                &id.to_string(),
+            )
             .await?;
 
         Ok(request)
