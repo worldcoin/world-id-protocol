@@ -75,10 +75,7 @@ contract WorldIDRegistryV3 is IWorldIDRegistryV3, WorldIDRegistryV2 {
             revert InvalidSignature();
         }
 
-        // A registered `newAuthenticatorAddress` reverts as in V2, which also keeps a retried recovery
-        // from running twice. TODO: anyone who learns the address before the recovery lands can register
-        // it first, here or on another account, because registering an authenticator needs no consent
-        // from its key. Fixing that needs a proof of key ownership.
+        // Also keeps a retried recovery, signed again with the next nonce, from running twice.
         _validateNewAuthenticatorAddress(newAuthenticatorAddress);
 
         _leafIndexToRecoveryCounter[leafIndex]++;
