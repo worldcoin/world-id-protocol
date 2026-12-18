@@ -17,14 +17,16 @@ use taceo_oprf::{
 };
 use uuid::Uuid;
 use world_id_core::{EdDSASignature, FieldElement, api_types::AccountInclusionProof};
-use world_id_oprf_dev_client::{NullifierAuth, SharedDevClientComponents, WorldDevClientConfig};
+use world_id_oprf_dev_client::{
+    NullifierAuth, QueryProof, SharedDevClientComponents, WorldDevClientConfig,
+};
 use world_id_primitives::{
     AuthenticatorPublicKeySet, OprfPrefix, OprfPrefixedFieldElement as _, ProofRequest, ProofType,
     RequestItem, RequestVersion, SessionId, SessionRef, TREE_DEPTH,
     merkle::MerkleInclusionProof,
     oprf::{
-        NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2, OprfModule, RpAuthV2,
-        SessionOprfRequestAuthV2,
+        NullifierOprfRequestAuthProveKit, NullifierOprfRequestAuthV1, OprfModule, RpAuth,
+        SessionOprfRequestAuthProveKit,
     },
     rp::RpId,
 };
@@ -357,7 +359,7 @@ fn generate_oprf_auth_request(
     authenticator_signature: EdDSASignature,
     components: &SharedDevClientComponents,
 ) -> eyre::Result<NullifierAuth> {
-    let proofs = world_id_oprf_dev_client::create_query_proofs(
+    let proof = world_id_oprf_dev_client::create_query_proof(
         world_id_oprf_dev_client::CreateQueryProofArgs {
             authenticator_signature,
             action,
@@ -373,7 +375,7 @@ fn generate_oprf_auth_request(
     )?;
 
     Ok(nullifier_auth(
-        proofs,
+        proof,
         action,
         *setup.inclusion_proof.root,
         proof_request,
@@ -381,14 +383,14 @@ fn generate_oprf_auth_request(
 }
 
 fn nullifier_auth(
-    proofs: world_id_oprf_dev_client::QueryProofs,
+    proof: QueryProof,
     action: FieldElement,
     merkle_root: ark_babyjubjub::Fq,
     proof_request: &ProofRequest,
 ) -> NullifierAuth {
-    match proofs.provekit_proof {
-        None => NullifierAuth::V1(NullifierOprfRequestAuthV1 {
-            proof: proofs.groth16_proof.into(),
+    match proof {
+        QueryProof::Groth16(proof) => NullifierAuth::V1(Box::new(NullifierOprfRequestAuthV1 {
+            proof: proof.into(),
             action: *action,
             nonce: *proof_request.nonce,
             merkle_root,
@@ -398,15 +400,14 @@ fn nullifier_auth(
             rp_id: proof_request.rp_id,
             wip101_data: None,
             rp_signature_verification: None,
-        }),
-        Some(provekit_proof) => {
-            let rp_auth = RpAuthV2::Eoa {
+        })),
+        QueryProof::ProveKit(proof) => {
+            let rp_auth = RpAuth::Eoa {
                 signature: proof_request.signature,
             };
             if proof_request.proof_type == ProofType::Session {
-                NullifierAuth::SessionV2(SessionOprfRequestAuthV2 {
-                    groth16_proof: proofs.groth16_proof.into(),
-                    provekit_proof,
+                NullifierAuth::SessionProveKit(SessionOprfRequestAuthProveKit {
+                    proof,
                     action: *action,
                     nonce: *proof_request.nonce,
                     merkle_root,
@@ -417,9 +418,8 @@ fn nullifier_auth(
                     signed_action: None,
                 })
             } else {
-                NullifierAuth::V2(NullifierOprfRequestAuthV2 {
-                    groth16_proof: proofs.groth16_proof.into(),
-                    provekit_proof,
+                NullifierAuth::ProveKit(NullifierOprfRequestAuthProveKit {
+                    proof,
                     action: *action,
                     nonce: *proof_request.nonce,
                     merkle_root,

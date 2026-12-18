@@ -97,7 +97,7 @@ impl Authenticator {
 
         let provekit_prover = match self.oprf_query_mode {
             OprfQueryMode::V1 => None,
-            OprfQueryMode::V2 => Some(
+            OprfQueryMode::ProveKit => Some(
                 self.zk_artifact_source
                     .oprf_query_prover()
                     .map_err(AuthenticatorError::ZkArtifactError)?,
@@ -108,7 +108,7 @@ impl Authenticator {
             .prepare_authenticator_input(account_inclusion_proof)
             .await?;
 
-        // TODO: switch the app to `OprfQueryMode::V2` once the OPRF nodes serve the V2 routes.
+        // TODO: switch the app to `OprfQueryMode::ProveKit` once the OPRF nodes serve the ProveKit routes.
         let entrypoint = OprfEntrypoint::new(
             services,
             threshold,
@@ -118,7 +118,7 @@ impl Authenticator {
         );
         Ok(match provekit_prover {
             None => entrypoint,
-            Some(prover) => entrypoint.with_v2_query_proofs(prover),
+            Some(prover) => entrypoint.with_provekit_query_proof(prover),
         })
     }
 
