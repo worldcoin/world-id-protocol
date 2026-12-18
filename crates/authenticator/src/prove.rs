@@ -3,7 +3,7 @@ use world_id_primitives::{
     Credential, FieldElement, POH_ISSUER_SCHEMA_ID, PrimitiveError, ProofRequest, ProofResponse,
     ProofType, RequestItem, ResponseItem, SessionId, SessionNullifier, SessionRef,
     ZeroKnowledgeProof,
-    billing::{BillingContext, BillingRegistration, RegistrationAuthorization},
+    billing::{BillingContext, BillingPeriod, BillingRegistration, RegistrationAuthorization},
 };
 use world_id_proof::{
     AuthenticatorProofInput, FullOprfOutput, OprfEntrypoint, OprfQueryMode, ProofCompression,
@@ -213,8 +213,8 @@ impl Authenticator {
     ///
     /// # Arguments
     /// - `proof_request`: the Proof of Embedding Similarity request received from the RP.
-    /// - `scope`: the billing context to register for, see
-    ///   [`registration_period_start`](world_id_primitives::billing::registration_period_start).
+    /// - `scope`: the billing context to register for.
+    /// - `period`: the current interval returned by [`Self::fetch_billing_periods`].
     /// - `now`: the current Unix timestamp, used to reject expired requests and inactive periods.
     /// - `account_inclusion_proof`: an optionally cached object can be passed to
     ///   avoid an additional network call. If not passed, it'll be fetched from the indexer.
@@ -227,6 +227,7 @@ impl Authenticator {
         &self,
         proof_request: &ProofRequest,
         scope: &BillingContext,
+        period: BillingPeriod,
         now: u64,
         account_inclusion_proof: Option<AccountInclusionProof<TREE_DEPTH>>,
     ) -> Result<FullOprfOutput, AuthenticatorError> {
@@ -241,7 +242,7 @@ impl Authenticator {
             .await?;
 
         Ok(oprf_entrypoint
-            .gen_billing_nullifier(&mut rng, proof_request, scope, now)
+            .gen_billing_nullifier(&mut rng, proof_request, scope, period, now)
             .await?)
     }
 

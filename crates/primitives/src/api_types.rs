@@ -536,6 +536,60 @@ pub struct IndexerBilledRpsResponse {
     pub billed_rp_ids: Vec<crate::rp::RpId>,
 }
 
+/// Query for an RP's WIP-107 schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(IntoParams))]
+#[cfg_attr(feature = "openapi", into_params(parameter_in = Query))]
+pub struct IndexerBillingPeriodsQuery {
+    /// The RP, e.g. `rp_0e1b29eca4c4f8c0`.
+    #[cfg_attr(feature = "openapi", param(value_type = String))]
+    pub rp_id: crate::rp::RpId,
+}
+
+/// Monthly anniversary in UTC.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct BillingAnniversary {
+    /// Day of month from 1 to 31.
+    pub day: u8,
+    /// Whole seconds from UTC midnight.
+    pub seconds_utc: u32,
+}
+
+/// Current period and next purchase window at a single block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct BillingSchedule {
+    /// Current anniversary.
+    pub active: BillingAnniversary,
+    /// Replacement effective at current.end, if any.
+    pub pending: Option<BillingAnniversary>,
+    /// Only period accepting registrations.
+    pub current: crate::billing::BillingPeriod,
+    /// May change until the current period expires.
+    pub next: crate::billing::BillingPeriod,
+}
+
+/// Live WIP-107 schedule at the indicated block.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct IndexerBillingPeriodsResponse {
+    /// Chain hosting the contract.
+    pub chain_id: u64,
+    /// Billing proxy.
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex"))]
+    pub billing_contract: Address,
+    /// Block the schedule was read at.
+    pub block_number: u64,
+    /// Block time in UTC seconds.
+    pub block_timestamp: u64,
+    /// Requested RP.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub rp_id: crate::rp::RpId,
+    /// Absent until the manager sets the anniversary.
+    pub schedule: Option<BillingSchedule>,
+}
+
 /// Query for an RP's WIP-107 capacity in one billing period.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(IntoParams))]
@@ -544,7 +598,7 @@ pub struct IndexerBillingCapacityQuery {
     /// The RP, e.g. `rp_0e1b29eca4c4f8c0`.
     #[cfg_attr(feature = "openapi", param(value_type = String))]
     pub rp_id: crate::rp::RpId,
-    /// The period's start, 00:00:00 AoE on a month's first day, in Unix seconds.
+    /// The period's start, in Unix seconds.
     pub period_start: u64,
 }
 
@@ -721,7 +775,7 @@ pub enum IndexerErrorCode {
     /// The indexer's Billing Contract sync has fallen behind; the billed RPs it holds may be
     /// stale.
     BillingSyncStale,
-    /// The billing period start is not 00:00:00 AoE on a month's first day.
+    /// Unknown period start for the requested RP.
     InvalidBillingPeriod,
 }
 
