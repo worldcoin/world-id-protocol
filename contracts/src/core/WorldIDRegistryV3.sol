@@ -14,11 +14,13 @@ import {SignatureChecker} from "@openzeppelin/contracts/utils/cryptography/Signa
  * @author World Contributors
  * @notice Separates recovery authorizations from authenticator management, so a compromised
  *   authenticator cannot invalidate a signed recovery by spending the shared nonce or changing the leaf.
- * @dev Recovery signatures carry a short-lived nonce from `getRecoveryNonce`: an exclusive deadline in
- *   the upper 64 bits and a per-account recovery sequence in the lower 192 bits. The sequence advances
- *   on every successful recovery. The deadline, at most `RECOVERY_NONCE_LIFETIME` ahead, bounds how long
- *   an unused signature stays valid. Signatures are checked against the effective Recovery Agent at
- *   execution, so an agent that is no longer effective cannot recover the account.
+ * @dev Recovery signatures carry a nonce from `getRecoveryNonce`: an exclusive deadline in the upper
+ *   64 bits and a per-account recovery sequence in the lower 192 bits. The sequence advances on every
+ *   successful recovery. A signature is accepted only while its deadline is at most
+ *   `RECOVERY_NONCE_LIFETIME` ahead, so it is usable for that long before the deadline. The contract
+ *   cannot tell when a signature was made: a signer must only sign nonces whose deadline is at most
+ *   `RECOVERY_NONCE_LIFETIME` ahead, as `getRecoveryNonce` returns them, or its signature stays valid
+ *   until that later window. Signatures are checked against the effective Recovery Agent at execution.
  * @custom:repo https://github.com/world-id/world-id-protocol
  */
 contract WorldIDRegistryV3 is IWorldIDRegistryV3, WorldIDRegistryV2 {
@@ -73,14 +75,10 @@ contract WorldIDRegistryV3 is IWorldIDRegistryV3, WorldIDRegistryV2 {
             revert InvalidSignature();
         }
 
-        // A manager can insert the signed address into this account first. Recovery revokes every
-        // key of the account anyway, so that entry must not block it.
-        // TODO: Any caller can still squat the address on another account, because registering an
-        // authenticator needs no consent from its key. Fixing that needs a proof of key ownership.
-        uint256 existing = _authenticatorAddressToPackedAccountData[newAuthenticatorAddress];
-        if (existing != 0 && PackedAccountData.leafIndex(existing) == leafIndex) {
-            delete _authenticatorAddressToPackedAccountData[newAuthenticatorAddress];
-        }
+        // A registered `newAuthenticatorAddress` reverts as in V2, which also keeps a retried recovery
+        // from running twice. TODO: anyone who learns the address before the recovery lands can register
+        // it first, here or on another account, because registering an authenticator needs no consent
+        // from its key. Fixing that needs a proof of key ownership.
         _validateNewAuthenticatorAddress(newAuthenticatorAddress);
 
         _leafIndexToRecoveryCounter[leafIndex]++;

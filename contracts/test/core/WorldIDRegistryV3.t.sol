@@ -183,7 +183,7 @@ contract WorldIDRegistryV3Test is Test {
         assertTrue(registry.getPackedAccountData(recoveredAuthenticator) != 0);
     }
 
-    function test_RecoveryWhenManagerInsertsSignedAddress() public {
+    function test_RevertWhen_ManagerInsertsSignedAddress() public {
         _upgrade();
         uint256 nonce = registry.getRecoveryNonce(leafIndex);
         bytes memory signature = _signRecovery(nonce, AGENT_KEY);
@@ -191,10 +191,25 @@ contract WorldIDRegistryV3Test is Test {
         // The manager front-runs by registering the recovery's new authenticator address on the account.
         _insertAuthenticator(recoveredAuthenticator, 1, INITIAL_COMMITMENT, INITIAL_COMMITMENT + 1);
 
+        vm.expectRevert(
+            abi.encodeWithSelector(IWorldIDRegistry.AuthenticatorAddressAlreadyInUse.selector, recoveredAuthenticator)
+        );
         _recover(nonce, signature);
-        uint256 packed = registry.getPackedAccountData(recoveredAuthenticator);
+    }
+
+    function test_RevertWhen_CompletedRecoveryIsSignedAgain() public {
+        _upgrade();
+        uint256 nonce = registry.getRecoveryNonce(leafIndex);
+        _recover(nonce, _signRecovery(nonce, AGENT_KEY));
+
+        // A signer retrying after a lost response signs the next nonce for the same recovery.
+        uint256 retryNonce = registry.getRecoveryNonce(leafIndex);
+        bytes memory retrySignature = _signRecovery(retryNonce, AGENT_KEY);
+        vm.expectRevert(
+            abi.encodeWithSelector(IWorldIDRegistry.AuthenticatorAddressAlreadyInUse.selector, recoveredAuthenticator)
+        );
+        _recover(retryNonce, retrySignature);
         assertEq(registry.getRecoveryCounter(leafIndex), 1);
-        assertEq(packed, uint256(leafIndex) | (uint256(1) << 224));
     }
 
     ////////////////////////////////////////////////////////////
