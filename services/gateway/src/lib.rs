@@ -53,13 +53,14 @@ pub async fn spawn_gateway_for_tests(cfg: GatewayConfig) -> GatewayResult<Gatewa
     let rate_limit = cfg.rate_limit();
     let sweeper_config = cfg.sweeper();
 
-    let provider = Arc::new(cfg.provider.http().await?);
+    let wallet = cfg.provider.http_wallet().await?;
     let registry = Arc::new(WorldIdRegistryInstance::new(
         cfg.registry_addr,
-        provider.clone(),
+        Arc::new(wallet.provider),
     ));
     let app = build_app(
         registry,
+        wallet.address,
         cfg.registry_version,
         cfg.billing_addr,
         batcher_config,
@@ -109,10 +110,10 @@ pub async fn run() -> GatewayResult<()> {
     let rate_limit = cfg.rate_limit();
     let sweeper_config = cfg.sweeper();
 
-    let provider = Arc::new(cfg.provider.http().await?);
+    let wallet = cfg.provider.http_wallet().await?;
     let registry = Arc::new(WorldIdRegistryInstance::new(
         cfg.registry_addr,
-        provider.clone(),
+        Arc::new(wallet.provider),
     ));
 
     tracing::info!(
@@ -121,6 +122,7 @@ pub async fn run() -> GatewayResult<()> {
     );
     let app = build_app(
         registry,
+        wallet.address,
         cfg.registry_version,
         cfg.billing_addr,
         batcher_config,

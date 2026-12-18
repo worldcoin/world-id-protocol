@@ -4,7 +4,7 @@ use alloy::{network::Ethereum, providers::PendingTransactionBuilder};
 use tokio::time::Instant;
 use world_id_primitives::api_types::{GatewayErrorCode, GatewayRequestKind, GatewayRequestState};
 
-pub use crate::storage::request_store::RequestRecord;
+pub use crate::storage::request_store::{InflightLock, RequestRecord};
 use crate::{
     batch_policy::BacklogUrgencyStats,
     config::RateLimitConfig,
@@ -103,11 +103,11 @@ impl RequestTracker {
         &self,
         id: String,
         kind: GatewayRequestKind,
-        inflight_keys: Vec<String>,
+        locks: Vec<InflightLock>,
     ) -> Result<(), GatewayErrorResponse> {
         match self
             .store
-            .create_request(&id, kind, &inflight_keys, now_unix_secs())
+            .create_request(&id, kind, &locks, now_unix_secs())
             .await
         {
             Ok(CreateRequestOutcome::Created) => Ok(()),

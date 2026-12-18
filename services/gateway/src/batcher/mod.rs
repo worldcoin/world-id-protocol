@@ -18,13 +18,13 @@ use std::{
     time::Duration,
 };
 
-use alloy::{network::Ethereum, primitives::Bytes, providers::DynProvider};
+use alloy::{network::Ethereum, primitives::Bytes, providers::DynProvider, transports::RpcError};
 use tokio::{
     sync::{Mutex, mpsc},
     time::Instant,
 };
 use uuid::Uuid;
-use world_id_primitives::api_types::{CreateAccountRequest, GatewayRequestState};
+use world_id_primitives::api_types::{CreateAccountRequest, GatewayErrorCode, GatewayRequestState};
 use world_id_registries::world_id::WorldIdRegistry::WorldIdRegistryInstance;
 
 use crate::{
@@ -131,7 +131,7 @@ pub(crate) trait BatcherEnvelope: Send + 'static {
     fn request_id(&self) -> &str;
 }
 
-/// Return value from a successful [`BatchSubmitStrategy::send_batch`] call.
+/// A transaction sent for a batch.
 pub(crate) struct PendingBatchTx {
     // Hex formatted transaction hash
     pub formatted_tx_hash: String,
@@ -148,6 +148,38 @@ impl PendingBatchTx {
     }
 }
 
+/// What a [`BatchSubmitStrategy::send_batch`] call did with a batch.
+pub(crate) struct BatchSend {
+    /// Requests left out of the transaction because simulation showed they revert.
+    pub rejected: Vec<RejectedRequest>,
+    /// The transaction carrying every request not rejected, or `None` when all were rejected.
+    pub outcome: Result<Option<PendingBatchTx>, alloy::contract::Error>,
+}
+
+impl BatchSend {
+    pub fn sent(outcome: Result<PendingBatchTx, alloy::contract::Error>) -> Self {
+        Self {
+            rejected: Vec::new(),
+            outcome: outcome.map(Some),
+        }
+    }
+}
+
+/// A request that reverts on its own, so it was failed instead of sent.
+pub(crate) struct RejectedRequest {
+    pub id: String,
+    pub error: String,
+    pub code: GatewayErrorCode,
+}
+
+impl RejectedRequest {
+    /// Rejects a request whose simulation reverted with `error`.
+    pub fn reverted(id: String, error: String) -> Self {
+        let code = parse_contract_error(&error);
+        Self { id, error, code }
+    }
+}
+
 /// Strategy trait that captures the only per-batcher differences:
 ///   - batch label / backlog scope (for metrics / policy)
 ///   - the actual on-chain send call
@@ -155,11 +187,22 @@ pub(crate) trait BatchSubmitStrategy<E: BatcherEnvelope>: Send + 'static {
     fn batch_type(&self) -> &'static str;
     fn backlog_scope(&self) -> BacklogScope;
 
+    /// Sends `batch` in one transaction, first leaving out any request that would revert it.
     fn send_batch(
         &self,
         registry: &WorldIdRegistryInstance<Arc<DynProvider>>,
         batch: Vec<E>,
-    ) -> impl Future<Output = Result<PendingBatchTx, alloy::contract::Error>> + Send;
+    ) -> impl Future<Output = BatchSend> + Send;
+}
+
+/// Returns the error's message when the node reports that the call reverted, and `None` for
+/// transport and other RPC failures, which say nothing about the call itself.
+pub(crate) fn revert_message(error: &alloy::contract::Error) -> Option<String> {
+    let alloy::contract::Error::TransportError(RpcError::ErrorResp(payload)) = error else {
+        return None;
+    };
+    let reverted = payload.as_revert_data().is_some() || payload.message.contains("revert");
+    reverted.then(|| error.to_string())
 }
 
 struct TimedEnvelope<T> {
@@ -422,23 +465,29 @@ pub(crate) async fn claim_requests<E: BatcherEnvelope>(
     Some((batch, claimed))
 }
 
-/// Sends one transaction for the claimed requests `ids` under the gateway's send lock, marks them
-/// `Submitted` and tracks the receipt, or fails them if the RPC send fails.
+/// Runs `send` for the claimed requests `ids` under the gateway's send lock, fails the requests
+/// it rejected, marks the rest `Submitted` and tracks the receipt, or fails them if the send fails.
 ///
-/// Every sender shares one signer, so `tx_send_lock` keeps their nonces in order.
+/// Every sender shares one signer, so `tx_send_lock` keeps their nonces in order. Simulation runs
+/// under the lock too, so no other transaction of ours lands between it and the send.
 pub(crate) async fn send_claimed(
     tracker: &RequestTracker,
     tx_send_lock: &Mutex<()>,
     batch_type: &'static str,
     ids: Vec<String>,
-    send: impl Future<Output = Result<PendingBatchTx, alloy::contract::Error>>,
+    send: impl Future<Output = BatchSend>,
 ) {
-    metrics::record_batch_submitted(batch_type, ids.len());
-
     let _send_guard = tx_send_lock.lock().await;
     let start = Instant::now();
-    match send.await {
-        Ok(sent) => {
+    let BatchSend { rejected, outcome } = send.await;
+    let ids = fail_rejected(tracker, batch_type, ids, rejected).await;
+    if ids.is_empty() {
+        return;
+    }
+    metrics::record_batch_submitted(batch_type, ids.len());
+
+    match outcome {
+        Ok(Some(sent)) => {
             // Record only the RPC send latency here.  The on-chain outcome
             // (success / failure / confirmation latency) is recorded later
             // in `spawn_receipt_tracker` once the receipt is obtained.
@@ -470,6 +519,19 @@ pub(crate) async fn send_claimed(
                 start,
             );
         }
+        Ok(None) => {
+            tracing::error!(
+                batch_type,
+                request_ids = ?ids,
+                "{batch_type} batch sent no transaction but did not reject every request"
+            );
+            tracker
+                .set_status_batch(
+                    &ids,
+                    GatewayRequestState::failed_from_code(GatewayErrorCode::InternalServerError),
+                )
+                .await;
+        }
         Err(err) => {
             let send_latency_ms = start.elapsed().as_millis() as f64;
             metrics::record_batch_send_failed(batch_type, send_latency_ms);
@@ -481,12 +543,48 @@ pub(crate) async fn send_claimed(
                 send_latency_ms,
                 "{batch_type} batch failed to submit to RPC node"
             );
-            let code = parse_contract_error(&error_str);
+            let code = match revert_message(&err) {
+                Some(message) => parse_contract_error(&message),
+                None => GatewayErrorCode::InternalServerError,
+            };
             tracker
                 .set_status_batch(&ids, GatewayRequestState::failed(error_str, Some(code)))
                 .await;
         }
     }
+}
+
+/// Fails each rejected request with its own error and returns the claimed `ids` left to send.
+async fn fail_rejected(
+    tracker: &RequestTracker,
+    batch_type: &'static str,
+    ids: Vec<String>,
+    rejected: Vec<RejectedRequest>,
+) -> Vec<String> {
+    if rejected.is_empty() {
+        return ids;
+    }
+    tracing::warn!(
+        batch_type,
+        rejected = ?rejected.iter().map(|r| (&r.id, &r.code, &r.error)).collect::<Vec<_>>(),
+        "leaving requests that revert in simulation out of the batch"
+    );
+    metrics::record_batch_requests_skipped(batch_type, "simulation_reverted", rejected.len());
+
+    let rejected_ids: HashSet<&str> = rejected.iter().map(|r| r.id.as_str()).collect();
+    let remaining = ids
+        .into_iter()
+        .filter(|id| !rejected_ids.contains(id.as_str()))
+        .collect();
+    for request in rejected {
+        tracker
+            .set_status(
+                &request.id,
+                GatewayRequestState::failed(request.error, Some(request.code)),
+            )
+            .await;
+    }
+    remaining
 }
 
 // ── Public handle & command routing ─────────────────────────────────────
@@ -499,7 +597,7 @@ mod tests {
         primitives::Address,
         providers::{Provider as _, ProviderBuilder},
     };
-    use world_id_primitives::api_types::{GatewayErrorCode, GatewayRequestKind};
+    use world_id_primitives::api_types::GatewayRequestKind;
 
     use super::*;
 
@@ -531,12 +629,12 @@ mod tests {
             &self,
             _registry: &WorldIdRegistryInstance<Arc<DynProvider>>,
             batch: Vec<TestEnvelope>,
-        ) -> Result<PendingBatchTx, alloy::contract::Error> {
+        ) -> BatchSend {
             self.sent
                 .lock()
                 .unwrap()
                 .push(batch.into_iter().map(|e| e.0).collect());
-            Err(alloy::contract::Error::ContractNotDeployed)
+            BatchSend::sent(Err(alloy::contract::Error::ContractNotDeployed))
         }
     }
 

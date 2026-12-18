@@ -1,9 +1,13 @@
 use std::{collections::HashSet, time::Duration};
 
+use alloy::primitives::Address;
 use redis::{AsyncTypedCommands, Client, aio::ConnectionManager};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
-use world_id_primitives::api_types::{GatewayRequestKind, GatewayRequestState};
+use world_id_primitives::{
+    FieldElement,
+    api_types::{GatewayRequestKind, GatewayRequestState},
+};
 
 use crate::error::GatewayResult;
 
@@ -14,6 +18,30 @@ pub struct RequestRecord {
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inflight_keys: Vec<String>,
+}
+
+/// A resource at most one in-flight request may act on, across all gateway replicas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InflightLock {
+    /// An account's leaf index, held by every operation on an existing account.
+    Leaf(u64),
+    /// An authenticator address that a request registers, held by account creations and by
+    /// operations that add an authenticator, so no two requests can claim the same address.
+    AuthenticatorAddress(Address),
+    /// A WIP-107 billing nullifier, held by billing registrations.
+    BillingNullifier(FieldElement),
+}
+
+impl InflightLock {
+    fn redis_key(&self) -> String {
+        match self {
+            Self::Leaf(leaf_index) => format!("gateway:inflight:leaf:{leaf_index}"),
+            // The `create` tag is shared with replicas that lock only account creations by
+            // address, so both see each other's locks during a rolling deploy.
+            Self::AuthenticatorAddress(address) => format!("gateway:inflight:create:{address}"),
+            Self::BillingNullifier(nullifier) => format!("gateway:inflight:billing:{nullifier}"),
+        }
+    }
 }
 
 const REQUESTS_TTL: Duration = Duration::from_secs(86_400);
@@ -105,13 +133,10 @@ impl RequestStore {
         &self,
         id: &str,
         kind: GatewayRequestKind,
-        inflight_keys: &[String],
+        locks: &[InflightLock],
         updated_at: u64,
     ) -> GatewayResult<CreateRequestOutcome> {
-        let redis_inflight_keys: Vec<String> = inflight_keys
-            .iter()
-            .map(|raw| Self::inflight_key(kind, raw))
-            .collect();
+        let redis_inflight_keys: Vec<String> = locks.iter().map(InflightLock::redis_key).collect();
 
         // TODO: Consider using HSET to set fields of this struct individually
         let record = RequestRecord {
@@ -400,19 +425,6 @@ impl RequestStore {
         format!("gateway:request:{id}")
     }
 
-    /// Returns the Redis key for an in-flight request lock.
-    ///
-    /// Account creation locks are scoped by authenticator address, billing
-    /// registrations by billing nullifier, and all other request kinds by leaf index.
-    fn inflight_key(kind: GatewayRequestKind, raw: &str) -> String {
-        let tag = match kind {
-            GatewayRequestKind::CreateAccount => "create",
-            GatewayRequestKind::RegisterBilling => "billing",
-            _ => "leaf",
-        };
-        format!("gateway:inflight:{tag}:{raw}")
-    }
-
     /// Returns the Redis sorted-set key for one leaf's rate-limit window.
     fn rate_limit_key(leaf_index: u64) -> String {
         format!("gateway:ratelimit:leaf:{leaf_index}")
@@ -421,6 +433,7 @@ impl RequestStore {
 
 #[cfg(test)]
 mod tests {
+    use alloy::primitives::address;
     use redis::AsyncTypedCommands;
     use testcontainers_modules::{
         redis::{REDIS_PORT, Redis},
@@ -429,6 +442,10 @@ mod tests {
     use world_id_primitives::api_types::GatewayErrorCode;
 
     use super::*;
+
+    const AUTHENTICATOR: Address = address!("0x00000000000000000000000000000000000a11ce");
+    const AUTHENTICATOR_LOCK: &str =
+        "gateway:inflight:create:0x00000000000000000000000000000000000A11cE";
 
     async fn store() -> (RequestStore, ContainerAsync<Redis>) {
         let container = Redis::default()
@@ -454,7 +471,7 @@ mod tests {
             kind: GatewayRequestKind::CreateAccount,
             status: GatewayRequestState::Queued,
             updated_at: 42,
-            inflight_keys: vec!["gateway:inflight:create:0x1234".to_string()],
+            inflight_keys: vec![AUTHENTICATOR_LOCK.to_string()],
         };
 
         assert_eq!(
@@ -467,7 +484,7 @@ mod tests {
                   },
                   "updated_at": 42,
                   "inflight_keys": [
-                    "gateway:inflight:create:0x1234"
+                    "gateway:inflight:create:0x00000000000000000000000000000000000A11cE"
                   ]
                 }
             "#}
@@ -478,7 +495,7 @@ mod tests {
     #[tokio::test]
     async fn request_lifecycle_is_atomic() {
         let (store, _redis) = store().await;
-        let lock = "0x1234".to_string();
+        let lock = InflightLock::AuthenticatorAddress(AUTHENTICATOR);
 
         assert_eq!(
             store
@@ -500,7 +517,7 @@ mod tests {
         let record = store.request("request-1").await.unwrap().unwrap();
         assert!(matches!(record.status, GatewayRequestState::Queued));
         assert_eq!(record.updated_at, 10);
-        assert_eq!(record.inflight_keys, ["gateway:inflight:create:0x1234"]);
+        assert_eq!(record.inflight_keys, [AUTHENTICATOR_LOCK]);
 
         store
             .update_status("request-1", &GatewayRequestState::Batching, 20)
@@ -524,17 +541,14 @@ mod tests {
         assert!(store.pending_request_ids().await.unwrap().is_empty());
 
         let mut manager = store.manager.clone();
-        let lock_exists: bool = manager
-            .exists("gateway:inflight:create:0x1234")
-            .await
-            .unwrap();
+        let lock_exists: bool = manager.exists(AUTHENTICATOR_LOCK).await.unwrap();
         assert!(!lock_exists);
     }
 
     #[tokio::test]
     async fn duplicate_lock_does_not_partially_create_request() {
         let (store, _redis) = store().await;
-        let shared_lock = "7".to_string();
+        let shared_lock = InflightLock::Leaf(7);
 
         store
             .create_request(
@@ -566,10 +580,86 @@ mod tests {
         );
     }
 
+    /// An account creation and an operation adding an authenticator share one lock per address,
+    /// whichever comes first, and a terminal status releases every lock its request holds.
+    #[tokio::test]
+    async fn authenticator_address_lock_is_shared_with_account_creation() {
+        let (store, _redis) = store().await;
+        let mut manager = store.manager.clone();
+        let create = [InflightLock::AuthenticatorAddress(AUTHENTICATOR)];
+        let operation = [
+            InflightLock::Leaf(7),
+            InflightLock::AuthenticatorAddress(AUTHENTICATOR),
+        ];
+        let finalized = GatewayRequestState::Finalized {
+            tx_hash: "0xabc".to_string(),
+        };
+        let duplicate = CreateRequestOutcome::DuplicateInflight(AUTHENTICATOR_LOCK.to_string());
+
+        for kind in [
+            GatewayRequestKind::InsertAuthenticator,
+            GatewayRequestKind::UpdateAuthenticator,
+            GatewayRequestKind::RecoverAccount,
+        ] {
+            let create_id = format!("create-before-{kind:?}");
+            let op_id = format!("{kind:?}");
+            store
+                .create_request(&create_id, GatewayRequestKind::CreateAccount, &create, 10)
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .create_request(&op_id, kind, &operation, 11)
+                    .await
+                    .unwrap(),
+                duplicate,
+            );
+            assert!(store.request(&op_id).await.unwrap().is_none());
+            let leaf_locked: bool = manager.exists("gateway:inflight:leaf:7").await.unwrap();
+            assert!(
+                !leaf_locked,
+                "a rejected request must not keep its other locks"
+            );
+
+            store
+                .update_status(&create_id, &finalized, 12)
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .create_request(&op_id, kind, &operation, 13)
+                    .await
+                    .unwrap(),
+                CreateRequestOutcome::Created,
+            );
+            assert_eq!(
+                store
+                    .create_request(
+                        "create-after",
+                        GatewayRequestKind::CreateAccount,
+                        &create,
+                        14
+                    )
+                    .await
+                    .unwrap(),
+                duplicate,
+            );
+
+            store
+                .update_status(&op_id, &GatewayRequestState::failed("reverted", None), 15)
+                .await
+                .unwrap();
+            for lock in ["gateway:inflight:leaf:7", AUTHENTICATOR_LOCK] {
+                let exists: bool = manager.exists(lock).await.unwrap();
+                assert!(!exists, "{lock} must be released by a terminal status");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn terminal_request_releases_legacy_inflight_lock() {
         let (store, _redis) = store().await;
-        let lock = "7".to_string();
+        let lock = InflightLock::Leaf(7);
         let redis_lock = "gateway:inflight:leaf:7";
 
         store
@@ -604,7 +694,7 @@ mod tests {
     #[tokio::test]
     async fn old_request_does_not_release_reacquired_inflight_lock() {
         let (store, _redis) = store().await;
-        let shared_lock = "7".to_string();
+        let shared_lock = InflightLock::Leaf(7);
         let redis_lock = "gateway:inflight:leaf:7";
 
         store

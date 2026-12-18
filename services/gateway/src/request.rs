@@ -4,11 +4,11 @@ use crate::{
     batcher::{BatcherHandle, Command},
     config::RegistryVersion,
     error::GatewayErrorResponse,
-    request_tracker::RequestTracker,
+    request_tracker::{InflightLock, RequestTracker},
     routes::validation::RequestValidation,
 };
 use alloy::{
-    primitives::{Bytes, U256},
+    primitives::{Address, Bytes, U256},
     providers::DynProvider,
 };
 use moka::future::Cache;
@@ -74,34 +74,48 @@ impl SubmittedRequest {
     }
 }
 
-/// Trait for requests that have a leaf_index field (for rate limiting).
+/// Trait for requests that act on an existing account, identified by its leaf index.
 pub trait HasLeafIndex {
     /// Get the leaf_index for this request.
     fn leaf_index(&self) -> u64;
+
+    /// The authenticator address this request adds to the account, if any.
+    fn new_authenticator_address(&self) -> Option<Address> {
+        None
+    }
 }
 
-/// Trait for request types that acquire in-flight lock keys in Redis.
-pub trait HasInflightKeys {
-    fn inflight_keys(&self) -> Vec<String>;
+/// Trait for request types that acquire in-flight locks in Redis.
+pub trait HasInflightLocks {
+    fn inflight_locks(&self) -> Vec<InflightLock>;
 }
 
-impl HasInflightKeys for CreateAccountRequest {
-    fn inflight_keys(&self) -> Vec<String> {
+impl HasInflightLocks for CreateAccountRequest {
+    fn inflight_locks(&self) -> Vec<InflightLock> {
         self.authenticator_addresses
             .iter()
-            .map(|addr| addr.to_string())
+            .copied()
+            .map(InflightLock::AuthenticatorAddress)
             .collect()
     }
 }
 
-impl<T: HasLeafIndex> HasInflightKeys for T {
-    fn inflight_keys(&self) -> Vec<String> {
-        vec![self.leaf_index().to_string()]
+/// Locks the account's leaf and, like an account creation, any authenticator address the request
+/// adds. The zero address, which V2 allows when inserting an authenticator, is never locked.
+impl<T: HasLeafIndex> HasInflightLocks for T {
+    fn inflight_locks(&self) -> Vec<InflightLock> {
+        let added_address = self
+            .new_authenticator_address()
+            .filter(|address| !address.is_zero())
+            .map(InflightLock::AuthenticatorAddress);
+        std::iter::once(InflightLock::Leaf(self.leaf_index()))
+            .chain(added_address)
+            .collect()
     }
 }
 
 /// Trait for request payloads that can be converted to batcher commands.
-pub trait IntoCommand: IntoRequest + HasInflightKeys + Sized {
+pub trait IntoCommand: IntoRequest + HasInflightLocks + Sized {
     /// Build the command that should be queued for this request type.
     fn into_command(id: Uuid, payload: Self, calldata: Bytes) -> Command;
 }
@@ -184,6 +198,10 @@ impl HasLeafIndex for InsertAuthenticatorRequest {
     fn leaf_index(&self) -> u64 {
         self.leaf_index
     }
+
+    fn new_authenticator_address(&self) -> Option<Address> {
+        Some(self.new_authenticator_address)
+    }
 }
 
 impl IntoRequest for InsertAuthenticatorRequest {
@@ -214,6 +232,10 @@ impl Request<InsertAuthenticatorRequest> {
 impl HasLeafIndex for UpdateAuthenticatorRequest {
     fn leaf_index(&self) -> u64 {
         self.leaf_index
+    }
+
+    fn new_authenticator_address(&self) -> Option<Address> {
+        Some(self.new_authenticator_address)
     }
 }
 
@@ -435,6 +457,10 @@ impl HasLeafIndex for RecoverAccountRequest {
     fn leaf_index(&self) -> u64 {
         self.leaf_index
     }
+
+    fn new_authenticator_address(&self) -> Option<Address> {
+        Some(self.new_authenticator_address)
+    }
 }
 
 impl IntoRequest for RecoverAccountRequest {
@@ -464,9 +490,9 @@ impl Request<RecoverAccountRequest> {
 
 // No rate limit: a registration carries no leaf index, and each one consumes an RP-signed nonce.
 // The in-flight lock on the billing nullifier rejects concurrent copies.
-impl HasInflightKeys for BillingRegistration {
-    fn inflight_keys(&self) -> Vec<String> {
-        vec![self.billing_nullifier.to_string()]
+impl HasInflightLocks for BillingRegistration {
+    fn inflight_locks(&self) -> Vec<InflightLock> {
+        vec![InflightLock::BillingNullifier(self.billing_nullifier)]
     }
 }
 
@@ -506,11 +532,11 @@ where
         payload,
         calldata,
     } = request;
-    let inflight_keys = payload.inflight_keys();
+    let locks = payload.inflight_locks();
     let cmd = T::into_command(id, payload, calldata);
 
     ctx.tracker
-        .new_request_with_id(id.to_string(), kind, inflight_keys)
+        .new_request_with_id(id.to_string(), kind, locks)
         .await?;
 
     if !ctx.batcher.submit(cmd).await {
@@ -524,4 +550,88 @@ where
     }
 
     Ok(SubmittedRequest { id, kind })
+}
+
+#[cfg(test)]
+mod tests {
+    use alloy::primitives::{Signature, address};
+    use world_id_primitives::api_types::RemoveAuthenticatorRequest;
+
+    use super::*;
+
+    const LEAF: u64 = 7;
+    const NEW: Address = address!("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+
+    fn unsigned() -> Signature {
+        Signature::new(U256::ZERO, U256::ZERO, false)
+    }
+
+    fn insert(new_authenticator_address: Address) -> InsertAuthenticatorRequest {
+        InsertAuthenticatorRequest {
+            leaf_index: LEAF,
+            new_authenticator_address,
+            old_offchain_signer_commitment: U256::from(1),
+            new_offchain_signer_commitment: U256::from(2),
+            signature: unsigned(),
+            nonce: U256::ZERO,
+            pubkey_id: 1,
+            new_authenticator_pubkey: U256::from(3),
+        }
+    }
+
+    #[test]
+    fn operations_adding_an_authenticator_lock_its_address() {
+        let both = [
+            InflightLock::Leaf(LEAF),
+            InflightLock::AuthenticatorAddress(NEW),
+        ];
+        assert_eq!(insert(NEW).inflight_locks(), both);
+
+        let update = UpdateAuthenticatorRequest {
+            leaf_index: LEAF,
+            old_authenticator_address: address!("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            new_authenticator_address: NEW,
+            old_offchain_signer_commitment: U256::from(1),
+            new_offchain_signer_commitment: U256::from(2),
+            signature: unsigned(),
+            nonce: U256::ZERO,
+            pubkey_id: 1,
+            new_authenticator_pubkey: U256::from(3),
+        };
+        assert_eq!(update.inflight_locks(), both);
+
+        let recover = RecoverAccountRequest {
+            leaf_index: LEAF,
+            new_authenticator_address: NEW,
+            old_offchain_signer_commitment: U256::from(1),
+            new_offchain_signer_commitment: U256::from(2),
+            signature: unsigned(),
+            nonce: U256::ZERO,
+            new_authenticator_pubkey: None,
+        };
+        assert_eq!(recover.inflight_locks(), both);
+    }
+
+    #[test]
+    fn inserting_a_proving_authenticator_locks_only_the_leaf() {
+        assert_eq!(
+            insert(Address::ZERO).inflight_locks(),
+            [InflightLock::Leaf(LEAF)]
+        );
+    }
+
+    #[test]
+    fn removing_an_authenticator_locks_only_the_leaf() {
+        let remove = RemoveAuthenticatorRequest {
+            leaf_index: LEAF,
+            authenticator_address: NEW,
+            old_offchain_signer_commitment: U256::from(1),
+            new_offchain_signer_commitment: U256::from(2),
+            signature: unsigned(),
+            nonce: U256::ZERO,
+            pubkey_id: Some(1),
+            authenticator_pubkey: Some(U256::from(3)),
+        };
+        assert_eq!(remove.inflight_locks(), [InflightLock::Leaf(LEAF)]);
+    }
 }
