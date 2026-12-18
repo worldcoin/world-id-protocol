@@ -243,8 +243,10 @@ mod tests {
             self.anvil.signer(0).unwrap().address()
         }
 
-        /// Calldata inserting `new_address` as authenticator `pubkey_id` of the account at `leaf`.
-        fn insert(&self, leaf: u64, new_address: Address, pubkey_id: u32, nonce: u64) -> Bytes {
+        /// Calldata inserting `new_address` as authenticator `pubkey_id` of the account at `leaf`,
+        /// signed for the account's current signature nonce.
+        async fn insert(&self, leaf: u64, new_address: Address, pubkey_id: u32) -> Bytes {
+            let nonce = self.registry.getSignatureNonce(leaf).call().await.unwrap();
             let new_pubkey = U256::from(1_000 + leaf);
             let new_commitment = U256::from(COMMITMENT + leaf);
             let signature = sign_insert_authenticator(
@@ -254,7 +256,7 @@ mod tests {
                 pubkey_id,
                 new_pubkey,
                 new_commitment,
-                U256::from(nonce),
+                nonce,
                 &self.domain,
             )
             .unwrap();
@@ -267,10 +269,35 @@ mod tests {
                     U256::from(COMMITMENT),
                     new_commitment,
                     Bytes::copy_from_slice(&signature.as_bytes()),
-                    U256::from(nonce),
+                    nonce,
                 )
                 .calldata()
                 .clone()
+        }
+
+        /// Inserts an authenticator into the account at `leaf` directly on-chain, from another
+        /// signer, which bumps the account's signature nonce.
+        async fn front_run(&self, leaf: u64) {
+            let calldata = self
+                .insert(leaf, PrivateKeySigner::random().address(), 1)
+                .await;
+            let other_replica = ProviderBuilder::new()
+                .wallet(EthereumWallet::from(self.anvil.signer(1).unwrap()))
+                .connect(self.anvil.endpoint())
+                .await
+                .unwrap();
+            let receipt = other_replica
+                .send_transaction(
+                    TransactionRequest::default()
+                        .with_to(*self.registry.address())
+                        .with_input(calldata),
+                )
+                .await
+                .unwrap()
+                .get_receipt()
+                .await
+                .unwrap();
+            assert!(receipt.status());
         }
 
         /// Sends `batch` the way the ops batcher does and waits until every request is terminal.
@@ -350,34 +377,21 @@ mod tests {
         let harness = Harness::new(4).await;
         let fresh = PrivateKeySigner::random().address();
 
-        let stale = harness.insert(3, PrivateKeySigner::random().address(), 2, 0);
-        let front_run = harness.insert(3, PrivateKeySigner::random().address(), 1, 0);
-        let other_replica = ProviderBuilder::new()
-            .wallet(EthereumWallet::from(harness.anvil.signer(1).unwrap()))
-            .connect(harness.anvil.endpoint())
-            .await
-            .unwrap();
-        let receipt = other_replica
-            .send_transaction(
-                TransactionRequest::default()
-                    .with_to(*harness.registry.address())
-                    .with_input(front_run),
-            )
-            .await
-            .unwrap()
-            .get_receipt()
-            .await
-            .unwrap();
-        assert!(receipt.status());
+        let stale = harness
+            .insert(3, PrivateKeySigner::random().address(), 2)
+            .await;
+        harness.front_run(3).await;
 
         let statuses = harness
             .run(vec![
-                ("claims-fresh", harness.insert(1, fresh, 1, 0)),
-                ("claims-fresh-again", harness.insert(2, fresh, 1, 0)),
+                ("claims-fresh", harness.insert(1, fresh, 1).await),
+                ("claims-fresh-again", harness.insert(2, fresh, 1).await),
                 ("stale-nonce", stale),
                 (
                     "unrelated",
-                    harness.insert(4, PrivateKeySigner::random().address(), 1, 0),
+                    harness
+                        .insert(4, PrivateKeySigner::random().address(), 1)
+                        .await,
                 ),
             ])
             .await;
@@ -410,6 +424,15 @@ mod tests {
     #[tokio::test]
     async fn batch_of_reverting_operations_sends_nothing() {
         let harness = Harness::new(2).await;
+        let mut stale = Vec::new();
+        for leaf in [1, 2] {
+            stale.push(
+                harness
+                    .insert(leaf, PrivateKeySigner::random().address(), 2)
+                    .await,
+            );
+            harness.front_run(leaf).await;
+        }
         let provider = harness.registry.provider();
         let nonce_before = provider
             .get_transaction_count(harness.sender())
@@ -417,16 +440,7 @@ mod tests {
             .unwrap();
 
         let statuses = harness
-            .run(vec![
-                (
-                    "a",
-                    harness.insert(1, PrivateKeySigner::random().address(), 1, 5),
-                ),
-                (
-                    "b",
-                    harness.insert(2, PrivateKeySigner::random().address(), 1, 5),
-                ),
-            ])
+            .run(vec![("a", stale.remove(0)), ("b", stale.remove(0))])
             .await;
 
         for status in &statuses {
