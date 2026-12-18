@@ -40,6 +40,8 @@ pub struct OpsBatcherHandle {
 pub struct OpsEnvelope {
     pub id: String,
     pub calldata: Bytes,
+    /// Placed after the other calls of its batch.
+    pub runs_last: bool,
 }
 
 impl BatcherEnvelope for OpsEnvelope {
@@ -63,9 +65,10 @@ impl BatchSubmitStrategy<OpsEnvelope> for OpsStrategy {
     async fn send_batch(
         &self,
         registry: &WorldIdRegistryInstance<Arc<DynProvider>>,
-        batch: Vec<OpsEnvelope>,
+        mut batch: Vec<OpsEnvelope>,
     ) -> Result<PendingBatchTx, alloy::contract::Error> {
         let mc = Multicall3::new(MULTICALL3_ADDR, registry.provider().clone());
+        batch.sort_by_key(|envelope| envelope.runs_last);
 
         let calls: Vec<Multicall3::Call3> = batch
             .into_iter()

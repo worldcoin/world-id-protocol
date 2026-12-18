@@ -58,10 +58,15 @@ impl BatcherHandle {
                 };
                 self.create.tx.send(envelope).await.is_ok()
             }
-            Command::Operation { id, calldata } => {
+            Command::Operation {
+                id,
+                calldata,
+                runs_last,
+            } => {
                 let envelope = OpsEnvelope {
                     id: id.to_string(),
                     calldata,
+                    runs_last,
                 };
                 self.ops.tx.send(envelope).await.is_ok()
             }
@@ -72,6 +77,7 @@ impl BatcherHandle {
                 let envelope = OpsEnvelope {
                     id: id.to_string(),
                     calldata,
+                    runs_last: false,
                 };
                 // Shed instead of waiting for room: a registration queued behind a full channel
                 // would outlive the orphan sweeper's `Queued` threshold (see
@@ -98,6 +104,8 @@ pub enum Command {
     Operation {
         id: Uuid,
         calldata: Bytes,
+        /// Placed after the other calls of its batch.
+        runs_last: bool,
     },
     /// A `WorldIDBilling.register` call, sent on its own as soon as it arrives.
     RegisterBilling {
@@ -112,9 +120,23 @@ impl Command {
         Self::CreateAccount { id, req }
     }
 
-    /// Create a new operation command (insert/update/remove/recover).
+    /// Create a new operation command (insert/update/remove and Recovery Agent updates).
     pub fn operation(id: Uuid, calldata: Bytes) -> Self {
-        Self::Operation { id, calldata }
+        Self::Operation {
+            id,
+            calldata,
+            runs_last: false,
+        }
+    }
+
+    /// Create a `recoverAccount` command. It runs after the management operations of its batch,
+    /// which on V3 cannot invalidate it, while a management call placed after it would revert.
+    pub fn recovery(id: Uuid, calldata: Bytes) -> Self {
+        Self::Operation {
+            id,
+            calldata,
+            runs_last: true,
+        }
     }
 
     /// Create a new billing registration command.
@@ -552,7 +574,11 @@ mod tests {
         let ids = ["queued-1", "swept", "queued-2"].map(String::from);
         for id in &ids {
             tracker
-                .new_request_with_id(id.clone(), GatewayRequestKind::InsertAuthenticator, vec![])
+                .new_request_with_id(
+                    id.clone(),
+                    GatewayRequestKind::InsertAuthenticator,
+                    Default::default(),
+                )
                 .await
                 .unwrap();
         }

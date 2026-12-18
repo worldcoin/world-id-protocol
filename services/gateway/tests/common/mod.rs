@@ -135,16 +135,15 @@ pub(crate) async fn spawn_test_gateway_v2(batch_ms: Option<u64>) -> TestGateway 
 }
 
 /// Same as [`spawn_test_gateway_v2`] but upgrades the registry further to V3.
-/// V3 keeps the V2 ABI apart from recovery nonces, so the gateway runs in V2 mode.
 #[allow(dead_code)]
-pub(crate) async fn spawn_test_gateway_v3() -> TestGateway {
+pub(crate) async fn spawn_test_gateway_v3(batch_ms: Option<u64>) -> TestGateway {
     let anvil = spawn_test_anvil().await;
     let deployer = anvil.signer(0).expect("failed to fetch deployer signer");
     let registry_addr = anvil
         .deploy_world_id_registry_v3(deployer)
         .await
         .expect("failed to deploy WorldIDRegistry V3");
-    spawn_test_gateway_for_registry(anvil, registry_addr, RegistryVersion::V2, None, None).await
+    spawn_test_gateway_for_registry(anvil, registry_addr, RegistryVersion::V3, batch_ms, None).await
 }
 
 /// Spawn the gateway/Redis half of the stack against an already-deployed

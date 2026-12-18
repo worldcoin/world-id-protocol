@@ -288,10 +288,10 @@ impl RequestValidation for InsertAuthenticatorRequest {
 
 impl RequestValidation for UpdateAuthenticatorRequest {
     fn pre_flight(&self, ctx: PreFlightContext) -> Result<(), GatewayErrorResponse> {
-        if ctx.registry_version == RegistryVersion::V2 {
+        if ctx.registry_version.has_wip102() {
             return Err(GatewayErrorResponse::new(
                 GatewayErrorCode::MethodNotAvailable,
-                "POST /update-authenticator is not supported on registry V2; use insert/remove instead."
+                "POST /update-authenticator is not supported from registry V2; use insert/remove instead."
                     .to_string(),
                 StatusCode::NOT_IMPLEMENTED,
             ));
