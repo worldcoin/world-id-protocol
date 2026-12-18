@@ -53,7 +53,11 @@ impl Default for BatcherConfig {
     }
 }
 
-/// Rate limiting configuration for leaf_index-based requests.
+/// Rate limiting configuration: at most `max_requests` per `window_secs`.
+///
+/// Per-leaf limits apply it as a sliding window; the global account creation
+/// limit applies it as a token bucket of capacity `max_requests` refilled at
+/// `max_requests / window_secs` tokens per second.
 ///
 /// Both fields are always present — the optionality is expressed at the
 /// call-site via `Option<RateLimitConfig>`.
@@ -173,6 +177,25 @@ pub struct GatewayConfig {
     )]
     pub rate_limit_max_requests: Option<u64>,
 
+    /// Window in seconds of the global account creation limit: a token bucket refilled with
+    /// `--create-account-rate-limit-max-requests` tokens per window. Requires
+    /// --create-account-rate-limit-max-requests.
+    #[arg(
+        long = "create-account-rate-limit-window-secs",
+        env = "CREATE_ACCOUNT_RATE_LIMIT_WINDOW_SECS",
+        requires = "create_account_rate_limit_max_requests"
+    )]
+    pub create_account_rate_limit_window_secs: Option<u64>,
+
+    /// Maximum accounts created across all gateway replicas per window, also the largest
+    /// allowed burst. Requires --create-account-rate-limit-window-secs.
+    #[arg(
+        long = "create-account-rate-limit-max-requests",
+        env = "CREATE_ACCOUNT_RATE_LIMIT_MAX_REQUESTS",
+        requires = "create_account_rate_limit_window_secs"
+    )]
+    pub create_account_rate_limit_max_requests: Option<u64>,
+
     /// How often the orphan sweeper runs, in seconds.
     #[arg(long, env = "ORPHAN_SWEEPER_INTERVAL_SECS", default_value_t = defaults::SWEEPER_INTERVAL_SECS)]
     pub sweeper_interval_secs: u64,
@@ -261,6 +284,10 @@ impl GatewayConfig {
             ));
         }
 
+        if let Some(limit) = self.create_account_rate_limit() {
+            validate_create_account_rate_limit(&limit)?;
+        }
+
         if self.sweeper().stale_queued_threshold_secs <= self.batch_policy.max_wait_secs {
             return Err(GatewayError::Config(
                 "STALE_QUEUED_THRESHOLD_SECS must be greater than BATCH_MAX_WAIT_SECS".to_string(),
@@ -287,6 +314,19 @@ impl GatewayConfig {
         }
     }
 
+    pub fn create_account_rate_limit(&self) -> Option<RateLimitConfig> {
+        match (
+            self.create_account_rate_limit_window_secs,
+            self.create_account_rate_limit_max_requests,
+        ) {
+            (Some(window_secs), Some(max_requests)) => Some(RateLimitConfig {
+                window_secs,
+                max_requests,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn sweeper(&self) -> OrphanSweeperConfig {
         OrphanSweeperConfig {
             interval_secs: self.sweeper_interval_secs,
@@ -294,6 +334,36 @@ impl GatewayConfig {
             stale_submitted_threshold_secs: self.stale_submitted_threshold_secs,
         }
     }
+}
+
+/// The token bucket keeps its level in Redis Lua numbers (doubles) as
+/// `tokens * window_ms`, which stay exact up to 2^53.
+fn validate_create_account_rate_limit(limit: &RateLimitConfig) -> GatewayResult<()> {
+    const MAX_BUCKET_UNITS: u64 = 1 << 53;
+
+    if limit.window_secs == 0 {
+        return Err(GatewayError::Config(
+            "CREATE_ACCOUNT_RATE_LIMIT_WINDOW_SECS must be greater than 0".to_string(),
+        ));
+    }
+    if limit.max_requests == 0 {
+        return Err(GatewayError::Config(
+            "CREATE_ACCOUNT_RATE_LIMIT_MAX_REQUESTS must be greater than 0".to_string(),
+        ));
+    }
+    let within_bounds = limit
+        .window_secs
+        .checked_mul(1000)
+        .and_then(|window_ms| window_ms.checked_mul(limit.max_requests))
+        .is_some_and(|units| units <= MAX_BUCKET_UNITS);
+    if !within_bounds {
+        return Err(GatewayError::Config(
+            "CREATE_ACCOUNT_RATE_LIMIT_MAX_REQUESTS * CREATE_ACCOUNT_RATE_LIMIT_WINDOW_SECS * 1000 \
+             must not exceed 2^53"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -426,6 +496,72 @@ mod tests {
     fn rate_limit_rejects_only_max_requests() {
         let result = parse_with_signer_args(&["--rate-limit-max-requests", "100"]);
         assert!(result.is_err(), "providing only max_requests should fail");
+    }
+
+    #[test]
+    fn create_account_rate_limit_disabled_when_omitted() {
+        let config = parse_valid_config();
+        assert!(config.create_account_rate_limit().is_none());
+        config.validate().expect("default config should validate");
+    }
+
+    #[test]
+    fn create_account_rate_limit_enabled_when_both_provided() {
+        let config = parse_with_signer_args(&[
+            "--wallet-private-key",
+            TEST_PRIVATE_KEY,
+            "--create-account-rate-limit-window-secs",
+            "3600",
+            "--create-account-rate-limit-max-requests",
+            "1000",
+        ])
+        .expect("clap parsing should succeed");
+        config.validate().expect("config should validate");
+        let limit = config
+            .create_account_rate_limit()
+            .expect("create_account_rate_limit should be Some");
+        assert_eq!(limit.window_secs, 3600);
+        assert_eq!(limit.max_requests, 1000);
+        assert!(config.rate_limit().is_none());
+    }
+
+    #[test]
+    fn create_account_rate_limit_requires_both_flags() {
+        for args in [
+            ["--create-account-rate-limit-window-secs", "60"],
+            ["--create-account-rate-limit-max-requests", "100"],
+        ] {
+            let err = parse_with_signer_args(&args).expect_err("a single flag should fail");
+            assert_eq!(err.kind(), ErrorKind::MissingRequiredArgument);
+        }
+    }
+
+    #[test]
+    fn create_account_rate_limit_rejects_zero_and_overflowing_values() {
+        for (window_secs, max_requests, expected) in [
+            (
+                0,
+                100,
+                "CREATE_ACCOUNT_RATE_LIMIT_WINDOW_SECS must be greater than 0",
+            ),
+            (
+                60,
+                0,
+                "CREATE_ACCOUNT_RATE_LIMIT_MAX_REQUESTS must be greater than 0",
+            ),
+            (604_800, 100_000_000, "must not exceed 2^53"),
+            (u64::MAX, 1, "must not exceed 2^53"),
+        ] {
+            let mut config = parse_valid_config();
+            config.create_account_rate_limit_window_secs = Some(window_secs);
+            config.create_account_rate_limit_max_requests = Some(max_requests);
+
+            let err = config.validate().expect_err("config should be rejected");
+            assert!(
+                err.to_string().contains(expected),
+                "unexpected error: {err}"
+            );
+        }
     }
 
     #[test]

@@ -757,7 +757,7 @@ pub enum GatewayErrorCode {
     ConfirmationError,
     /// A request with the same authenticator address is already being processed.
     DuplicateRequestInFlight,
-    /// Rate limit exceeded for this leaf_index.
+    /// Rate limit exceeded, for one leaf_index or for account creation across the gateway.
     RateLimitExceeded,
     /// The request timed out.
     RequestTimeout,

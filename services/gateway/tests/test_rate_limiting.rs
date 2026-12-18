@@ -79,6 +79,8 @@ async fn test_rate_limit_basic() {
         request_timeout_secs: 10,
         rate_limit_window_secs: Some(10),
         rate_limit_max_requests: Some(3),
+        create_account_rate_limit_window_secs: None,
+        create_account_rate_limit_max_requests: None,
         sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
         stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
         stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
@@ -288,6 +290,8 @@ async fn test_rate_limit_different_leaf_indexes() {
         request_timeout_secs: 10,
         rate_limit_window_secs: Some(10),
         rate_limit_max_requests: Some(2),
+        create_account_rate_limit_window_secs: None,
+        create_account_rate_limit_max_requests: None,
         sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
         stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
         stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
@@ -446,6 +450,8 @@ async fn test_rate_limit_sliding_window() {
         request_timeout_secs: 10,
         rate_limit_window_secs: Some(3),
         rate_limit_max_requests: Some(2),
+        create_account_rate_limit_window_secs: None,
+        create_account_rate_limit_max_requests: None,
         sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
         stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
         stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
@@ -601,6 +607,8 @@ async fn test_rate_limit_multiple_endpoints() {
         request_timeout_secs: 10,
         rate_limit_window_secs: Some(10),
         rate_limit_max_requests: Some(3),
+        create_account_rate_limit_window_secs: None,
+        create_account_rate_limit_max_requests: None,
         sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
         stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
         stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
@@ -760,4 +768,116 @@ async fn test_rate_limit_multiple_endpoints() {
         StatusCode::TOO_MANY_REQUESTS,
         "Rate limit should apply across all endpoints for the same leaf_index"
     );
+}
+
+#[tokio::test]
+async fn test_create_account_rate_limit() {
+    let (redis_url, _redis_container) = start_redis().await;
+
+    let anvil = TestAnvil::spawn().unwrap();
+    let deployer = anvil.signer(0).unwrap();
+    let registry_addr = anvil.deploy_world_id_registry_v2(deployer).await.unwrap();
+    let rpc_url = anvil.endpoint();
+
+    let cfg = GatewayConfig {
+        registry_addr,
+        registry_version: RegistryVersion::V2,
+        billing_addr: None,
+        provider: ProviderArgs {
+            http: vec![rpc_url.parse().unwrap()],
+            signer: SignerArgs::from_wallet(GW_PRIVATE_KEY.to_string()),
+            ..Default::default()
+        },
+        max_create_batch_size: 10,
+        max_ops_batch_size: 10,
+        listen_addr: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+        redis_url: redis_url.clone(),
+        request_timeout_secs: 10,
+        rate_limit_window_secs: None,
+        rate_limit_max_requests: None,
+        create_account_rate_limit_window_secs: Some(3600),
+        create_account_rate_limit_max_requests: Some(2),
+        sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
+        stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
+        stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
+        batch_policy: BatchPolicyConfig::default(),
+    };
+
+    let _gw = spawn_gateway_for_tests(cfg).await.expect("spawn gateway");
+    let gw_addr = _gw.listen_addr;
+    let client = Client::builder().build().unwrap();
+    wait_http_ready(&client, gw_addr.port()).await;
+    let base = format!("http://{}:{}", gw_addr.ip(), gw_addr.port());
+
+    let create_account = |seed: u32, offchain_signer_commitment: &str| {
+        let body = serde_json::json!({
+            "authenticator_addresses": [Address::from([seed as u8; 20]).to_string()],
+            "authenticator_pubkeys": [authenticator_pubkey(seed).to_string()],
+            "offchain_signer_commitment": offchain_signer_commitment,
+        });
+        client
+            .post(format!("{base}/create-account"))
+            .json(&body)
+            .send()
+    };
+
+    // Invalid requests are rejected by validation without taking tokens.
+    for seed in 1..=3 {
+        let resp = create_account(seed, "0x0").await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    for seed in 1..=2 {
+        let resp = create_account(seed, "0x1").await.unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::OK,
+            "account {seed} should be accepted: {}",
+            resp.text().await.unwrap_or_default()
+        );
+    }
+
+    let resp = create_account(3, "0x1").await.unwrap();
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let error_body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(error_body["code"], "rate_limit_exceeded");
+    assert!(
+        error_body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Account creation rate limit exceeded: maximum 2 accounts per 3600 seconds"),
+        "unexpected message: {error_body}"
+    );
+
+    // Ops requests are not subject to the account creation limit.
+    let signer = PrivateKeySigner::random();
+    let new_authenticator_address = address!("0x1111111111111111111111111111111111111111");
+    let signature = sign_insert_authenticator(
+        0,
+        new_authenticator_address,
+        1,
+        authenticator_pubkey(100),
+        U256::from(2),
+        U256::from(0),
+        &signer,
+        31337,
+        registry_addr,
+    )
+    .await;
+    let resp = client
+        .post(format!("{base}/insert-authenticator"))
+        .json(&InsertAuthenticatorRequest {
+            leaf_index: 0,
+            new_authenticator_address,
+            pubkey_id: 1,
+            new_authenticator_pubkey: authenticator_pubkey(100),
+            old_offchain_signer_commitment: U256::from(1),
+            new_offchain_signer_commitment: U256::from(2),
+            signature,
+            nonce: U256::from(0),
+        })
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
 }

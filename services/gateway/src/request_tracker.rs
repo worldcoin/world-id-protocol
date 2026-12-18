@@ -10,7 +10,7 @@ use crate::{
     config::RateLimitConfig,
     error::{GatewayErrorResponse, GatewayResult},
     metrics,
-    storage::request_store::{CreateRequestOutcome, RateLimitOutcome, RequestStore},
+    storage::request_store::{CreateRequestOutcome, RateLimitOutcome, RequestStore, TokenBucket},
 };
 
 /// Scope used to compute queued backlog stats for a specific batcher.
@@ -31,19 +31,31 @@ pub fn now_unix_secs() -> u64 {
         .as_secs()
 }
 
+fn now_unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("Time went backwards")
+        .as_millis()
+        .try_into()
+        .expect("Unix time in milliseconds fits in u64")
+}
+
 /// Global request tracker instance.
 ///
 /// Tracks all requests made to the gateway by ID for async querying.
 /// Also tracks in-flight authenticator addresses to prevent duplicate requests.
-/// Includes rate limiting for leaf_index-based requests.
+/// Includes rate limiting for leaf_index-based requests and a global limit on
+/// account creation.
 ///
 /// Uses shared persistent storage so tracking works across gateway replicas.
 #[derive(Clone)]
 pub struct RequestTracker {
     /// Persistent request storage.
     store: RequestStore,
-    /// Rate limiting configuration, if enabled.
+    /// Per-leaf rate limiting configuration, if enabled.
     rate_limit: Option<RateLimitConfig>,
+    /// Global account creation rate limit, if enabled.
+    create_account_rate_limit: Option<RateLimitConfig>,
     /// Safety timeout for receipt polling tasks so they don't run forever.
     receipt_timeout_secs: u64,
 }
@@ -56,11 +68,13 @@ impl RequestTracker {
     pub async fn new(
         redis_url: String,
         rate_limit: Option<RateLimitConfig>,
+        create_account_rate_limit: Option<RateLimitConfig>,
         receipt_timeout_secs: u64,
     ) -> Self {
         Self {
             store: RequestStore::connect(&redis_url).await,
             rate_limit,
+            create_account_rate_limit,
             receipt_timeout_secs,
         }
     }
@@ -98,16 +112,28 @@ impl RequestTracker {
     /// lock keys.
     ///
     /// If any in-flight key already exists, the operation is aborted and a
-    /// `DuplicateRequestInFlight` error is returned.
+    /// `DuplicateRequestInFlight` error is returned. Account creation also takes
+    /// a token from the global account creation bucket, when configured, and is
+    /// rejected with `RateLimitExceeded` when the bucket is empty.
     pub async fn new_request_with_id(
         &self,
         id: String,
         kind: GatewayRequestKind,
         inflight_keys: Vec<String>,
     ) -> Result<(), GatewayErrorResponse> {
+        let create_account_limit = match kind {
+            GatewayRequestKind::CreateAccount => self.create_account_rate_limit.as_ref(),
+            _ => None,
+        };
         match self
             .store
-            .create_request(&id, kind, &inflight_keys, now_unix_secs())
+            .create_request(
+                &id,
+                kind,
+                &inflight_keys,
+                now_unix_secs(),
+                create_account_limit.map(token_bucket),
+            )
             .await
         {
             Ok(CreateRequestOutcome::Created) => Ok(()),
@@ -118,6 +144,10 @@ impl RequestTracker {
                     GatewayErrorCode::DuplicateRequestInFlight,
                 ))
             }
+            Ok(CreateRequestOutcome::RateLimited) => Err(create_account_limit.map_or_else(
+                GatewayErrorResponse::internal_server_error,
+                create_account_rate_limited,
+            )),
             Err(error) => {
                 tracing::error!(%error, request_id = id, "Error creating request");
                 Err(GatewayErrorResponse::internal_server_error())
@@ -398,6 +428,52 @@ impl RequestTracker {
             }
         }
     }
+
+    /// Rejects account creation early when the global account creation bucket
+    /// is empty, before the request is simulated.
+    ///
+    /// Takes no token: [`Self::new_request_with_id`] takes it once the request
+    /// is validated. Storage errors let the request through, since that later
+    /// step enforces the limit.
+    pub async fn check_create_account_rate_limit(
+        &self,
+        request_id: &str,
+    ) -> Result<(), GatewayErrorResponse> {
+        let Some(limit) = &self.create_account_rate_limit else {
+            return Ok(());
+        };
+
+        match self
+            .store
+            .create_account_bucket_has_token(token_bucket(limit))
+            .await
+        {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(create_account_rate_limited(limit)),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    request_id,
+                    "Storage error during account creation rate limit check, allowing request"
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
+/// The account creation token bucket for `limit`, evaluated now.
+fn token_bucket(limit: &RateLimitConfig) -> TokenBucket {
+    TokenBucket {
+        capacity: limit.max_requests,
+        window_ms: limit.window_secs.saturating_mul(1000),
+        now_ms: now_unix_millis(),
+    }
+}
+
+fn create_account_rate_limited(limit: &RateLimitConfig) -> GatewayErrorResponse {
+    metrics::increment_request_rejected("create_account_rate_limited");
+    GatewayErrorResponse::create_account_rate_limit_exceeded(limit.window_secs, limit.max_requests)
 }
 
 fn matches_scope(kind: GatewayRequestKind, scope: BacklogScope) -> bool {
