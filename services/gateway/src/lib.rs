@@ -51,6 +51,7 @@ impl GatewayHandle {
 pub async fn spawn_gateway_for_tests(cfg: GatewayConfig) -> GatewayResult<GatewayHandle> {
     let batcher_config = cfg.batcher();
     let rate_limit = cfg.rate_limit();
+    let create_account_rate_limit = cfg.create_account_rate_limit();
     let sweeper_config = cfg.sweeper();
 
     let provider = Arc::new(cfg.provider.http().await?);
@@ -65,6 +66,7 @@ pub async fn spawn_gateway_for_tests(cfg: GatewayConfig) -> GatewayResult<Gatewa
         batcher_config,
         cfg.redis_url,
         rate_limit,
+        create_account_rate_limit,
         cfg.request_timeout_secs,
         sweeper_config,
         cfg.batch_policy.clone(),
@@ -107,6 +109,7 @@ pub async fn run() -> GatewayResult<()> {
 
     let batcher_config = cfg.batcher();
     let rate_limit = cfg.rate_limit();
+    let create_account_rate_limit = cfg.create_account_rate_limit();
     let sweeper_config = cfg.sweeper();
 
     let provider = Arc::new(cfg.provider.http().await?);
@@ -126,6 +129,7 @@ pub async fn run() -> GatewayResult<()> {
         batcher_config,
         cfg.redis_url,
         rate_limit,
+        create_account_rate_limit,
         cfg.request_timeout_secs,
         sweeper_config,
         cfg.batch_policy.clone(),

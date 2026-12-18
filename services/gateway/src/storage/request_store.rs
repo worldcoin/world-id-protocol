@@ -1,4 +1,4 @@
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::LazyLock, time::Duration};
 
 use redis::{AsyncTypedCommands, Client, aio::ConnectionManager};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,142 @@ pub struct RequestRecord {
 const REQUESTS_TTL: Duration = Duration::from_secs(86_400);
 const INFLIGHT_TTL: Duration = Duration::from_secs(300);
 const PENDING_SET_KEY: &str = "gateway:pending_requests";
+const CREATE_ACCOUNT_BUCKET_KEY: &str = "gateway:ratelimit:create_account";
+
+/// Lua helper shared by the token bucket scripts.
+///
+/// The bucket hash stores its level in `units`, where one token is
+/// `units_per_token` (the window in milliseconds), so a millisecond refills
+/// exactly `capacity` units and all arithmetic stays in exact integers. A
+/// missing or malformed bucket, including non-finite or negative fields,
+/// starts full. A level stored with another window is rescaled, then clamped
+/// to the current capacity; when the window grew, the key's expiry is extended
+/// to the new window so it cannot expire into a full bucket early. Time running
+/// backwards refills nothing and never moves `last_refill_ms` back.
+const TOKEN_BUCKET_LUA: &str = r#"
+local function stored_number(value)
+    local number = tonumber(value)
+    if number and number >= 0 and number < math.huge then
+        return number
+    end
+    return nil
+end
+
+local function refill_bucket(bucket_key, capacity, window_ms, now_ms)
+    local full = capacity * window_ms
+    local stored = redis.call('HMGET', bucket_key, 'units', 'units_per_token', 'last_refill_ms')
+    local units = stored_number(stored[1])
+    local units_per_token = stored_number(stored[2])
+    local last_refill_ms = stored_number(stored[3])
+    if not units or not units_per_token or units_per_token == 0 or not last_refill_ms then
+        return full, now_ms
+    end
+
+    if units_per_token ~= window_ms then
+        units = math.floor(units * window_ms / units_per_token)
+        if units_per_token < window_ms then
+            redis.call('PEXPIRE', bucket_key, string.format('%.0f', window_ms))
+        end
+    end
+    local elapsed_ms = math.min(math.max(now_ms - last_refill_ms, 0), window_ms)
+    units = math.max(math.min(units + elapsed_ms * capacity, full), 0)
+    return units, math.max(last_refill_ms, now_ms)
+end
+
+local function store_bucket(bucket_key, units, window_ms, last_refill_ms)
+    redis.call('HSET', bucket_key,
+        'units', string.format('%.0f', units),
+        'units_per_token', string.format('%.0f', window_ms),
+        'last_refill_ms', string.format('%.0f', last_refill_ms))
+    redis.call('PEXPIRE', bucket_key, string.format('%.0f', window_ms))
+end
+"#;
+
+static CREATE_REQUEST_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(&format!(
+        "{TOKEN_BUCKET_LUA}{}",
+        r#"
+        local request_key = KEYS[1]
+        local pending_set_key = KEYS[2]
+        local bucket_key = KEYS[3]
+
+        local payload = ARGV[1]
+        local requests_ttl = tonumber(ARGV[2])
+        local request_id = ARGV[3]
+        local inflight_ttl = tonumber(ARGV[4])
+        local held_count = tonumber(ARGV[5])
+        local limited = ARGV[6] ~= nil
+        local capacity = tonumber(ARGV[6])
+        local window_ms = tonumber(ARGV[7])
+        local now_ms = tonumber(ARGV[8])
+
+        local inflight_keys = {}
+        for i = 4, 3 + held_count do
+            table.insert(inflight_keys, KEYS[i])
+        end
+
+        for i = 4, #KEYS do
+            if redis.call('EXISTS', KEYS[i]) == 1 then
+                return { 'duplicate_inflight', KEYS[i] }
+            end
+        end
+
+        local units, last_refill_ms
+        if limited then
+            units, last_refill_ms = refill_bucket(bucket_key, capacity, window_ms, now_ms)
+            if units < window_ms then
+                return { 'rate_limited' }
+            end
+        end
+
+        for _, inflight_key in ipairs(inflight_keys) do
+            redis.call('SET', inflight_key, request_id, 'EX', inflight_ttl)
+        end
+
+        local ok = redis.call('SET', request_key, payload, 'NX', 'EX', requests_ttl)
+        if not ok then
+            for _, inflight_key in ipairs(inflight_keys) do
+                if redis.call('GET', inflight_key) == request_id then
+                    redis.call('DEL', inflight_key)
+                end
+            end
+            return redis.error_reply('request already exists')
+        end
+
+        if limited then
+            store_bucket(bucket_key, units - window_ms, window_ms, last_refill_ms)
+        end
+
+        redis.call('SADD', pending_set_key, request_id)
+        return { 'created' }
+        "#
+    ))
+});
+
+static BUCKET_HAS_TOKEN_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(&format!(
+        "{TOKEN_BUCKET_LUA}{}",
+        r#"
+        local capacity = tonumber(ARGV[1])
+        local window_ms = tonumber(ARGV[2])
+        local now_ms = tonumber(ARGV[3])
+        local units = refill_bucket(KEYS[1], capacity, window_ms, now_ms)
+        if units >= window_ms then
+            return 1
+        end
+        return 0
+        "#
+    ))
+});
+
+/// A token bucket holding at most `capacity` tokens and refilled with
+/// `capacity` tokens per `window_ms`, evaluated at `now_ms`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TokenBucket {
+    pub(crate) capacity: u64,
+    pub(crate) window_ms: u64,
+    pub(crate) now_ms: u64,
+}
 
 /// Redis in-flight locks of one request, as full keys built with [`inflight_key`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -69,6 +205,8 @@ pub(crate) enum CreateRequestOutcome {
     Created,
     /// An in-flight lock already existed, so nothing was created.
     DuplicateInflight(String),
+    /// The token bucket was empty, so nothing was created.
+    RateLimited,
 }
 
 /// Result of checking and recording a request against a rate-limit window.
@@ -137,18 +275,21 @@ impl RequestStore {
         Ok(())
     }
 
-    /// Atomically creates a queued request, pending entry, and in-flight locks.
+    /// Atomically creates a queued request, pending entry, and in-flight locks,
+    /// taking one token from the account creation bucket when `bucket` is set.
     ///
-    /// Returns [`CreateRequestOutcome::DuplicateInflight`] without changing
-    /// storage when any held or blocking lock already exists. Each lock stores the
-    /// owning request ID. The request record uses [`REQUESTS_TTL`], while lock
-    /// entries use [`INFLIGHT_TTL`].
+    /// Returns [`CreateRequestOutcome::DuplicateInflight`] when any held or
+    /// blocking lock already exists and [`CreateRequestOutcome::RateLimited`]
+    /// when the bucket is empty; neither changes storage, so duplicates do not
+    /// consume tokens. Each lock stores the owning request ID. The request record
+    /// uses [`REQUESTS_TTL`], while lock entries use [`INFLIGHT_TTL`].
     pub(crate) async fn create_request(
         &self,
         id: &str,
         kind: GatewayRequestKind,
         locks: &InflightLocks,
         updated_at: u64,
+        bucket: Option<TokenBucket>,
     ) -> GatewayResult<CreateRequestOutcome> {
         let redis_inflight_keys = locks.held.clone();
 
@@ -162,62 +303,57 @@ impl RequestStore {
         let json = serde_json::to_string(&record)?;
         let mut manager = self.manager.clone();
 
-        let script = redis::Script::new(
-            r#"
-            local request_key = KEYS[1]
-            local pending_set_key = KEYS[2]
-            local payload = ARGV[1]
-            local requests_ttl = tonumber(ARGV[2])
-            local request_id = ARGV[3]
-            local inflight_ttl = tonumber(ARGV[4])
-            local held_count = tonumber(ARGV[5])
-
-            local inflight_keys = {}
-            for i = 3, 2 + held_count do
-                table.insert(inflight_keys, KEYS[i])
-            end
-
-            for i = 3, #KEYS do
-                if redis.call('EXISTS', KEYS[i]) == 1 then
-                    return KEYS[i]
-                end
-            end
-
-            for _, inflight_key in ipairs(inflight_keys) do
-                redis.call('SET', inflight_key, request_id, 'EX', inflight_ttl)
-            end
-
-            local ok = redis.call('SET', request_key, payload, 'NX', 'EX', requests_ttl)
-            if not ok then
-                for _, inflight_key in ipairs(inflight_keys) do
-                    if redis.call('GET', inflight_key) == request_id then
-                        redis.call('DEL', inflight_key)
-                    end
-                end
-                return redis.error_reply('request already exists')
-            end
-
-            redis.call('SADD', pending_set_key, request_id)
-            return nil
-            "#,
-        );
-        let mut invocation = script.prepare_invoke();
+        let mut invocation = CREATE_REQUEST_SCRIPT.prepare_invoke();
         invocation.key(Self::request_key(id));
         invocation.key(PENDING_SET_KEY);
+        invocation.key(CREATE_ACCOUNT_BUCKET_KEY);
         for key in locks.held.iter().chain(&locks.blocked_by) {
             invocation.key(key);
         }
-        invocation.arg(json);
-        invocation.arg(REQUESTS_TTL.as_secs());
-        invocation.arg(id);
-        invocation.arg(INFLIGHT_TTL.as_secs());
-        invocation.arg(locks.held.len());
+        invocation
+            .arg(json)
+            .arg(REQUESTS_TTL.as_secs())
+            .arg(id)
+            .arg(INFLIGHT_TTL.as_secs())
+            .arg(locks.held.len());
+        if let Some(bucket) = bucket {
+            invocation
+                .arg(bucket.capacity)
+                .arg(bucket.window_ms)
+                .arg(bucket.now_ms);
+        }
 
-        let duplicate: Option<String> = invocation.invoke_async(&mut manager).await?;
-        Ok(match duplicate {
-            Some(key) => CreateRequestOutcome::DuplicateInflight(key),
-            None => CreateRequestOutcome::Created,
-        })
+        let reply: Vec<String> = invocation.invoke_async(&mut manager).await?;
+        match reply.as_slice() {
+            [status] if status == "created" => Ok(CreateRequestOutcome::Created),
+            [status] if status == "rate_limited" => Ok(CreateRequestOutcome::RateLimited),
+            [status, key] if status == "duplicate_inflight" => {
+                Ok(CreateRequestOutcome::DuplicateInflight(key.clone()))
+            }
+            _ => Err(redis::RedisError::from((
+                redis::ErrorKind::UnexpectedReturnType,
+                "unexpected create_request script reply",
+                format!("{reply:?}"),
+            ))
+            .into()),
+        }
+    }
+
+    /// Returns whether the account creation bucket holds at least one token,
+    /// without taking it. Only the key's expiry may change.
+    pub(crate) async fn create_account_bucket_has_token(
+        &self,
+        bucket: TokenBucket,
+    ) -> GatewayResult<bool> {
+        let mut manager = self.manager.clone();
+        let has_token: i64 = BUCKET_HAS_TOKEN_SCRIPT
+            .key(CREATE_ACCOUNT_BUCKET_KEY)
+            .arg(bucket.capacity)
+            .arg(bucket.window_ms)
+            .arg(bucket.now_ms)
+            .invoke_async(&mut manager)
+            .await?;
+        Ok(has_token == 1)
     }
 
     /// Loads and deserializes one request record by ID.
@@ -525,7 +661,13 @@ mod tests {
 
         assert_eq!(
             store
-                .create_request("request-1", GatewayRequestKind::CreateAccount, &lock, 10,)
+                .create_request(
+                    "request-1",
+                    GatewayRequestKind::CreateAccount,
+                    &lock,
+                    10,
+                    None
+                )
                 .await
                 .unwrap(),
             CreateRequestOutcome::Created
@@ -580,6 +722,7 @@ mod tests {
                 GatewayRequestKind::UpdateAuthenticator,
                 &shared_lock,
                 10,
+                None,
             )
             .await
             .unwrap();
@@ -589,6 +732,7 @@ mod tests {
                 GatewayRequestKind::RemoveAuthenticator,
                 &shared_lock,
                 11,
+                None,
             )
             .await
             .unwrap();
@@ -614,6 +758,7 @@ mod tests {
                 GatewayRequestKind::RecoverAccount,
                 &held(InflightScope::Recovery, "7"),
                 10,
+                None,
             )
             .await
             .unwrap();
@@ -628,6 +773,7 @@ mod tests {
                 GatewayRequestKind::InsertAuthenticator,
                 &management,
                 11,
+                None,
             )
             .await
             .unwrap();
@@ -658,6 +804,7 @@ mod tests {
                     GatewayRequestKind::InsertAuthenticator,
                     &management,
                     13,
+                    None
                 )
                 .await
                 .unwrap(),
@@ -689,14 +836,14 @@ mod tests {
             let kind = GatewayRequestKind::RecoverAccount;
             assert_eq!(
                 store
-                    .create_request(&first_id, kind, first, 10)
+                    .create_request(&first_id, kind, first, 10, None)
                     .await
                     .unwrap(),
                 CreateRequestOutcome::Created
             );
             assert_eq!(
                 store
-                    .create_request(&second_id, kind, second, 11)
+                    .create_request(&second_id, kind, second, 11, None)
                     .await
                     .unwrap(),
                 CreateRequestOutcome::DuplicateInflight(recovery_lock.clone())
@@ -732,6 +879,7 @@ mod tests {
                 GatewayRequestKind::UpdateAuthenticator,
                 &lock,
                 10,
+                None,
             )
             .await
             .unwrap();
@@ -767,6 +915,7 @@ mod tests {
                 GatewayRequestKind::UpdateAuthenticator,
                 &shared_lock,
                 10,
+                None,
             )
             .await
             .unwrap();
@@ -781,6 +930,7 @@ mod tests {
                 GatewayRequestKind::UpdateAuthenticator,
                 &shared_lock,
                 311,
+                None,
             )
             .await
             .unwrap();
@@ -838,6 +988,7 @@ mod tests {
                     GatewayRequestKind::CreateAccount,
                     &InflightLocks::default(),
                     10,
+                    None,
                 )
                 .await
                 .unwrap();
@@ -917,6 +1068,402 @@ mod tests {
                 .await
                 .unwrap(),
             RateLimitOutcome::Allowed(2)
+        );
+    }
+
+    const BUCKET_WINDOW_MS: u64 = 10_000;
+
+    fn bucket(capacity: u64, now_ms: u64) -> TokenBucket {
+        TokenBucket {
+            capacity,
+            window_ms: BUCKET_WINDOW_MS,
+            now_ms,
+        }
+    }
+
+    /// Creates an account request with its own lock, taking a token from `bucket`.
+    async fn create_account_with_bucket(
+        store: &RequestStore,
+        id: &str,
+        bucket: TokenBucket,
+    ) -> CreateRequestOutcome {
+        store
+            .create_request(
+                id,
+                GatewayRequestKind::CreateAccount,
+                &held(InflightScope::Create, &format!("lock-{id}")),
+                10,
+                Some(bucket),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn create_account_bucket_allows_burst_up_to_capacity() {
+        let (store, _redis) = store().await;
+
+        for i in 0..3 {
+            assert_eq!(
+                create_account_with_bucket(&store, &format!("request-{i}"), bucket(3, 1_000)).await,
+                CreateRequestOutcome::Created
+            );
+        }
+        assert!(
+            !store
+                .create_account_bucket_has_token(bucket(3, 1_000))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            create_account_with_bucket(&store, "request-3", bucket(3, 1_000)).await,
+            CreateRequestOutcome::RateLimited
+        );
+
+        // A rejected request leaves no trace in storage.
+        assert!(store.request("request-3").await.unwrap().is_none());
+        assert_eq!(store.pending_request_ids().await.unwrap().len(), 3);
+        let mut manager = store.manager.clone();
+        let lock_exists: bool = manager
+            .exists("gateway:inflight:create:lock-request-3")
+            .await
+            .unwrap();
+        assert!(!lock_exists);
+    }
+
+    #[tokio::test]
+    async fn create_account_bucket_refills_smoothly() {
+        let (store, _redis) = store().await;
+
+        // Capacity 2 per 10s refills one token every 5s.
+        for id in ["request-0", "request-1"] {
+            assert_eq!(
+                create_account_with_bucket(&store, id, bucket(2, 0)).await,
+                CreateRequestOutcome::Created
+            );
+        }
+        assert_eq!(
+            create_account_with_bucket(&store, "request-2", bucket(2, 4_999)).await,
+            CreateRequestOutcome::RateLimited
+        );
+        assert_eq!(
+            create_account_with_bucket(&store, "request-3", bucket(2, 5_000)).await,
+            CreateRequestOutcome::Created
+        );
+        assert_eq!(
+            create_account_with_bucket(&store, "request-4", bucket(2, 5_000)).await,
+            CreateRequestOutcome::RateLimited
+        );
+
+        // A long idle period refills at most to capacity.
+        for id in ["request-5", "request-6"] {
+            assert_eq!(
+                create_account_with_bucket(&store, id, bucket(2, 1_000_000)).await,
+                CreateRequestOutcome::Created
+            );
+        }
+        assert_eq!(
+            create_account_with_bucket(&store, "request-7", bucket(2, 1_000_000)).await,
+            CreateRequestOutcome::RateLimited
+        );
+    }
+
+    #[tokio::test]
+    async fn create_account_bucket_clamps_to_reduced_capacity() {
+        let (store, _redis) = store().await;
+
+        assert_eq!(
+            create_account_with_bucket(&store, "request-0", bucket(10, 0)).await,
+            CreateRequestOutcome::Created
+        );
+
+        // Nine tokens remain, but the new capacity holds only two.
+        for id in ["request-1", "request-2"] {
+            assert_eq!(
+                create_account_with_bucket(&store, id, bucket(2, 0)).await,
+                CreateRequestOutcome::Created
+            );
+        }
+        assert_eq!(
+            create_account_with_bucket(&store, "request-3", bucket(2, 0)).await,
+            CreateRequestOutcome::RateLimited
+        );
+    }
+
+    #[tokio::test]
+    async fn create_account_bucket_rescales_when_window_changes() {
+        let (store, _redis) = store().await;
+
+        // Drain a 2-token bucket to one token.
+        assert_eq!(
+            create_account_with_bucket(&store, "request-0", bucket(2, 0)).await,
+            CreateRequestOutcome::Created
+        );
+
+        // The remaining token survives a window change.
+        let longer_window = TokenBucket {
+            window_ms: 3_600_000,
+            ..bucket(2, 0)
+        };
+        assert_eq!(
+            create_account_with_bucket(&store, "request-1", longer_window).await,
+            CreateRequestOutcome::Created
+        );
+        assert_eq!(
+            create_account_with_bucket(&store, "request-2", longer_window).await,
+            CreateRequestOutcome::RateLimited
+        );
+    }
+
+    #[tokio::test]
+    async fn create_account_bucket_ignores_backward_clock() {
+        let (store, _redis) = store().await;
+
+        for id in ["request-0", "request-1"] {
+            assert_eq!(
+                create_account_with_bucket(&store, id, bucket(2, 100_000)).await,
+                CreateRequestOutcome::Created
+            );
+        }
+
+        // A replica whose clock lags neither refills nor removes tokens.
+        assert_eq!(
+            create_account_with_bucket(&store, "request-2", bucket(2, 50_000)).await,
+            CreateRequestOutcome::RateLimited
+        );
+        let mut manager = store.manager.clone();
+        let last_refill_ms: Option<String> = manager
+            .hget(CREATE_ACCOUNT_BUCKET_KEY, "last_refill_ms")
+            .await
+            .unwrap();
+        assert_eq!(last_refill_ms.as_deref(), Some("100000"));
+
+        // Refill resumes from the latest time seen, not the lagging one.
+        assert_eq!(
+            create_account_with_bucket(&store, "request-3", bucket(2, 104_999)).await,
+            CreateRequestOutcome::RateLimited
+        );
+        assert_eq!(
+            create_account_with_bucket(&store, "request-4", bucket(2, 105_000)).await,
+            CreateRequestOutcome::Created
+        );
+    }
+
+    #[tokio::test]
+    async fn create_account_bucket_handles_large_limits_exactly() {
+        let (store, _redis) = store().await;
+
+        // The largest limit the config accepts for a one-week window.
+        let window_ms = 604_800_000;
+        let capacity = (1u64 << 53) / window_ms;
+        let large = |now_ms| TokenBucket {
+            capacity,
+            window_ms,
+            now_ms,
+        };
+
+        assert_eq!(
+            create_account_with_bucket(&store, "request-0", large(0)).await,
+            CreateRequestOutcome::Created
+        );
+        let mut manager = store.manager.clone();
+        let units: Option<String> = manager
+            .hget(CREATE_ACCOUNT_BUCKET_KEY, "units")
+            .await
+            .unwrap();
+        assert_eq!(units, Some(((capacity - 1) * window_ms).to_string()));
+    }
+
+    #[tokio::test]
+    async fn create_account_bucket_expires_after_one_window() {
+        let (store, _redis) = store().await;
+
+        assert_eq!(
+            create_account_with_bucket(&store, "request-0", bucket(2, 0)).await,
+            CreateRequestOutcome::Created
+        );
+        let mut manager = store.manager.clone();
+        let ttl_ms: i64 = redis::cmd("PTTL")
+            .arg(CREATE_ACCOUNT_BUCKET_KEY)
+            .query_async(&mut manager)
+            .await
+            .unwrap();
+        assert!(
+            ttl_ms > 0 && ttl_ms <= BUCKET_WINDOW_MS as i64,
+            "ttl: {ttl_ms}"
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_create_account_bucket_starts_full() {
+        let (store, _redis) = store().await;
+        let mut manager = store.manager.clone();
+
+        for (units, units_per_token, last_refill_ms) in [
+            ("nan", "10000", "0"),
+            ("-inf", "10000", "0"),
+            ("-1", "10000", "0"),
+            ("0", "0", "0"),
+            ("0", "10000", "nan"),
+            ("garbage", "10000", "0"),
+        ] {
+            let _: () = redis::cmd("HSET")
+                .arg(CREATE_ACCOUNT_BUCKET_KEY)
+                .arg("units")
+                .arg(units)
+                .arg("units_per_token")
+                .arg(units_per_token)
+                .arg("last_refill_ms")
+                .arg(last_refill_ms)
+                .query_async(&mut manager)
+                .await
+                .unwrap();
+
+            assert!(
+                store
+                    .create_account_bucket_has_token(bucket(1, 0))
+                    .await
+                    .unwrap(),
+                "bucket {units}/{units_per_token}/{last_refill_ms} should start full"
+            );
+            assert_eq!(
+                create_account_with_bucket(
+                    &store,
+                    &format!("request-{units}-{last_refill_ms}-{units_per_token}"),
+                    bucket(1, 0)
+                )
+                .await,
+                CreateRequestOutcome::Created
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_inflight_does_not_consume_create_account_token() {
+        let (store, _redis) = store().await;
+        let lock = held(InflightScope::Create, "0x1234");
+
+        let create = |id: &'static str| {
+            let store = store.clone();
+            let lock = lock.clone();
+            async move {
+                store
+                    .create_request(
+                        id,
+                        GatewayRequestKind::CreateAccount,
+                        &lock,
+                        10,
+                        Some(bucket(2, 0)),
+                    )
+                    .await
+                    .unwrap()
+            }
+        };
+
+        assert_eq!(create("request-0").await, CreateRequestOutcome::Created);
+        for id in ["request-1", "request-2", "request-3"] {
+            assert_eq!(
+                create(id).await,
+                CreateRequestOutcome::DuplicateInflight("gateway:inflight:create:0x1234".into())
+            );
+        }
+        assert!(
+            store
+                .create_account_bucket_has_token(bucket(2, 0))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            create_account_with_bucket(&store, "request-4", bucket(2, 0)).await,
+            CreateRequestOutcome::Created
+        );
+    }
+
+    #[tokio::test]
+    async fn requests_without_bucket_ignore_exhausted_create_account_bucket() {
+        let (store, _redis) = store().await;
+
+        assert_eq!(
+            create_account_with_bucket(&store, "request-0", bucket(1, 0)).await,
+            CreateRequestOutcome::Created
+        );
+        assert_eq!(
+            create_account_with_bucket(&store, "request-1", bucket(1, 0)).await,
+            CreateRequestOutcome::RateLimited
+        );
+
+        assert_eq!(
+            store
+                .create_request(
+                    "ops-request",
+                    GatewayRequestKind::InsertAuthenticator,
+                    &held(InflightScope::Leaf, "7"),
+                    10,
+                    None
+                )
+                .await
+                .unwrap(),
+            CreateRequestOutcome::Created
+        );
+    }
+
+    #[tokio::test]
+    async fn bucket_peek_does_not_consume_tokens() {
+        let (store, _redis) = store().await;
+
+        assert!(
+            store
+                .create_account_bucket_has_token(bucket(1, 0))
+                .await
+                .unwrap()
+        );
+        assert!(
+            store
+                .create_account_bucket_has_token(bucket(1, 0))
+                .await
+                .unwrap()
+        );
+        let mut manager = store.manager.clone();
+        let exists: bool = manager.exists(CREATE_ACCOUNT_BUCKET_KEY).await.unwrap();
+        assert!(!exists);
+
+        assert_eq!(
+            create_account_with_bucket(&store, "request-0", bucket(1, 0)).await,
+            CreateRequestOutcome::Created
+        );
+    }
+
+    #[tokio::test]
+    async fn create_account_bucket_expiry_follows_window_increase() {
+        let (store, _redis) = store().await;
+
+        assert_eq!(
+            create_account_with_bucket(&store, "request-0", bucket(1, 0)).await,
+            CreateRequestOutcome::Created
+        );
+
+        // The empty bucket is only read, never written, under the longer window.
+        let longer_window_ms = 3_600_000;
+        let longer_window = TokenBucket {
+            window_ms: longer_window_ms,
+            ..bucket(1, 0)
+        };
+        assert!(
+            !store
+                .create_account_bucket_has_token(longer_window)
+                .await
+                .unwrap()
+        );
+
+        let mut manager = store.manager.clone();
+        let ttl_ms: i64 = redis::cmd("PTTL")
+            .arg(CREATE_ACCOUNT_BUCKET_KEY)
+            .query_async(&mut manager)
+            .await
+            .unwrap();
+        assert!(
+            ttl_ms > BUCKET_WINDOW_MS as i64 && ttl_ms <= longer_window_ms as i64,
+            "ttl: {ttl_ms}"
         );
     }
 }

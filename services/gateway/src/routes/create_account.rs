@@ -17,6 +17,12 @@ pub(crate) async fn create_account(
     Extension(RequestId(id)): Extension<RequestId>,
     Json(payload): Json<CreateAccountRequest>,
 ) -> Result<Json<GatewayStatusResponse>, GatewayErrorResponse> {
+    state
+        .ctx
+        .tracker
+        .check_create_account_rate_limit(&id.to_string())
+        .await?;
+
     payload
         .into_request(id, &state.ctx)
         .await?

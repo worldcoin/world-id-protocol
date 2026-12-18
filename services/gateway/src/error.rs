@@ -183,6 +183,18 @@ impl GatewayErrorResponse {
     }
 
     #[must_use]
+    pub fn create_account_rate_limit_exceeded(window_secs: u64, max_requests: u64) -> Self {
+        Self::new(
+            GatewayErrorCode::RateLimitExceeded,
+            format!(
+                "Account creation rate limit exceeded: maximum {max_requests} accounts per \
+                 {window_secs} seconds across the gateway. Please try again later."
+            ),
+            StatusCode::TOO_MANY_REQUESTS,
+        )
+    }
+
+    #[must_use]
     pub fn from_simulation_error(e: impl std::fmt::Display) -> Self {
         let error_str = e.to_string();
         let code = parse_contract_error(&error_str);
