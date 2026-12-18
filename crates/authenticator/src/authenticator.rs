@@ -11,8 +11,9 @@ use std::sync::Arc;
 use crate::{
     account::AccountAuthenticators,
     api_types::{
-        AccountInclusionProof, GatewayRequestState, IndexerAuthenticatorPubkeysResponse,
-        IndexerAuthenticatorsResponse, IndexerBilledRpsResponse, IndexerBillingCapacityResponse,
+        AccountInclusionProof, BillingAnniversary, GatewayRequestState,
+        IndexerAuthenticatorPubkeysResponse, IndexerAuthenticatorsResponse,
+        IndexerBilledRpsResponse, IndexerBillingCapacityResponse, IndexerBillingPeriodsResponse,
         IndexerErrorCode, IndexerPackedAccountRequest, IndexerPackedAccountResponse,
         IndexerQueryRequest, IndexerSignatureNonceResponse, ServiceApiError,
     },
@@ -603,6 +604,55 @@ impl Authenticator {
         Ok(response)
     }
 
+    /// Reads an RP's billing schedule at the indexer's latest block.
+    ///
+    /// # Errors
+    /// Fails for a mismatched chain, contract, RP or inconsistent period bounds.
+    pub async fn fetch_billing_periods(
+        &self,
+        billing_contract: Address,
+        rp_id: world_id_primitives::rp::RpId,
+    ) -> Result<IndexerBillingPeriodsResponse, AuthenticatorError> {
+        Self::fetch_billing_periods_for(&self.config, &self.indexer_client, billing_contract, rp_id)
+            .await
+    }
+
+    async fn fetch_billing_periods_for(
+        config: &Config,
+        client: &ServiceClient,
+        billing_contract: Address,
+        rp_id: world_id_primitives::rp::RpId,
+    ) -> Result<IndexerBillingPeriodsResponse, AuthenticatorError> {
+        let response: IndexerBillingPeriodsResponse = client
+            .get_json(
+                config.indexer_url(),
+                &format!("/billing/periods?rp_id={rp_id}"),
+            )
+            .await
+            .map_err(billing_indexer_error)?;
+        check_billing_contract(
+            config,
+            billing_contract,
+            response.chain_id,
+            response.billing_contract,
+        )?;
+        let valid = |a: BillingAnniversary| (1..=31).contains(&a.day) && a.seconds_utc < 86_400;
+        if response.rp_id != rp_id
+            || response.schedule.as_ref().is_some_and(|s| {
+                !valid(s.active)
+                    || !s.pending.is_none_or(valid)
+                    || !s.current.contains(response.block_timestamp)
+                    || !s.next.is_valid()
+                    || s.next.start != s.current.end
+            })
+        {
+            return Err(AuthenticatorError::InvalidServiceResponse(
+                "invalid billing schedule for requested RP".into(),
+            ));
+        }
+        Ok(response)
+    }
+
     /// Fetches the RP's capacity and registration count in the billing period of `scope`, which
     /// the indexer reads live from the Billing Contract (WIP-107 §4.6).
     ///
@@ -613,7 +663,7 @@ impl Authenticator {
     ///   Contract.
     /// - [`AuthenticatorError::InvalidServiceResponse`] if the indexer serves another chain,
     ///   contract, RP or period.
-    /// - Other errors if the network call fails, or `scope`'s period start is not canonical.
+    /// - Other errors if the network call fails, or the period is invalid.
     pub async fn fetch_billing_capacity(
         &self,
         scope: &world_id_primitives::billing::BillingContext,
@@ -1605,7 +1655,7 @@ mod tests {
         ));
     }
 
-    /// 2026-12-01 00:00:00 AoE.
+    /// 2026-12-01 12:00:00 UTC.
     const PERIOD_START: u64 = 1_796_126_400;
 
     fn billing_scope(chain_id: u64) -> world_id_primitives::billing::BillingContext {
@@ -1614,6 +1664,59 @@ mod tests {
             billing_contract: BILLING_CONTRACT,
             rp_id: world_id_primitives::rp::RpId::new(42),
             period_start: PERIOD_START,
+        }
+    }
+
+    #[tokio::test]
+    async fn billing_periods_validate_identity_and_boundaries() {
+        let mut server = mockito::Server::new_async().await;
+        let config = config_with_indexer(server.url());
+        let client = ServiceClient::new(
+            reqwest::Client::new(),
+            ServiceKind::Indexer,
+            config.indexer(),
+        )
+        .unwrap();
+        let body = serde_json::json!({
+            "chain_id":1, "billing_contract":BILLING_CONTRACT, "rp_id":"rp_000000000000002a",
+            "block_number":45, "block_timestamp":19,
+            "schedule": {"active":{"day":31,"seconds_utc":86399},"pending":null,
+                "current":{"start":10,"end":20},"next":{"start":20,"end":21}}
+        });
+        for (path, value, valid) in [
+            ("/block_timestamp", serde_json::json!(10), true),
+            ("/block_timestamp", serde_json::json!(20), false),
+            ("/chain_id", serde_json::json!(480), false),
+            ("/billing_contract", serde_json::json!(Address::ZERO), false),
+            ("/rp_id", serde_json::json!("rp_000000000000002b"), false),
+            ("/schedule/next/start", serde_json::json!(19), false),
+            ("/schedule/active/day", serde_json::json!(0), false),
+            ("/schedule", serde_json::Value::Null, true),
+        ] {
+            let mut answer = body.clone();
+            *answer.pointer_mut(path).unwrap() = value;
+            let mock = server
+                .mock("GET", "/billing/periods?rp_id=rp_000000000000002a")
+                .with_header("content-type", "application/json")
+                .with_body(answer.to_string())
+                .create_async()
+                .await;
+            let result = Authenticator::fetch_billing_periods_for(
+                &config,
+                &client,
+                BILLING_CONTRACT,
+                billing_scope(1).rp_id,
+            )
+            .await;
+            mock.assert_async().await;
+            if valid {
+                assert_eq!(result.unwrap().schedule.is_none(), path == "/schedule");
+            } else {
+                assert!(
+                    matches!(result, Err(AuthenticatorError::InvalidServiceResponse(_))),
+                    "{path}"
+                );
+            }
         }
     }
 
