@@ -67,6 +67,22 @@ pub struct RateLimitConfig {
     pub max_requests: u64,
 }
 
+impl RateLimitConfig {
+    fn from_args(window_secs: Option<u64>, max_requests: Option<u64>) -> Option<Self> {
+        window_secs
+            .zip(max_requests)
+            .map(|(window_secs, max_requests)| Self {
+                window_secs,
+                max_requests,
+            })
+    }
+
+    /// The window in milliseconds, saturating at `u64::MAX`.
+    pub fn window_ms(&self) -> u64 {
+        self.window_secs.saturating_mul(1000)
+    }
+}
+
 /// Configuration for the orphan sweeper background task.
 #[derive(Clone, Debug)]
 pub struct OrphanSweeperConfig {
@@ -177,8 +193,7 @@ pub struct GatewayConfig {
     )]
     pub rate_limit_max_requests: Option<u64>,
 
-    /// Window in seconds of the global account creation limit: a token bucket refilled with
-    /// `--create-account-rate-limit-max-requests` tokens per window. Requires
+    /// Global account creation rate limit window in seconds (token bucket). Requires
     /// --create-account-rate-limit-max-requests.
     #[arg(
         long = "create-account-rate-limit-window-secs",
@@ -305,26 +320,14 @@ impl GatewayConfig {
     }
 
     pub fn rate_limit(&self) -> Option<RateLimitConfig> {
-        match (self.rate_limit_window_secs, self.rate_limit_max_requests) {
-            (Some(window_secs), Some(max_requests)) => Some(RateLimitConfig {
-                window_secs,
-                max_requests,
-            }),
-            _ => None,
-        }
+        RateLimitConfig::from_args(self.rate_limit_window_secs, self.rate_limit_max_requests)
     }
 
     pub fn create_account_rate_limit(&self) -> Option<RateLimitConfig> {
-        match (
+        RateLimitConfig::from_args(
             self.create_account_rate_limit_window_secs,
             self.create_account_rate_limit_max_requests,
-        ) {
-            (Some(window_secs), Some(max_requests)) => Some(RateLimitConfig {
-                window_secs,
-                max_requests,
-            }),
-            _ => None,
-        }
+        )
     }
 
     pub fn sweeper(&self) -> OrphanSweeperConfig {
@@ -352,9 +355,8 @@ fn validate_create_account_rate_limit(limit: &RateLimitConfig) -> GatewayResult<
         ));
     }
     let within_bounds = limit
-        .window_secs
-        .checked_mul(1000)
-        .and_then(|window_ms| window_ms.checked_mul(limit.max_requests))
+        .window_ms()
+        .checked_mul(limit.max_requests)
         .is_some_and(|units| units <= MAX_BUCKET_UNITS);
     if !within_bounds {
         return Err(GatewayError::Config(

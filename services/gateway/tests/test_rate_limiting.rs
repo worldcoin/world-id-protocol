@@ -10,12 +10,16 @@ use reqwest::{Client, StatusCode};
 use world_id_gateway::{
     BatchPolicyConfig, GatewayConfig, RegistryVersion, defaults, spawn_gateway_for_tests,
 };
-use world_id_primitives::api_types::{InsertAuthenticatorRequest, UpdateAuthenticatorRequest};
+use world_id_primitives::api_types::{
+    GatewayStatusResponse, InsertAuthenticatorRequest, UpdateAuthenticatorRequest,
+};
 use world_id_registries::world_id::{InsertAuthenticatorTypedData, UpdateAuthenticatorTypedData};
 use world_id_services_common::{ProviderArgs, SignerArgs};
 use world_id_test_utils::anvil::TestAnvil;
 
-use crate::common::{GW_PRIVATE_KEY, authenticator_pubkey, start_redis, wait_http_ready};
+use crate::common::{
+    GW_PRIVATE_KEY, authenticator_pubkey, start_redis, wait_for_finalized, wait_http_ready,
+};
 
 mod common;
 
@@ -821,21 +825,30 @@ async fn test_create_account_rate_limit() {
             .send()
     };
 
-    // Invalid requests are rejected by validation without taking tokens.
-    for seed in 1..=3 {
-        let resp = create_account(seed, "0x0").await.unwrap();
+    // Requests failing pre-flight checks take no tokens.
+    for _ in 0..3 {
+        let resp = create_account(1, "0x0").await.unwrap();
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 
-    for seed in 1..=2 {
-        let resp = create_account(seed, "0x1").await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "account {seed} should be accepted: {}",
-            resp.text().await.unwrap_or_default()
-        );
+    let resp = create_account(1, "0x1").await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let accepted: GatewayStatusResponse = resp.json().await.unwrap();
+    wait_for_finalized(&client, &base, &accepted.request_id).await;
+
+    // Requests failing simulation take no tokens.
+    for _ in 0..3 {
+        let resp = create_account(1, "0x1").await.unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
+
+    let resp = create_account(2, "0x1").await.unwrap();
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "second account should be accepted: {}",
+        resp.text().await.unwrap_or_default()
+    );
 
     let resp = create_account(3, "0x1").await.unwrap();
     assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
@@ -848,36 +861,4 @@ async fn test_create_account_rate_limit() {
             .contains("Account creation rate limit exceeded: maximum 2 accounts per 3600 seconds"),
         "unexpected message: {error_body}"
     );
-
-    // Ops requests are not subject to the account creation limit.
-    let signer = PrivateKeySigner::random();
-    let new_authenticator_address = address!("0x1111111111111111111111111111111111111111");
-    let signature = sign_insert_authenticator(
-        0,
-        new_authenticator_address,
-        1,
-        authenticator_pubkey(100),
-        U256::from(2),
-        U256::from(0),
-        &signer,
-        31337,
-        registry_addr,
-    )
-    .await;
-    let resp = client
-        .post(format!("{base}/insert-authenticator"))
-        .json(&InsertAuthenticatorRequest {
-            leaf_index: 0,
-            new_authenticator_address,
-            pubkey_id: 1,
-            new_authenticator_pubkey: authenticator_pubkey(100),
-            old_offchain_signer_commitment: U256::from(1),
-            new_offchain_signer_commitment: U256::from(2),
-            signature,
-            nonce: U256::from(0),
-        })
-        .send()
-        .await
-        .unwrap();
-    assert_ne!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
 }

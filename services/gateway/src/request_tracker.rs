@@ -114,7 +114,8 @@ impl RequestTracker {
     /// If any in-flight key already exists, the operation is aborted and a
     /// `DuplicateRequestInFlight` error is returned. Account creation also takes
     /// a token from the global account creation bucket, when configured, and is
-    /// rejected with `RateLimitExceeded` when the bucket is empty.
+    /// rejected with `RateLimitExceeded` when the bucket is empty. The token is
+    /// spent even if the batcher then rejects the request.
     pub async fn new_request_with_id(
         &self,
         id: String,
@@ -132,7 +133,7 @@ impl RequestTracker {
                 kind,
                 &inflight_keys,
                 now_unix_secs(),
-                create_account_limit.map(token_bucket),
+                create_account_limit.map(token_bucket_now),
             )
             .await
         {
@@ -144,10 +145,16 @@ impl RequestTracker {
                     GatewayErrorCode::DuplicateRequestInFlight,
                 ))
             }
-            Ok(CreateRequestOutcome::RateLimited) => Err(create_account_limit.map_or_else(
-                GatewayErrorResponse::internal_server_error,
-                create_account_rate_limited,
-            )),
+            Ok(CreateRequestOutcome::RateLimited) => match create_account_limit {
+                Some(limit) => Err(create_account_rate_limit_error(limit)),
+                None => {
+                    tracing::error!(
+                        request_id = id,
+                        "Request rate limited without an account creation rate limit"
+                    );
+                    Err(GatewayErrorResponse::internal_server_error())
+                }
+            },
             Err(error) => {
                 tracing::error!(%error, request_id = id, "Error creating request");
                 Err(GatewayErrorResponse::internal_server_error())
@@ -445,11 +452,11 @@ impl RequestTracker {
 
         match self
             .store
-            .create_account_bucket_has_token(token_bucket(limit))
+            .create_account_bucket_has_token(token_bucket_now(limit))
             .await
         {
             Ok(true) => Ok(()),
-            Ok(false) => Err(create_account_rate_limited(limit)),
+            Ok(false) => Err(create_account_rate_limit_error(limit)),
             Err(error) => {
                 tracing::warn!(
                     %error,
@@ -463,15 +470,15 @@ impl RequestTracker {
 }
 
 /// The account creation token bucket for `limit`, evaluated now.
-fn token_bucket(limit: &RateLimitConfig) -> TokenBucket {
+fn token_bucket_now(limit: &RateLimitConfig) -> TokenBucket {
     TokenBucket {
         capacity: limit.max_requests,
-        window_ms: limit.window_secs.saturating_mul(1000),
+        window_ms: limit.window_ms(),
         now_ms: now_unix_millis(),
     }
 }
 
-fn create_account_rate_limited(limit: &RateLimitConfig) -> GatewayErrorResponse {
+fn create_account_rate_limit_error(limit: &RateLimitConfig) -> GatewayErrorResponse {
     metrics::increment_request_rejected("create_account_rate_limited");
     GatewayErrorResponse::create_account_rate_limit_exceeded(limit.window_secs, limit.max_requests)
 }
@@ -490,5 +497,62 @@ fn matches_scope(kind: GatewayRequestKind, scope: BacklogScope) -> bool {
                 | GatewayRequestKind::ExecuteRecoveryAgentUpdate
                 | GatewayRequestKind::RecoverAccount
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::{http::StatusCode, response::IntoResponse as _};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn empty_create_account_bucket_rejects_only_account_creation() {
+        let (_redis, redis_url) = world_id_test_utils::redis_testcontainer()
+            .await
+            .expect("failed to start Redis");
+        let limit = RateLimitConfig {
+            window_secs: 3600,
+            max_requests: 1,
+        };
+        let tracker = RequestTracker::new(redis_url, None, Some(limit), 60).await;
+
+        tracker
+            .new_request_with_id(
+                "account-1".to_string(),
+                GatewayRequestKind::CreateAccount,
+                vec!["0x1".to_string()],
+            )
+            .await
+            .unwrap();
+        tracker
+            .check_create_account_rate_limit("account-2")
+            .await
+            .expect_err("precheck should reject on an empty bucket");
+
+        let response = tracker
+            .new_request_with_id(
+                "account-2".to_string(),
+                GatewayRequestKind::CreateAccount,
+                vec!["0x2".to_string()],
+            )
+            .await
+            .expect_err("account creation should be rate limited")
+            .into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["code"], "rate_limit_exceeded");
+
+        tracker
+            .new_request_with_id(
+                "insert-1".to_string(),
+                GatewayRequestKind::InsertAuthenticator,
+                vec!["7".to_string()],
+            )
+            .await
+            .expect("ops requests ignore the account creation limit");
     }
 }

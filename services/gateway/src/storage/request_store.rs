@@ -26,17 +26,26 @@ const CREATE_ACCOUNT_BUCKET_KEY: &str = "gateway:ratelimit:create_account";
 /// The bucket hash stores its level in `units`, where one token is
 /// `units_per_token` (the window in milliseconds), so a millisecond refills
 /// exactly `capacity` units and all arithmetic stays in exact integers. A
-/// missing or malformed bucket starts full; a level stored with another window
+/// missing or malformed bucket, including non-finite or negative fields,
+/// starts full; a level stored with another window
 /// is rescaled, then clamped to the current capacity. Time running backwards
 /// refills nothing and never moves `last_refill_ms` back.
 const TOKEN_BUCKET_LUA: &str = r#"
+local function stored_number(value)
+    local number = tonumber(value)
+    if number and number >= 0 and number < math.huge then
+        return number
+    end
+    return nil
+end
+
 local function refill_bucket(bucket_key, capacity, window_ms, now_ms)
     local full = capacity * window_ms
     local stored = redis.call('HMGET', bucket_key, 'units', 'units_per_token', 'last_refill_ms')
-    local units = tonumber(stored[1])
-    local units_per_token = tonumber(stored[2])
-    local last_refill_ms = tonumber(stored[3])
-    if not units or not units_per_token or units_per_token <= 0 or not last_refill_ms then
+    local units = stored_number(stored[1])
+    local units_per_token = stored_number(stored[2])
+    local last_refill_ms = stored_number(stored[3])
+    if not units or not units_per_token or units_per_token == 0 or not last_refill_ms then
         return full, now_ms
     end
 
@@ -70,6 +79,7 @@ static CREATE_REQUEST_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         local requests_ttl = tonumber(ARGV[2])
         local request_id = ARGV[3]
         local inflight_ttl = tonumber(ARGV[4])
+        local limited = ARGV[5] ~= nil
         local capacity = tonumber(ARGV[5])
         local window_ms = tonumber(ARGV[6])
         local now_ms = tonumber(ARGV[7])
@@ -81,7 +91,7 @@ static CREATE_REQUEST_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         end
 
         local units, last_refill_ms
-        if capacity > 0 then
+        if limited then
             units, last_refill_ms = refill_bucket(bucket_key, capacity, window_ms, now_ms)
             if units < window_ms then
                 return { 'rate_limited' }
@@ -102,7 +112,7 @@ static CREATE_REQUEST_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
             return redis.error_reply('request already exists')
         end
 
-        if capacity > 0 then
+        if limited then
             store_bucket(bucket_key, units - window_ms, window_ms, last_refill_ms)
         end
 
@@ -252,19 +262,17 @@ impl RequestStore {
         for key in &redis_inflight_keys {
             invocation.key(key);
         }
-        let bucket = bucket.unwrap_or(TokenBucket {
-            capacity: 0,
-            window_ms: 0,
-            now_ms: 0,
-        });
         invocation
             .arg(json)
             .arg(REQUESTS_TTL.as_secs())
             .arg(id)
-            .arg(INFLIGHT_TTL.as_secs())
-            .arg(bucket.capacity)
-            .arg(bucket.window_ms)
-            .arg(bucket.now_ms);
+            .arg(INFLIGHT_TTL.as_secs());
+        if let Some(bucket) = bucket {
+            invocation
+                .arg(bucket.capacity)
+                .arg(bucket.window_ms)
+                .arg(bucket.now_ms);
+        }
 
         let reply: Vec<String> = invocation.invoke_async(&mut manager).await?;
         match reply.as_slice() {
@@ -882,7 +890,7 @@ mod tests {
     }
 
     /// Creates an account request with its own lock, taking a token from `bucket`.
-    async fn create_account(
+    async fn create_account_with_bucket(
         store: &RequestStore,
         id: &str,
         bucket: TokenBucket,
@@ -905,7 +913,7 @@ mod tests {
 
         for i in 0..3 {
             assert_eq!(
-                create_account(&store, &format!("request-{i}"), bucket(3, 1_000)).await,
+                create_account_with_bucket(&store, &format!("request-{i}"), bucket(3, 1_000)).await,
                 CreateRequestOutcome::Created
             );
         }
@@ -916,7 +924,7 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(
-            create_account(&store, "request-3", bucket(3, 1_000)).await,
+            create_account_with_bucket(&store, "request-3", bucket(3, 1_000)).await,
             CreateRequestOutcome::RateLimited
         );
 
@@ -938,32 +946,32 @@ mod tests {
         // Capacity 2 per 10s refills one token every 5s.
         for id in ["request-0", "request-1"] {
             assert_eq!(
-                create_account(&store, id, bucket(2, 0)).await,
+                create_account_with_bucket(&store, id, bucket(2, 0)).await,
                 CreateRequestOutcome::Created
             );
         }
         assert_eq!(
-            create_account(&store, "request-2", bucket(2, 4_999)).await,
+            create_account_with_bucket(&store, "request-2", bucket(2, 4_999)).await,
             CreateRequestOutcome::RateLimited
         );
         assert_eq!(
-            create_account(&store, "request-3", bucket(2, 5_000)).await,
+            create_account_with_bucket(&store, "request-3", bucket(2, 5_000)).await,
             CreateRequestOutcome::Created
         );
         assert_eq!(
-            create_account(&store, "request-4", bucket(2, 5_000)).await,
+            create_account_with_bucket(&store, "request-4", bucket(2, 5_000)).await,
             CreateRequestOutcome::RateLimited
         );
 
         // A long idle period refills at most to capacity.
         for id in ["request-5", "request-6"] {
             assert_eq!(
-                create_account(&store, id, bucket(2, 1_000_000)).await,
+                create_account_with_bucket(&store, id, bucket(2, 1_000_000)).await,
                 CreateRequestOutcome::Created
             );
         }
         assert_eq!(
-            create_account(&store, "request-7", bucket(2, 1_000_000)).await,
+            create_account_with_bucket(&store, "request-7", bucket(2, 1_000_000)).await,
             CreateRequestOutcome::RateLimited
         );
     }
@@ -973,19 +981,19 @@ mod tests {
         let (store, _redis) = store().await;
 
         assert_eq!(
-            create_account(&store, "request-0", bucket(10, 0)).await,
+            create_account_with_bucket(&store, "request-0", bucket(10, 0)).await,
             CreateRequestOutcome::Created
         );
 
         // Nine tokens remain, but the new capacity holds only two.
         for id in ["request-1", "request-2"] {
             assert_eq!(
-                create_account(&store, id, bucket(2, 0)).await,
+                create_account_with_bucket(&store, id, bucket(2, 0)).await,
                 CreateRequestOutcome::Created
             );
         }
         assert_eq!(
-            create_account(&store, "request-3", bucket(2, 0)).await,
+            create_account_with_bucket(&store, "request-3", bucket(2, 0)).await,
             CreateRequestOutcome::RateLimited
         );
     }
@@ -996,7 +1004,7 @@ mod tests {
 
         // Drain a 2-token bucket to one token.
         assert_eq!(
-            create_account(&store, "request-0", bucket(2, 0)).await,
+            create_account_with_bucket(&store, "request-0", bucket(2, 0)).await,
             CreateRequestOutcome::Created
         );
 
@@ -1006,11 +1014,11 @@ mod tests {
             ..bucket(2, 0)
         };
         assert_eq!(
-            create_account(&store, "request-1", longer_window).await,
+            create_account_with_bucket(&store, "request-1", longer_window).await,
             CreateRequestOutcome::Created
         );
         assert_eq!(
-            create_account(&store, "request-2", longer_window).await,
+            create_account_with_bucket(&store, "request-2", longer_window).await,
             CreateRequestOutcome::RateLimited
         );
     }
@@ -1021,14 +1029,14 @@ mod tests {
 
         for id in ["request-0", "request-1"] {
             assert_eq!(
-                create_account(&store, id, bucket(2, 100_000)).await,
+                create_account_with_bucket(&store, id, bucket(2, 100_000)).await,
                 CreateRequestOutcome::Created
             );
         }
 
         // A replica whose clock lags neither refills nor removes tokens.
         assert_eq!(
-            create_account(&store, "request-2", bucket(2, 50_000)).await,
+            create_account_with_bucket(&store, "request-2", bucket(2, 50_000)).await,
             CreateRequestOutcome::RateLimited
         );
         let mut manager = store.manager.clone();
@@ -1040,11 +1048,11 @@ mod tests {
 
         // Refill resumes from the latest time seen, not the lagging one.
         assert_eq!(
-            create_account(&store, "request-3", bucket(2, 104_999)).await,
+            create_account_with_bucket(&store, "request-3", bucket(2, 104_999)).await,
             CreateRequestOutcome::RateLimited
         );
         assert_eq!(
-            create_account(&store, "request-4", bucket(2, 105_000)).await,
+            create_account_with_bucket(&store, "request-4", bucket(2, 105_000)).await,
             CreateRequestOutcome::Created
         );
     }
@@ -1063,7 +1071,7 @@ mod tests {
         };
 
         assert_eq!(
-            create_account(&store, "request-0", large(0)).await,
+            create_account_with_bucket(&store, "request-0", large(0)).await,
             CreateRequestOutcome::Created
         );
         let mut manager = store.manager.clone();
@@ -1072,13 +1080,70 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(units, Some(((capacity - 1) * window_ms).to_string()));
+    }
 
+    #[tokio::test]
+    async fn create_account_bucket_expires_after_one_window() {
+        let (store, _redis) = store().await;
+
+        assert_eq!(
+            create_account_with_bucket(&store, "request-0", bucket(2, 0)).await,
+            CreateRequestOutcome::Created
+        );
+        let mut manager = store.manager.clone();
         let ttl_ms: i64 = redis::cmd("PTTL")
             .arg(CREATE_ACCOUNT_BUCKET_KEY)
             .query_async(&mut manager)
             .await
             .unwrap();
-        assert!(ttl_ms > 0 && ttl_ms <= window_ms as i64, "ttl: {ttl_ms}");
+        assert!(
+            ttl_ms > 0 && ttl_ms <= BUCKET_WINDOW_MS as i64,
+            "ttl: {ttl_ms}"
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_create_account_bucket_starts_full() {
+        let (store, _redis) = store().await;
+        let mut manager = store.manager.clone();
+
+        for (units, units_per_token, last_refill_ms) in [
+            ("nan", "10000", "0"),
+            ("-inf", "10000", "0"),
+            ("-1", "10000", "0"),
+            ("0", "0", "0"),
+            ("0", "10000", "nan"),
+            ("garbage", "10000", "0"),
+        ] {
+            let _: () = redis::cmd("HSET")
+                .arg(CREATE_ACCOUNT_BUCKET_KEY)
+                .arg("units")
+                .arg(units)
+                .arg("units_per_token")
+                .arg(units_per_token)
+                .arg("last_refill_ms")
+                .arg(last_refill_ms)
+                .query_async(&mut manager)
+                .await
+                .unwrap();
+
+            assert!(
+                store
+                    .create_account_bucket_has_token(bucket(1, 0))
+                    .await
+                    .unwrap(),
+                "bucket {units}/{units_per_token}/{last_refill_ms} should start full"
+            );
+            assert_eq!(
+                create_account_with_bucket(
+                    &store,
+                    &format!("request-{units}-{last_refill_ms}-{units_per_token}"),
+                    bucket(1, 0)
+                )
+                .await,
+                CreateRequestOutcome::Created
+            );
+        }
     }
 
     #[tokio::test]
@@ -1117,7 +1182,7 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(
-            create_account(&store, "request-4", bucket(2, 0)).await,
+            create_account_with_bucket(&store, "request-4", bucket(2, 0)).await,
             CreateRequestOutcome::Created
         );
     }
@@ -1127,11 +1192,11 @@ mod tests {
         let (store, _redis) = store().await;
 
         assert_eq!(
-            create_account(&store, "request-0", bucket(1, 0)).await,
+            create_account_with_bucket(&store, "request-0", bucket(1, 0)).await,
             CreateRequestOutcome::Created
         );
         assert_eq!(
-            create_account(&store, "request-1", bucket(1, 0)).await,
+            create_account_with_bucket(&store, "request-1", bucket(1, 0)).await,
             CreateRequestOutcome::RateLimited
         );
 
@@ -1171,7 +1236,7 @@ mod tests {
         assert!(!exists);
 
         assert_eq!(
-            create_account(&store, "request-0", bucket(1, 0)).await,
+            create_account_with_bucket(&store, "request-0", bucket(1, 0)).await,
             CreateRequestOutcome::Created
         );
     }
