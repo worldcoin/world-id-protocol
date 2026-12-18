@@ -149,18 +149,18 @@ impl CreateStrategy {
 /// A batch is all-or-nothing, so a revert does not say which request caused it. The first
 /// reverting request is the one that turns a passing prefix of the batch into a reverting one: it
 /// is found by bisecting with [`Prober::check`], rejected, and the rest is estimated again. Every
-/// probe runs the requests in their final order, so conflicts between them are caught too. When
-/// the first request reverts on its own with an error no request can cause, such as a paused
-/// registry, the whole batch fails with it instead. Requests left when the budget is spent fail
-/// as undetermined.
+/// probe runs the requests in their final order, so conflicts between them are caught too.
+///
+/// A revert with an error no single request causes, such as the signer's fee balance or
+/// allowance running short for a batch this long, or a paused registry, fails the first
+/// reverting request and every one after it, and the prefix before them is still sent. Requests
+/// left when the budget is spent fail as undetermined.
 async fn drop_reverting<E: BatcherEnvelope>(
     mut batch: Vec<E>,
     rejected: &mut Vec<RejectedRequest>,
     mut budget: ProbeBudget,
     prober: &impl Prober<E>,
 ) -> Result<Option<(Vec<E>, u64)>, alloy::contract::Error> {
-    // `batch[..passing]` passed together when last probed.
-    let mut passing = 0;
     'isolate: loop {
         if batch.is_empty() {
             return Ok(None);
@@ -170,13 +170,9 @@ async fn drop_reverting<E: BatcherEnvelope>(
             Some(Err(revert)) => revert,
             None => break,
         };
-        if passing == batch.len() {
-            // The state changed since the prefix passed.
-            passing = 0;
-        }
 
         // `batch[..passing]` passes and `batch[..hi]` reverts with `revert`.
-        let mut hi = batch.len();
+        let (mut passing, mut hi) = (0, batch.len());
         while hi - passing > 1 {
             let mid = passing + (hi - passing) / 2;
             match budget.run(prober.check(&batch[..mid])).await? {
@@ -189,15 +185,13 @@ async fn drop_reverting<E: BatcherEnvelope>(
             }
         }
 
-        let culprit = batch.remove(passing);
-        let culprit = RejectedRequest::reverted(culprit.request_id().to_owned(), revert);
-        if passing == 0 && matches!(culprit.code, GatewayErrorCode::BadRequest) {
-            rejected.extend(batch.iter().map(|e| {
+        let culprit = RejectedRequest::reverted(batch[passing].request_id().to_owned(), revert);
+        if matches!(culprit.code, GatewayErrorCode::BadRequest) {
+            rejected.extend(batch.drain(passing + 1..).map(|e| {
                 RejectedRequest::reverted(e.request_id().to_owned(), culprit.error.clone())
             }));
-            rejected.push(culprit);
-            return Ok(None);
         }
+        batch.remove(passing);
         rejected.push(culprit);
     }
 
@@ -529,7 +523,9 @@ mod tests {
         };
 
         use alloy::sol_types::SolError as _;
-        use world_id_registries::world_id::WorldIdRegistry::AuthenticatorAddressAlreadyInUse;
+        use world_id_registries::world_id::WorldIdRegistry::{
+            AuthenticatorAddressAlreadyInUse, InsufficientFunds,
+        };
 
         use super::super::*;
 
@@ -661,6 +657,21 @@ mod tests {
             assert!(kept.is_none());
             assert_eq!(rejected_ids(&rejected), IDS.into_iter().collect());
             assert_eq!(probes, 4, "one estimate and three bisection steps");
+        }
+
+        /// A fee balance that covers only part of the batch sends that part and fails the rest
+        /// with the fee revert, in one round of bisection.
+        #[tokio::test]
+        async fn fee_shortfall_sends_the_prefix_it_covers() {
+            let covers_five =
+                |ids: &[&str]| (ids.len() > 5).then(|| revert(InsufficientFunds::SELECTOR));
+            let (kept, rejected, probes) = isolate(&IDS, 64, covers_five).await;
+            assert_eq!(kept.unwrap(), ["a", "b", "c", "d", "e"]);
+            assert_eq!(rejected_ids(&rejected), HashSet::from(["f", "g", "h"]));
+            assert_eq!(
+                probes, 5,
+                "one estimate, three bisection steps, one final estimate"
+            );
         }
 
         #[tokio::test]
