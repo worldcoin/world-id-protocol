@@ -188,15 +188,33 @@ async fn drop_reverting<E: BatcherEnvelope>(
             passing = 0;
         }
 
-        // `batch[..passing]` passes and `batch[..hi]` reverts with `revert`.
+        // `batch[..passing]` passes and `batch[..hi]` reverts with `revert`. A prefix that passed
+        // in an earlier round is probed again before a request after it is blamed.
         let mut hi = batch.len();
-        while hi - passing > 1 {
-            let mid = passing + (hi - passing) / 2;
-            match budget.run(prober.check(&batch[..mid])).await? {
-                Some(Ok(())) => passing = mid,
+        let mut verified = passing == 0;
+        loop {
+            while hi - passing > 1 {
+                let mid = passing + (hi - passing) / 2;
+                match budget.run(prober.check(&batch[..mid])).await? {
+                    Some(Ok(())) => {
+                        passing = mid;
+                        verified = true;
+                    }
+                    Some(Err(error)) => {
+                        hi = mid;
+                        revert = error;
+                    }
+                    None => break 'isolate,
+                }
+            }
+            if verified {
+                break;
+            }
+            match budget.run(prober.check(&batch[..passing])).await? {
+                Some(Ok(())) => break,
                 Some(Err(error)) => {
-                    hi = mid;
-                    revert = error;
+                    (passing, hi, revert) = (0, passing, error);
+                    verified = true;
                 }
                 None => break 'isolate,
             }
@@ -722,6 +740,23 @@ mod tests {
             assert_eq!(kept.unwrap().len(), 94);
             assert_eq!(rejected_ids(&rejected), bad.iter().copied().collect());
             assert!(probes <= 40, "used {probes} probes");
+        }
+
+        /// A request in the passing prefix that starts reverting between rounds is blamed, not
+        /// the request after the prefix.
+        #[tokio::test]
+        async fn prefix_that_stops_passing_is_rechecked() {
+            let calls = AtomicUsize::new(0);
+            let (kept, rejected, _) = isolate(&IDS, 64, |ids: &[&str]| {
+                // The first round takes 4 probes; "b" reverts from then on.
+                let b_reverts = calls.fetch_add(1, Ordering::Relaxed) >= 4;
+                let bad = ids.iter().any(|id| ["f", "h"].contains(id))
+                    || (b_reverts && ids.contains(&"b"));
+                bad.then(|| revert(AuthenticatorAddressAlreadyInUse::SELECTOR))
+            })
+            .await;
+            assert_eq!(kept.unwrap(), ["a", "c", "d", "e", "g"]);
+            assert_eq!(rejected_ids(&rejected), HashSet::from(["b", "f", "h"]));
         }
 
         #[tokio::test]
