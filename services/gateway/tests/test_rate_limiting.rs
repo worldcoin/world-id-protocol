@@ -1,597 +1,258 @@
 #![cfg(feature = "integration-tests")]
 #![recursion_limit = "256"]
 
-use alloy::{
-    primitives::{Address, Signature, U256, address},
-    signers::{Signer, local::PrivateKeySigner},
-    sol_types::SolStruct,
-};
-use reqwest::{Client, StatusCode};
+use alloy::{primitives::U256, signers::local::PrivateKeySigner, sol_types::Eip712Domain};
+use reqwest::StatusCode;
+use serde::Serialize;
 use world_id_gateway::{
     BatchPolicyConfig, GatewayConfig, RegistryVersion, defaults, spawn_gateway_for_tests,
 };
-use world_id_primitives::api_types::{InsertAuthenticatorRequest, UpdateAuthenticatorRequest};
-use world_id_registries::world_id::{InsertAuthenticatorTypedData, UpdateAuthenticatorTypedData};
+use world_id_primitives::api_types::{
+    ExecuteRecoveryAgentUpdateRequest, GatewayStatusResponse, InsertAuthenticatorRequest,
+    UpdateAuthenticatorRequest,
+};
+use world_id_registries::world_id::{
+    WorldIdRegistry, domain, sign_insert_authenticator, sign_update_authenticator,
+};
 use world_id_services_common::{ProviderArgs, SignerArgs};
 use world_id_test_utils::anvil::TestAnvil;
 
-use crate::common::{GW_PRIVATE_KEY, authenticator_pubkey, start_redis, wait_http_ready};
+use crate::common::{
+    GW_PRIVATE_KEY, TestGateway, authenticator_pubkey, start_redis, wait_for_finalized,
+    wait_http_ready,
+};
 
 mod common;
 
-/// Helper to sign an InsertAuthenticator request
-#[allow(clippy::too_many_arguments)]
-async fn sign_insert_authenticator(
-    leaf_index: u64,
-    new_authenticator_address: Address,
-    pubkey_id: u8,
-    new_authenticator_pubkey: U256,
-    new_offchain_signer_commitment: U256,
-    nonce: U256,
-    signer: &PrivateKeySigner,
-    chain_id: u64,
-    verifying_contract: Address,
-) -> Signature {
-    let typed_data = InsertAuthenticatorTypedData {
-        leafIndex: leaf_index,
-        newAuthenticatorAddress: new_authenticator_address,
-        pubkeyId: pubkey_id as u32,
-        newAuthenticatorPubkey: new_authenticator_pubkey,
-        newOffchainSignerCommitment: new_offchain_signer_commitment,
-        nonce,
-    };
-
-    let domain = alloy::sol_types::eip712_domain! {
-        name: "WorldIDRegistry",
-        version: "1.0",
-        chain_id: chain_id,
-        verifying_contract: verifying_contract,
-    };
-
-    let hash = typed_data.eip712_signing_hash(&domain);
-    signer.sign_hash(&hash).await.unwrap()
-}
-
 #[tokio::test]
-async fn test_rate_limit_basic() {
-    let (redis_url, _redis_container) = start_redis().await;
+async fn test_rejected_requests_do_not_consume_quota() {
+    let gw = spawn_rate_limited_gateway(RegistryVersion::V1, 60, 2).await;
+    let mut victim = Account::create(&gw).await;
+    let attacker = PrivateKeySigner::random();
 
-    // Start Anvil
-    let anvil = TestAnvil::spawn().unwrap();
-    let deployer = anvil.signer(0).unwrap();
-    let registry_addr = anvil.deploy_world_id_registry_v2(deployer).await.unwrap();
-    let rpc_url = anvil.endpoint();
+    for _ in 0..3 {
+        let forged = victim.insert_request(&gw, &attacker, victim.nonce);
+        assert_rejected(post(&gw, "insert-authenticator", &forged).await).await;
 
-    let signer_args = SignerArgs::from_wallet(GW_PRIVATE_KEY.to_string());
-    let cfg = GatewayConfig {
-        registry_addr,
-        registry_version: RegistryVersion::V2,
-        billing_addr: None,
-        provider: ProviderArgs {
-            http: vec![rpc_url.parse().unwrap()],
-            signer: signer_args,
-            ..Default::default()
-        },
-        max_create_batch_size: 10,
-        max_ops_batch_size: 10,
-        listen_addr: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
-        redis_url: redis_url.clone(),
-        request_timeout_secs: 10,
-        rate_limit_window_secs: Some(10),
-        rate_limit_max_requests: Some(3),
-        sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
-        stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
-        stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
-        batch_policy: BatchPolicyConfig::default(),
-    };
+        let stale_nonce = victim.insert_request(&gw, &victim.signer, victim.nonce + U256::from(1));
+        assert_rejected(post(&gw, "insert-authenticator", &stale_nonce).await).await;
 
-    let _gw = spawn_gateway_for_tests(cfg).await.expect("spawn gateway");
-    let gw_addr = _gw.listen_addr;
-    let client = Client::builder().build().unwrap();
-    wait_http_ready(&client, gw_addr.port()).await;
-    let base = format!("http://{}:{}", gw_addr.ip(), gw_addr.port());
+        let premature_execute = ExecuteRecoveryAgentUpdateRequest {
+            leaf_index: victim.leaf_index,
+        };
+        assert_rejected(post(&gw, "execute-recovery-agent-update", &premature_execute).await).await;
+    }
 
-    let signer = PrivateKeySigner::random();
-    let chain_id = 31337; // Anvil default chain ID
+    for _ in 0..2 {
+        let insert = victim.insert_request(&gw, &victim.signer, victim.nonce);
+        victim
+            .submit_and_finalize(&gw, "insert-authenticator", &insert)
+            .await;
+    }
 
-    // Create requests for the same leaf_index
-    let leaf_index = 12345u64;
-
-    // Request 1 - should succeed
-    let signature1 = sign_insert_authenticator(
-        leaf_index,
-        address!("0x1111111111111111111111111111111111111111"),
-        0,
-        authenticator_pubkey(100),
-        U256::from(2),
-        U256::from(0),
-        &signer,
-        chain_id,
-        registry_addr,
-    )
-    .await;
-
-    let req1 = InsertAuthenticatorRequest {
-        leaf_index,
-        new_authenticator_address: address!("0x1111111111111111111111111111111111111111"),
-        pubkey_id: 0,
-        new_authenticator_pubkey: authenticator_pubkey(100),
-        old_offchain_signer_commitment: U256::from(1),
-        new_offchain_signer_commitment: U256::from(2),
-        signature: signature1,
-        nonce: U256::from(0),
-    };
-
-    let resp1 = client
-        .post(format!("{base}/insert-authenticator"))
-        .json(&req1)
-        .send()
-        .await
-        .unwrap();
-
-    // First request should pass rate limit (but might fail validation/simulation)
-    // We only care that it's not a 429
-    assert_ne!(
-        resp1.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "First request should not be rate limited"
-    );
-
-    // Request 2 - should succeed
-    let signature2 = sign_insert_authenticator(
-        leaf_index,
-        address!("0x2222222222222222222222222222222222222222"),
-        1,
-        authenticator_pubkey(200),
-        U256::from(3),
-        U256::from(0),
-        &signer,
-        chain_id,
-        registry_addr,
-    )
-    .await;
-
-    let req2 = InsertAuthenticatorRequest {
-        leaf_index,
-        new_authenticator_address: address!("0x2222222222222222222222222222222222222222"),
-        pubkey_id: 1,
-        new_authenticator_pubkey: authenticator_pubkey(200),
-        old_offchain_signer_commitment: U256::from(1),
-        new_offchain_signer_commitment: U256::from(3),
-        signature: signature2,
-        nonce: U256::from(0),
-    };
-
-    let resp2 = client
-        .post(format!("{base}/insert-authenticator"))
-        .json(&req2)
-        .send()
-        .await
-        .unwrap();
-
-    assert_ne!(
-        resp2.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "Second request should not be rate limited"
-    );
-
-    // Request 3 - should succeed
-    let signature3 = sign_insert_authenticator(
-        leaf_index,
-        address!("0x3333333333333333333333333333333333333333"),
-        2,
-        authenticator_pubkey(300),
-        U256::from(4),
-        U256::from(0),
-        &signer,
-        chain_id,
-        registry_addr,
-    )
-    .await;
-
-    let req3 = InsertAuthenticatorRequest {
-        leaf_index,
-        new_authenticator_address: address!("0x3333333333333333333333333333333333333333"),
-        pubkey_id: 2,
-        new_authenticator_pubkey: authenticator_pubkey(300),
-        old_offchain_signer_commitment: U256::from(1),
-        new_offchain_signer_commitment: U256::from(4),
-        signature: signature3,
-        nonce: U256::from(0),
-    };
-
-    let resp3 = client
-        .post(format!("{base}/insert-authenticator"))
-        .json(&req3)
-        .send()
-        .await
-        .unwrap();
-
-    assert_ne!(
-        resp3.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "Third request should not be rate limited"
-    );
-
-    // Request 4 - should be rate limited (exceeds limit of 3)
-    let signature4 = sign_insert_authenticator(
-        leaf_index,
-        address!("0x4444444444444444444444444444444444444444"),
-        3,
-        authenticator_pubkey(400),
-        U256::from(5),
-        U256::from(0),
-        &signer,
-        chain_id,
-        registry_addr,
-    )
-    .await;
-
-    let req4 = InsertAuthenticatorRequest {
-        leaf_index,
-        new_authenticator_address: address!("0x4444444444444444444444444444444444444444"),
-        pubkey_id: 3,
-        new_authenticator_pubkey: authenticator_pubkey(400),
-        old_offchain_signer_commitment: U256::from(1),
-        new_offchain_signer_commitment: U256::from(5),
-        signature: signature4,
-        nonce: U256::from(0),
-    };
-
-    let resp4 = client
-        .post(format!("{base}/insert-authenticator"))
-        .json(&req4)
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(
-        resp4.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "Fourth request should be rate limited"
-    );
-
-    let error_body: serde_json::Value = resp4.json().await.unwrap();
-    assert_eq!(error_body["code"], "rate_limit_exceeded");
+    let update = victim.update_request(&gw);
+    let resp = post(&gw, "update-authenticator", &update).await;
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["code"], "rate_limit_exceeded");
     assert!(
-        error_body["message"]
+        body["message"]
             .as_str()
             .unwrap()
-            .contains("maximum 3 requests per 10 seconds")
+            .contains("maximum 2 requests per 60 seconds")
     );
 }
 
 #[tokio::test]
-async fn test_rate_limit_different_leaf_indexes() {
-    let (redis_url, _redis_container) = start_redis().await;
+async fn test_rate_limit_is_per_leaf_index() {
+    let gw = spawn_rate_limited_gateway(RegistryVersion::V2, 60, 1).await;
+    let mut first = Account::create(&gw).await;
+    let mut second = Account::create(&gw).await;
 
-    // Start Anvil
-    let anvil = TestAnvil::spawn().unwrap();
-    let deployer = anvil.signer(0).unwrap();
-    let registry_addr = anvil.deploy_world_id_registry_v2(deployer).await.unwrap();
-    let rpc_url = anvil.endpoint();
-
-    let signer_args = SignerArgs::from_wallet(GW_PRIVATE_KEY.to_string());
-    let cfg = GatewayConfig {
-        registry_addr,
-        registry_version: RegistryVersion::V2,
-        billing_addr: None,
-        provider: ProviderArgs {
-            http: vec![rpc_url.parse().unwrap()],
-            signer: signer_args,
-            ..Default::default()
-        },
-        max_create_batch_size: 10,
-        max_ops_batch_size: 10,
-        listen_addr: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
-        redis_url: redis_url.clone(),
-        request_timeout_secs: 10,
-        rate_limit_window_secs: Some(10),
-        rate_limit_max_requests: Some(2),
-        sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
-        stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
-        stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
-        batch_policy: BatchPolicyConfig::default(),
-    };
-
-    let _gw = spawn_gateway_for_tests(cfg).await.expect("spawn gateway");
-    let gw_addr = _gw.listen_addr;
-    let client = Client::builder().build().unwrap();
-    wait_http_ready(&client, gw_addr.port()).await;
-    let base = format!("http://{}:{}", gw_addr.ip(), gw_addr.port());
-
-    let signer = PrivateKeySigner::random();
-    let chain_id = 31337;
-
-    // Send 2 requests for leaf_index 1000
-    for i in 0..2u32 {
-        let signature = sign_insert_authenticator(
-            1000,
-            Address::from([i as u8; 20]),
-            i as u8,
-            authenticator_pubkey(100 + i),
-            U256::from(2 + i as u64),
-            U256::from(0),
-            &signer,
-            chain_id,
-            registry_addr,
-        )
+    let insert = first.insert_request(&gw, &first.signer, first.nonce);
+    first
+        .submit_and_finalize(&gw, "insert-authenticator", &insert)
         .await;
 
-        let req = InsertAuthenticatorRequest {
-            leaf_index: 1000,
-            new_authenticator_address: Address::from([i as u8; 20]),
-            pubkey_id: i,
-            new_authenticator_pubkey: authenticator_pubkey(100 + i),
-            old_offchain_signer_commitment: U256::from(1),
-            new_offchain_signer_commitment: U256::from(2 + i as u64),
-            signature,
-            nonce: U256::from(0),
-        };
+    let insert = first.insert_request(&gw, &first.signer, first.nonce);
+    let resp = post(&gw, "insert-authenticator", &insert).await;
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
 
-        let resp = client
-            .post(format!("{base}/insert-authenticator"))
-            .json(&req)
-            .send()
-            .await
-            .unwrap();
-
-        assert_ne!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
-    }
-
-    // Send 2 requests for leaf_index 2000 (different leaf_index)
-    for i in 0..2u32 {
-        let signature = sign_insert_authenticator(
-            2000,
-            Address::from([10 + i as u8; 20]),
-            i as u8,
-            authenticator_pubkey(200 + i),
-            U256::from(3 + i as u64),
-            U256::from(0),
-            &signer,
-            chain_id,
-            registry_addr,
-        )
+    let insert = second.insert_request(&gw, &second.signer, second.nonce);
+    second
+        .submit_and_finalize(&gw, "insert-authenticator", &insert)
         .await;
-
-        let req = InsertAuthenticatorRequest {
-            leaf_index: 2000,
-            new_authenticator_address: Address::from([10 + i as u8; 20]),
-            pubkey_id: i,
-            new_authenticator_pubkey: authenticator_pubkey(200 + i),
-            old_offchain_signer_commitment: U256::from(1),
-            new_offchain_signer_commitment: U256::from(3 + i as u64),
-            signature,
-            nonce: U256::from(0),
-        };
-
-        let resp = client
-            .post(format!("{base}/insert-authenticator"))
-            .json(&req)
-            .send()
-            .await
-            .unwrap();
-
-        // Should not be rate limited because it's a different leaf_index
-        assert_ne!(
-            resp.status(),
-            StatusCode::TOO_MANY_REQUESTS,
-            "Different leaf_index should have separate rate limit"
-        );
-    }
-
-    // Now send one more to leaf_index 1000 - should be rate limited
-    let signature_extra = sign_insert_authenticator(
-        1000,
-        address!("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        5,
-        authenticator_pubkey(500),
-        U256::from(10),
-        U256::from(0),
-        &signer,
-        chain_id,
-        registry_addr,
-    )
-    .await;
-
-    let req = InsertAuthenticatorRequest {
-        leaf_index: 1000,
-        new_authenticator_address: address!("0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
-        pubkey_id: 5,
-        new_authenticator_pubkey: authenticator_pubkey(500),
-        old_offchain_signer_commitment: U256::from(1),
-        new_offchain_signer_commitment: U256::from(10),
-        signature: signature_extra,
-        nonce: U256::from(0),
-    };
-
-    let resp = client
-        .post(format!("{base}/insert-authenticator"))
-        .json(&req)
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(
-        resp.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "Third request for leaf_index 1000 should be rate limited"
-    );
 }
 
-#[tokio::test]
-async fn test_rate_limit_sliding_window() {
-    let (redis_url, _redis_container) = start_redis().await;
+/// An account created through the gateway, tracking the state its next valid request needs.
+struct Account {
+    signer: PrivateKeySigner,
+    leaf_index: u64,
+    nonce: U256,
+    offchain_signer_commitment: U256,
+    next_pubkey_id: u32,
+}
 
-    // Start Anvil
-    let anvil = TestAnvil::spawn().unwrap();
-    let deployer = anvil.signer(0).unwrap();
-    let registry_addr = anvil.deploy_world_id_registry_v2(deployer).await.unwrap();
-    let rpc_url = anvil.endpoint();
+impl Account {
+    async fn create(gw: &TestGateway) -> Self {
+        let signer = PrivateKeySigner::random();
+        let provider = alloy::providers::ProviderBuilder::new()
+            .connect_http(gw.rpc_url.parse().expect("invalid anvil endpoint url"));
+        let registry = WorldIdRegistry::new(gw.registry_addr, provider);
+        let leaf_index = registry.getNextLeafIndex().call().await.unwrap();
 
-    let signer_args = SignerArgs::from_wallet(GW_PRIVATE_KEY.to_string());
-    let cfg = GatewayConfig {
-        registry_addr,
-        registry_version: RegistryVersion::V2,
-        billing_addr: None,
-        provider: ProviderArgs {
-            http: vec![rpc_url.parse().unwrap()],
-            signer: signer_args,
-            ..Default::default()
-        },
-        max_create_batch_size: 10,
-        max_ops_batch_size: 10,
-        listen_addr: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
-        redis_url: redis_url.clone(),
-        request_timeout_secs: 10,
-        rate_limit_window_secs: Some(3),
-        rate_limit_max_requests: Some(2),
-        sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
-        stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
-        stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
-        batch_policy: BatchPolicyConfig::default(),
-    };
+        let body = serde_json::json!({
+            "recovery_address": signer.address().to_string(),
+            "authenticator_addresses": [signer.address().to_string()],
+            "authenticator_pubkeys": [authenticator_pubkey(100).to_string()],
+            "offchain_signer_commitment": "0x1",
+        });
+        let resp = post(gw, "create-account", &body).await;
+        assert_eq!(resp.status(), StatusCode::OK, "create-account failed");
+        let accepted: GatewayStatusResponse = resp.json().await.unwrap();
+        wait_for_finalized(&gw.client, &gw.base_url, &accepted.request_id).await;
 
-    let _gw = spawn_gateway_for_tests(cfg).await.expect("spawn gateway");
-    let gw_addr = _gw.listen_addr;
-    let client = Client::builder().build().unwrap();
-    wait_http_ready(&client, gw_addr.port()).await;
-    let base = format!("http://{}:{}", gw_addr.ip(), gw_addr.port());
-
-    let signer = PrivateKeySigner::random();
-    let chain_id = 31337;
-    let leaf_index = 5000u64;
-
-    // Send 2 requests (fill the quota)
-    for i in 0..2u32 {
-        let signature = sign_insert_authenticator(
+        Self {
+            signer,
             leaf_index,
-            Address::from([i as u8; 20]),
-            i as u8,
-            authenticator_pubkey(100 + i),
-            U256::from(2 + i as u64),
-            U256::from(0),
-            &signer,
-            chain_id,
-            registry_addr,
-        )
-        .await;
-
-        let req = InsertAuthenticatorRequest {
-            leaf_index,
-            new_authenticator_address: Address::from([i as u8; 20]),
-            pubkey_id: i,
-            new_authenticator_pubkey: authenticator_pubkey(100 + i),
-            old_offchain_signer_commitment: U256::from(1),
-            new_offchain_signer_commitment: U256::from(2 + i as u64),
-            signature,
-            nonce: U256::from(0),
-        };
-
-        let resp = client
-            .post(format!("{base}/insert-authenticator"))
-            .json(&req)
-            .send()
-            .await
-            .unwrap();
-
-        assert_ne!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+            nonce: U256::ZERO,
+            offchain_signer_commitment: U256::from(1),
+            next_pubkey_id: 1,
+        }
     }
 
-    // Third request should be rate limited
-    let signature3 = sign_insert_authenticator(
-        leaf_index,
-        address!("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
-        3,
-        authenticator_pubkey(300),
-        U256::from(5),
-        U256::from(0),
-        &signer,
-        chain_id,
-        registry_addr,
-    )
-    .await;
-
-    let req3 = InsertAuthenticatorRequest {
-        leaf_index,
-        new_authenticator_address: address!("0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
-        pubkey_id: 3,
-        new_authenticator_pubkey: authenticator_pubkey(300),
-        old_offchain_signer_commitment: U256::from(1),
-        new_offchain_signer_commitment: U256::from(5),
-        signature: signature3,
-        nonce: U256::from(0),
-    };
-
-    let resp3 = client
-        .post(format!("{base}/insert-authenticator"))
-        .json(&req3)
-        .send()
-        .await
+    fn insert_request(
+        &self,
+        gw: &TestGateway,
+        signer: &PrivateKeySigner,
+        nonce: U256,
+    ) -> InsertAuthenticatorRequest {
+        let new_authenticator_address = PrivateKeySigner::random().address();
+        let new_authenticator_pubkey = authenticator_pubkey(100 + self.next_pubkey_id);
+        let new_offchain_signer_commitment = self.offchain_signer_commitment + U256::from(1);
+        let signature = sign_insert_authenticator(
+            signer,
+            self.leaf_index,
+            new_authenticator_address,
+            self.next_pubkey_id,
+            new_authenticator_pubkey,
+            new_offchain_signer_commitment,
+            nonce,
+            &registry_domain(gw),
+        )
         .unwrap();
 
-    assert_eq!(resp3.status(), StatusCode::TOO_MANY_REQUESTS);
+        InsertAuthenticatorRequest {
+            leaf_index: self.leaf_index,
+            new_authenticator_address,
+            pubkey_id: self.next_pubkey_id,
+            new_authenticator_pubkey,
+            old_offchain_signer_commitment: self.offchain_signer_commitment,
+            new_offchain_signer_commitment,
+            signature,
+            nonce,
+        }
+    }
 
-    // Wait for the window to expire (3 seconds + buffer)
-    tokio::time::sleep(tokio::time::Duration::from_secs(4)).await;
-
-    // Now the request should succeed (old entries removed from window)
-    let signature4 = sign_insert_authenticator(
-        leaf_index,
-        address!("0xcccccccccccccccccccccccccccccccccccccccc"),
-        4,
-        authenticator_pubkey(400),
-        U256::from(6),
-        U256::from(0),
-        &signer,
-        chain_id,
-        registry_addr,
-    )
-    .await;
-
-    let req4 = InsertAuthenticatorRequest {
-        leaf_index,
-        new_authenticator_address: address!("0xcccccccccccccccccccccccccccccccccccccccc"),
-        pubkey_id: 4,
-        new_authenticator_pubkey: authenticator_pubkey(400),
-        old_offchain_signer_commitment: U256::from(1),
-        new_offchain_signer_commitment: U256::from(6),
-        signature: signature4,
-        nonce: U256::from(0),
-    };
-
-    let resp4 = client
-        .post(format!("{base}/insert-authenticator"))
-        .json(&req4)
-        .send()
-        .await
+    /// Replaces the account's original authenticator (pubkey slot 0) with a fresh one.
+    fn update_request(&self, gw: &TestGateway) -> UpdateAuthenticatorRequest {
+        let new_authenticator_address = PrivateKeySigner::random().address();
+        let new_authenticator_pubkey = authenticator_pubkey(1000);
+        let new_offchain_signer_commitment = self.offchain_signer_commitment + U256::from(1);
+        let signature = sign_update_authenticator(
+            &self.signer,
+            self.leaf_index,
+            self.signer.address(),
+            new_authenticator_address,
+            0,
+            new_authenticator_pubkey,
+            new_offchain_signer_commitment,
+            self.nonce,
+            &registry_domain(gw),
+        )
         .unwrap();
 
-    assert_ne!(
-        resp4.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "After window expiration, requests should be allowed again"
+        UpdateAuthenticatorRequest {
+            leaf_index: self.leaf_index,
+            old_authenticator_address: self.signer.address(),
+            new_authenticator_address,
+            pubkey_id: 0,
+            new_authenticator_pubkey,
+            old_offchain_signer_commitment: self.offchain_signer_commitment,
+            new_offchain_signer_commitment,
+            signature,
+            nonce: self.nonce,
+        }
+    }
+
+    /// Submits a request built from the account's current state, waits for it to land, and
+    /// advances that state.
+    async fn submit_and_finalize(&mut self, gw: &TestGateway, path: &str, body: &impl Serialize) {
+        let resp = post(gw, path, body).await;
+        if resp.status() != StatusCode::OK {
+            panic!(
+                "{path} failed: status={}, body={}",
+                resp.status(),
+                resp.text().await.unwrap_or_default()
+            );
+        }
+        let accepted: GatewayStatusResponse = resp.json().await.unwrap();
+        wait_for_finalized(&gw.client, &gw.base_url, &accepted.request_id).await;
+
+        self.nonce += U256::from(1);
+        self.offchain_signer_commitment += U256::from(1);
+        self.next_pubkey_id += 1;
+    }
+}
+
+fn registry_domain(gw: &TestGateway) -> Eip712Domain {
+    domain(gw.chain_id, gw.registry_addr)
+}
+
+async fn post(gw: &TestGateway, path: &str, body: &impl Serialize) -> reqwest::Response {
+    gw.client
+        .post(format!("{}/{path}", gw.base_url))
+        .json(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn assert_rejected(resp: reqwest::Response) {
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "unexpected response: {body}"
     );
 }
 
-#[tokio::test]
-async fn test_rate_limit_multiple_endpoints() {
-    let (redis_url, _redis_container) = start_redis().await;
-
-    // Start Anvil
-    let anvil = TestAnvil::spawn().unwrap();
+async fn spawn_rate_limited_gateway(
+    registry_version: RegistryVersion,
+    window_secs: u64,
+    max_requests: u64,
+) -> TestGateway {
+    let anvil = TestAnvil::spawn_with_multicall3()
+        .await
+        .expect("failed to spawn anvil with Multicall3");
     let deployer = anvil.signer(0).unwrap();
-    let registry_addr = anvil.deploy_world_id_registry_v2(deployer).await.unwrap();
-    let rpc_url = anvil.endpoint();
+    let registry_addr = match registry_version {
+        RegistryVersion::V1 => anvil.deploy_world_id_registry(deployer).await,
+        RegistryVersion::V2 => anvil.deploy_world_id_registry_v2(deployer).await,
+    }
+    .unwrap();
+    let rpc_url = anvil.endpoint().to_string();
+    let chain_id = anvil.instance.chain_id();
+    let (redis_url, redis) = start_redis().await;
 
-    let signer_args = SignerArgs::from_wallet(GW_PRIVATE_KEY.to_string());
     let cfg = GatewayConfig {
         registry_addr,
-        registry_version: RegistryVersion::V2,
+        registry_version,
         billing_addr: None,
         provider: ProviderArgs {
             http: vec![rpc_url.parse().unwrap()],
-            signer: signer_args,
+            signer: SignerArgs::from_wallet(GW_PRIVATE_KEY.to_string()),
             ..Default::default()
         },
         max_create_batch_size: 10,
@@ -599,165 +260,27 @@ async fn test_rate_limit_multiple_endpoints() {
         listen_addr: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
         redis_url: redis_url.clone(),
         request_timeout_secs: 10,
-        rate_limit_window_secs: Some(10),
-        rate_limit_max_requests: Some(3),
+        rate_limit_window_secs: Some(window_secs),
+        rate_limit_max_requests: Some(max_requests),
         sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
         stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
         stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
         batch_policy: BatchPolicyConfig::default(),
     };
+    let handle = spawn_gateway_for_tests(cfg).await.expect("spawn gateway");
+    let client = reqwest::Client::new();
+    wait_http_ready(&client, handle.listen_addr.port()).await;
 
-    let _gw = spawn_gateway_for_tests(cfg).await.expect("spawn gateway");
-    let gw_addr = _gw.listen_addr;
-    let client = Client::builder().build().unwrap();
-    wait_http_ready(&client, gw_addr.port()).await;
-    let base = format!("http://{}:{}", gw_addr.ip(), gw_addr.port());
-
-    let signer = PrivateKeySigner::random();
-    let chain_id = 31337;
-    let leaf_index = 7000u64;
-
-    // Send insert request
-    let insert_signature = sign_insert_authenticator(
-        leaf_index,
-        address!("0x1111111111111111111111111111111111111111"),
-        0,
-        authenticator_pubkey(100),
-        U256::from(2),
-        U256::from(0),
-        &signer,
-        chain_id,
+    TestGateway {
+        client,
+        base_url: format!("http://{}", handle.listen_addr),
         registry_addr,
-    )
-    .await;
-
-    let insert_req = InsertAuthenticatorRequest {
-        leaf_index,
-        new_authenticator_address: address!("0x1111111111111111111111111111111111111111"),
-        pubkey_id: 0,
-        new_authenticator_pubkey: authenticator_pubkey(100),
-        old_offchain_signer_commitment: U256::from(1),
-        new_offchain_signer_commitment: U256::from(2),
-        signature: insert_signature,
-        nonce: U256::from(0),
-    };
-
-    let resp1 = client
-        .post(format!("{base}/insert-authenticator"))
-        .json(&insert_req)
-        .send()
-        .await
-        .unwrap();
-    assert_ne!(resp1.status(), StatusCode::TOO_MANY_REQUESTS);
-
-    // Send update request for same leaf_index
-    let update_req = UpdateAuthenticatorRequest {
-        leaf_index,
-        old_authenticator_address: address!("0x2222222222222222222222222222222222222222"),
-        new_authenticator_address: address!("0x3333333333333333333333333333333333333333"),
-        pubkey_id: 1,
-        new_authenticator_pubkey: authenticator_pubkey(200),
-        old_offchain_signer_commitment: U256::from(1),
-        new_offchain_signer_commitment: U256::from(3),
-        signature: {
-            let typed_data = UpdateAuthenticatorTypedData {
-                leafIndex: leaf_index,
-                oldAuthenticatorAddress: address!("0x2222222222222222222222222222222222222222"),
-                newAuthenticatorAddress: address!("0x3333333333333333333333333333333333333333"),
-                pubkeyId: 1,
-                newAuthenticatorPubkey: authenticator_pubkey(200),
-                newOffchainSignerCommitment: U256::from(3),
-                nonce: U256::from(0),
-            };
-            let domain = alloy::sol_types::eip712_domain! {
-                name: "WorldIDRegistry",
-                version: "1.0",
-                chain_id: chain_id,
-                verifying_contract: registry_addr,
-            };
-            let hash = typed_data.eip712_signing_hash(&domain);
-
-            signer.sign_hash(&hash).await.unwrap()
-        },
-        nonce: U256::from(0),
-    };
-
-    let resp2 = client
-        .post(format!("{base}/update-authenticator"))
-        .json(&update_req)
-        .send()
-        .await
-        .unwrap();
-    assert_ne!(resp2.status(), StatusCode::TOO_MANY_REQUESTS);
-
-    // Send another insert request for same leaf_index
-    let insert_signature2 = sign_insert_authenticator(
-        leaf_index,
-        address!("0x4444444444444444444444444444444444444444"),
-        2,
-        authenticator_pubkey(300),
-        U256::from(4),
-        U256::from(0),
-        &signer,
+        rpc_url,
         chain_id,
-        registry_addr,
-    )
-    .await;
-
-    let insert_req2 = InsertAuthenticatorRequest {
-        leaf_index,
-        new_authenticator_address: address!("0x4444444444444444444444444444444444444444"),
-        pubkey_id: 2,
-        new_authenticator_pubkey: authenticator_pubkey(300),
-        old_offchain_signer_commitment: U256::from(1),
-        new_offchain_signer_commitment: U256::from(4),
-        signature: insert_signature2,
-        nonce: U256::from(0),
-    };
-
-    let resp3 = client
-        .post(format!("{base}/insert-authenticator"))
-        .json(&insert_req2)
-        .send()
-        .await
-        .unwrap();
-    assert_ne!(resp3.status(), StatusCode::TOO_MANY_REQUESTS);
-
-    // Fourth request (any endpoint) should be rate limited
-    let insert_signature3 = sign_insert_authenticator(
-        leaf_index,
-        address!("0x5555555555555555555555555555555555555555"),
-        3,
-        authenticator_pubkey(400),
-        U256::from(5),
-        U256::from(0),
-        &signer,
-        chain_id,
-        registry_addr,
-    )
-    .await;
-
-    let insert_req3 = InsertAuthenticatorRequest {
-        leaf_index,
-        new_authenticator_address: address!("0x5555555555555555555555555555555555555555"),
-        pubkey_id: 3,
-        new_authenticator_pubkey: authenticator_pubkey(400),
-        old_offchain_signer_commitment: U256::from(1),
-        new_offchain_signer_commitment: U256::from(5),
-        signature: insert_signature3,
-        nonce: U256::from(0),
-    };
-
-    let resp4 = client
-        .post(format!("{base}/insert-authenticator"))
-        .json(&insert_req3)
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(
-        resp4.status(),
-        StatusCode::TOO_MANY_REQUESTS,
-        "Rate limit should apply across all endpoints for the same leaf_index"
-    );
+        redis_url,
+        billing_addr: None,
+        _handle: handle,
+        _anvil: anvil,
+        _redis: redis,
+    }
 }
