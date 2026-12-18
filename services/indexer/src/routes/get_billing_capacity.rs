@@ -1,11 +1,10 @@
-use alloy::providers::Provider as _;
+use alloy::{eips::BlockNumberOrTag, providers::Provider as _};
 use axum::{
     Json,
     extract::{Query, State},
 };
-use world_id_primitives::{
-    api_types::{IndexerBillingCapacityQuery, IndexerBillingCapacityResponse, IndexerErrorCode},
-    billing::is_canonical_period_start,
+use world_id_primitives::api_types::{
+    IndexerBillingCapacityQuery, IndexerBillingCapacityResponse, IndexerErrorCode,
 };
 use world_id_registries::world_id_billing::WorldIdBilling;
 
@@ -14,9 +13,8 @@ use crate::{config::AppState, error::IndexerErrorResponse};
 /// Billing capacity
 ///
 /// Returns an RP's purchased capacity and registration count in one billing period, read live
-/// from the WIP-107 Billing Contract's `getPeriodCapacity` at the latest block. Authenticators read
-/// it to choose the period they register in, since one RP request authorizes a single billing
-/// query (WIP-107 §4.6).
+/// from the WIP-107 Billing Contract's `getPeriodCapacity` at the latest block.
+/// Historical starts retain their purchased capacity.
 ///
 /// Unlike `/billing/billed-rps`, this endpoint does not depend on the event sync.
 #[utoipa::path(
@@ -25,7 +23,7 @@ use crate::{config::AppState, error::IndexerErrorResponse};
     params(IndexerBillingCapacityQuery),
     responses(
         (status = 200, body = IndexerBillingCapacityResponse),
-        (status = 400, description = "`period_start` is not 00:00:00 AoE on a month's first day (`invalid_billing_period`)", body = crate::error::IndexerErrorBody),
+        (status = 400, description = "Unknown RP period start (`invalid_billing_period`)", body = crate::error::IndexerErrorBody),
         (status = 404, description = "This indexer does not index a Billing Contract", body = crate::error::IndexerErrorBody),
     ),
     tag = "indexer"
@@ -37,13 +35,10 @@ pub(crate) async fn handler(
     let Some(billing) = state.billing else {
         return Err(IndexerErrorResponse::not_found());
     };
-    if !is_canonical_period_start(query.period_start) {
+    if query.period_start == 0 {
         return Err(IndexerErrorResponse::bad_request(
             IndexerErrorCode::InvalidBillingPeriod,
-            format!(
-                "{} is not 00:00:00 AoE on a month's first day",
-                query.period_start
-            ),
+            "period_start must be nonzero".to_owned(),
         ));
     }
 
@@ -59,15 +54,39 @@ pub(crate) async fn handler(
         );
         IndexerErrorResponse::internal_server_error()
     };
-    let (chain_id, block_number) =
-        tokio::try_join!(provider.get_chain_id(), provider.get_block_number())
-            .map_err(|error| rpc_failed(&error, "chain_state"))?;
-    let capacity = WorldIdBilling::new(billing.address, provider)
-        .getPeriodCapacity(query.rp_id.into_inner(), query.period_start)
-        .block(block_number.into())
+    let (chain_id, head) = tokio::try_join!(
+        provider.get_chain_id(),
+        provider.get_block_by_number(BlockNumberOrTag::Latest)
+    )
+    .map_err(|error| rpc_failed(&error, "chain_state"))?;
+    let head = head
+        .ok_or_else(IndexerErrorResponse::internal_server_error)?
+        .header;
+    let block_number = head.number;
+    let contract = WorldIdBilling::new(billing.address, provider);
+    let at = head.hash.into();
+    let rp = query.rp_id.into_inner();
+    let capacity = contract
+        .getPeriodCapacity(rp, query.period_start)
+        .block(at)
         .call()
         .await
         .map_err(|error| rpc_failed(&error, "get_period_capacity"))?;
+    // A paid historical start is a valid key even after a schedule change.
+    if capacity.capacity.is_zero() {
+        let periods = contract
+            .getBillingPeriods(rp)
+            .block(at)
+            .call()
+            .await
+            .map_err(|error| rpc_failed(&error, "get_billing_periods"))?;
+        if query.period_start != periods.current.start && query.period_start != periods.next.start {
+            return Err(IndexerErrorResponse::bad_request(
+                IndexerErrorCode::InvalidBillingPeriod,
+                "unknown period for this RP".to_owned(),
+            ));
+        }
+    }
 
     let count = |value: alloy::primitives::U256, field: &str| {
         u64::try_from(value).map_err(|error| rpc_failed(&error, field))

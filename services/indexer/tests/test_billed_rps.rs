@@ -8,14 +8,16 @@ use std::time::Duration;
 
 use alloy::{
     primitives::Address,
-    providers::{DynProvider, Provider as _},
+    providers::{DynProvider, Provider as _, ext::AnvilApi as _},
 };
 use http::StatusCode;
 use world_id_indexer::config::{
     BillingConfig, Environment, GlobalConfig, HttpConfig, IndexerConfig, RunMode, TreeCacheConfig,
 };
 use world_id_primitives::{
-    api_types::{IndexerBilledRpsResponse, IndexerBillingCapacityResponse},
+    api_types::{
+        IndexerBilledRpsResponse, IndexerBillingCapacityResponse, IndexerBillingPeriodsResponse,
+    },
     rp::RpId,
 };
 use world_id_services_common::ProviderArgs;
@@ -346,20 +348,44 @@ async fn test_billed_rps_unavailable_before_a_current_sync() {
 async fn test_billing_capacity_reads_the_billing_contract() {
     let setup = TestSetup::new().await;
     let deployer = setup._anvil.signer(0).unwrap();
-    let billing = setup
-        ._anvil
-        .deploy_world_id_billing(deployer, setup.verifier_address, setup.registry_address)
+    let anvil = &setup._anvil;
+    let keys = anvil
+        .deploy_mock_oprf_key_registry(deployer.clone())
         .await
-        .expect("failed to deploy WorldIDBilling")
+        .unwrap();
+    let registry = anvil
+        .deploy_rp_registry(deployer.clone(), keys)
+        .await
+        .unwrap();
+    let billing = anvil
+        .deploy_world_id_billing(deployer.clone(), setup.verifier_address, registry)
+        .await
+        .unwrap()
         .billing;
     let provider = setup.provider();
     let chain_id = provider.get_chain_id().await.unwrap();
-    let head = provider
-        .get_block_by_number(alloy::eips::BlockNumberOrTag::Latest)
+    for id in [7, 8] {
+        anvil
+            .register_rp(
+                registry,
+                deployer.clone(),
+                RpId::new(id),
+                deployer.address(),
+                deployer.address(),
+                format!("rp{id}.test"),
+            )
+            .await
+            .unwrap();
+        anvil
+            .set_billing_anniversary(deployer.clone(), billing, RpId::new(id), 10, 14 * 60 * 60)
+            .await
+            .unwrap();
+    }
+    let period_start = anvil
+        .set_billing_anniversary(deployer, billing, RpId::new(7), 20, 3600)
         .await
         .unwrap()
-        .unwrap();
-    let period_start = world_id_primitives::billing::period_start(head.header.timestamp).unwrap();
+        .start;
     // Buying capacity needs an RP with an OPRF key, which this setup does not deploy.
     set_period_capacity(&provider, billing, 7, period_start, 3, 1).await;
 
@@ -381,6 +407,23 @@ async fn test_billing_capacity_reads_the_billing_contract() {
         ))
     };
 
+    let body = reqwest::get(format!(
+        "http://127.0.0.1:8124/billing/periods?rp_id={}",
+        RpId::new(7)
+    ))
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json::<IndexerBillingPeriodsResponse>()
+    .await
+    .unwrap();
+    let schedule = body.schedule.unwrap();
+    assert_eq!(schedule.current.start, period_start);
+    assert_eq!(schedule.current.end, schedule.next.start);
+    assert_eq!(schedule.pending.unwrap().day, 20);
+    assert_eq!(schedule.active.day, 10);
+    assert_eq!(schedule.active.seconds_utc, 14 * 60 * 60);
     let resp = capacity(7, period_start).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body: IndexerBillingCapacityResponse = resp.json().await.unwrap();
@@ -401,10 +444,30 @@ async fn test_billing_capacity_reads_the_billing_contract() {
     assert_eq!((body.capacity, body.registered_count), (0, 0));
     assert!(!body.has_capacity_left());
 
+    let next = capacity(7, schedule.next.start).await.unwrap();
+    assert_eq!(next.status(), StatusCode::OK);
+    let next: IndexerBillingCapacityResponse = next.json().await.unwrap();
+    assert_eq!((next.capacity, next.registered_count), (0, 0));
+
     let resp = capacity(7, period_start + 1).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let json: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(json["code"].as_str().unwrap(), "invalid_billing_period");
+
+    // Paid history stays queryable after renewal. An unpaid old start is no longer a valid key.
+    provider
+        .anvil_set_next_block_timestamp(schedule.current.end)
+        .await
+        .unwrap();
+    provider.anvil_mine(Some(1), None).await.unwrap();
+    let paid = capacity(7, period_start).await.unwrap();
+    assert_eq!(paid.status(), StatusCode::OK);
+    let paid: IndexerBillingCapacityResponse = paid.json().await.unwrap();
+    assert_eq!((paid.capacity, paid.registered_count), (3, 1));
+    assert_eq!(
+        capacity(8, period_start).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
 
     indexer_task.abort();
 }
