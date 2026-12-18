@@ -518,6 +518,19 @@ pub struct IndexerSignatureNonceResponse {
     pub signature_nonce: U256,
 }
 
+/// Response containing the recovery nonce from the indexer.
+#[derive(Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct IndexerRecoveryNonceResponse {
+    /// The nonce to sign a `RecoverAccount` authorization with: the exclusive Unix deadline in the
+    /// upper 64 bits and the account's recovery sequence in the lower 192 bits.
+    ///
+    /// Serialized as a canonical `0x`-prefixed hex string.
+    #[serde(with = "hex_u256")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, format = "hex", example = "0x0"))]
+    pub recovery_nonce: U256,
+}
+
 /// The RPs a WIP-107 Billing Contract bills, as of `block_number`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]

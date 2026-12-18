@@ -31,7 +31,7 @@ pub(crate) async fn initiate_recovery_agent_update(
             .submit(&state.ctx)
             .await
             .map(|r| Json(r.into_response())),
-        RegistryVersion::V2 => UpdateRecoveryAgentV2Request(payload)
+        RegistryVersion::V2 | RegistryVersion::V3 => UpdateRecoveryAgentV2Request(payload)
             .into_request_with_rate_limit(id, &state.ctx)
             .await?
             .submit(&state.ctx)

@@ -77,20 +77,25 @@ static CREATE_REQUEST_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
         local request_key = KEYS[1]
         local pending_set_key = KEYS[2]
         local bucket_key = KEYS[3]
-        local inflight_keys = { unpack(KEYS, 4) }
 
         local payload = ARGV[1]
         local requests_ttl = tonumber(ARGV[2])
         local request_id = ARGV[3]
         local inflight_ttl = tonumber(ARGV[4])
-        local limited = ARGV[5] ~= nil
-        local capacity = tonumber(ARGV[5])
-        local window_ms = tonumber(ARGV[6])
-        local now_ms = tonumber(ARGV[7])
+        local held_count = tonumber(ARGV[5])
+        local limited = ARGV[6] ~= nil
+        local capacity = tonumber(ARGV[6])
+        local window_ms = tonumber(ARGV[7])
+        local now_ms = tonumber(ARGV[8])
 
-        for _, inflight_key in ipairs(inflight_keys) do
-            if redis.call('EXISTS', inflight_key) == 1 then
-                return { 'duplicate_inflight', inflight_key }
+        local inflight_keys = {}
+        for i = 4, 3 + held_count do
+            table.insert(inflight_keys, KEYS[i])
+        end
+
+        for i = 4, #KEYS do
+            if redis.call('EXISTS', KEYS[i]) == 1 then
+                return { 'duplicate_inflight', KEYS[i] }
             end
         end
 
@@ -149,6 +154,48 @@ pub(crate) struct TokenBucket {
     pub(crate) capacity: u64,
     pub(crate) window_ms: u64,
     pub(crate) now_ms: u64,
+}
+
+/// Redis in-flight locks of one request, as full keys built with [`inflight_key`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct InflightLocks {
+    /// Locks the request takes and holds until it reaches a terminal state.
+    pub held: Vec<String>,
+    /// Locks that must be free for the request to be accepted, without being taken.
+    pub blocked_by: Vec<String>,
+}
+
+/// Sliding-window rate-limit bucket of one leaf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateLimitBucket {
+    /// Authenticator management and Recovery Agent updates, counted before validation.
+    Leaf(u64),
+    /// `recoverAccount`, counted only after validation so unsigned requests cannot exhaust it.
+    Recovery(u64),
+}
+
+/// Scope of an in-flight lock key.
+#[derive(Debug, Clone, Copy)]
+pub enum InflightScope {
+    /// An authenticator address in account creation.
+    Create,
+    /// A billing nullifier.
+    Billing,
+    /// A leaf index, held by authenticator management and, before V3, by recovery.
+    Leaf,
+    /// A leaf index, held by recovery on V3 registries.
+    Recovery,
+}
+
+/// Returns the Redis key for an in-flight lock.
+pub fn inflight_key(scope: InflightScope, raw: &str) -> String {
+    let tag = match scope {
+        InflightScope::Create => "create",
+        InflightScope::Billing => "billing",
+        InflightScope::Leaf => "leaf",
+        InflightScope::Recovery => "recovery",
+    };
+    format!("gateway:inflight:{tag}:{raw}")
 }
 
 /// Result of atomically creating a tracked request and acquiring its locks.
@@ -231,23 +278,20 @@ impl RequestStore {
     /// Atomically creates a queued request, pending entry, and in-flight locks,
     /// taking one token from the account creation bucket when `bucket` is set.
     ///
-    /// Returns [`CreateRequestOutcome::DuplicateInflight`] when any requested
-    /// lock already exists and [`CreateRequestOutcome::RateLimited`] when the
-    /// bucket is empty; neither changes storage, so duplicates do not consume
-    /// tokens. Each lock stores the owning request ID. The request record uses
-    /// [`REQUESTS_TTL`], while lock entries use [`INFLIGHT_TTL`].
+    /// Returns [`CreateRequestOutcome::DuplicateInflight`] when any held or
+    /// blocking lock already exists and [`CreateRequestOutcome::RateLimited`]
+    /// when the bucket is empty; neither changes storage, so duplicates do not
+    /// consume tokens. Each lock stores the owning request ID. The request record
+    /// uses [`REQUESTS_TTL`], while lock entries use [`INFLIGHT_TTL`].
     pub(crate) async fn create_request(
         &self,
         id: &str,
         kind: GatewayRequestKind,
-        inflight_keys: &[String],
+        locks: &InflightLocks,
         updated_at: u64,
         bucket: Option<TokenBucket>,
     ) -> GatewayResult<CreateRequestOutcome> {
-        let redis_inflight_keys: Vec<String> = inflight_keys
-            .iter()
-            .map(|raw| Self::inflight_key(kind, raw))
-            .collect();
+        let redis_inflight_keys = locks.held.clone();
 
         // TODO: Consider using HSET to set fields of this struct individually
         let record = RequestRecord {
@@ -263,14 +307,15 @@ impl RequestStore {
         invocation.key(Self::request_key(id));
         invocation.key(PENDING_SET_KEY);
         invocation.key(CREATE_ACCOUNT_BUCKET_KEY);
-        for key in &redis_inflight_keys {
+        for key in locks.held.iter().chain(&locks.blocked_by) {
             invocation.key(key);
         }
         invocation
             .arg(json)
             .arg(REQUESTS_TTL.as_secs())
             .arg(id)
-            .arg(INFLIGHT_TTL.as_secs());
+            .arg(INFLIGHT_TTL.as_secs())
+            .arg(locks.held.len());
         if let Some(bucket) = bucket {
             invocation
                 .arg(bucket.capacity)
@@ -487,7 +532,7 @@ impl RequestStore {
     /// rejected requests do not modify the current window after stale cleanup.
     pub(crate) async fn check_rate_limit(
         &self,
-        leaf_index: u64,
+        bucket: RateLimitBucket,
         request_id: &str,
         now: u64,
         window_secs: u64,
@@ -515,7 +560,7 @@ impl RequestStore {
             end
             "#,
         )
-        .key(Self::rate_limit_key(leaf_index))
+        .key(Self::rate_limit_key(bucket))
         .arg(now)
         .arg(window_secs)
         .arg(max_requests)
@@ -535,22 +580,14 @@ impl RequestStore {
         format!("gateway:request:{id}")
     }
 
-    /// Returns the Redis key for an in-flight request lock.
-    ///
-    /// Account creation locks are scoped by authenticator address, billing
-    /// registrations by billing nullifier, and all other request kinds by leaf index.
-    fn inflight_key(kind: GatewayRequestKind, raw: &str) -> String {
-        let tag = match kind {
-            GatewayRequestKind::CreateAccount => "create",
-            GatewayRequestKind::RegisterBilling => "billing",
-            _ => "leaf",
-        };
-        format!("gateway:inflight:{tag}:{raw}")
-    }
-
     /// Returns the Redis sorted-set key for one leaf's rate-limit window.
-    fn rate_limit_key(leaf_index: u64) -> String {
-        format!("gateway:ratelimit:leaf:{leaf_index}")
+    fn rate_limit_key(bucket: RateLimitBucket) -> String {
+        match bucket {
+            RateLimitBucket::Leaf(leaf_index) => format!("gateway:ratelimit:leaf:{leaf_index}"),
+            RateLimitBucket::Recovery(leaf_index) => {
+                format!("gateway:ratelimit:recovery:{leaf_index}")
+            }
+        }
     }
 }
 
@@ -564,6 +601,13 @@ mod tests {
     use world_id_primitives::api_types::GatewayErrorCode;
 
     use super::*;
+
+    fn held(scope: InflightScope, raw: &str) -> InflightLocks {
+        InflightLocks {
+            held: vec![inflight_key(scope, raw)],
+            blocked_by: Vec::new(),
+        }
+    }
 
     async fn store() -> (RequestStore, ContainerAsync<Redis>) {
         let container = Redis::default()
@@ -613,16 +657,16 @@ mod tests {
     #[tokio::test]
     async fn request_lifecycle_is_atomic() {
         let (store, _redis) = store().await;
-        let lock = "0x1234".to_string();
+        let lock = held(InflightScope::Create, "0x1234");
 
         assert_eq!(
             store
                 .create_request(
                     "request-1",
                     GatewayRequestKind::CreateAccount,
-                    std::slice::from_ref(&lock),
+                    &lock,
                     10,
-                    None,
+                    None
                 )
                 .await
                 .unwrap(),
@@ -670,13 +714,13 @@ mod tests {
     #[tokio::test]
     async fn duplicate_lock_does_not_partially_create_request() {
         let (store, _redis) = store().await;
-        let shared_lock = "7".to_string();
+        let shared_lock = held(InflightScope::Leaf, "7");
 
         store
             .create_request(
                 "request-1",
                 GatewayRequestKind::UpdateAuthenticator,
-                std::slice::from_ref(&shared_lock),
+                &shared_lock,
                 10,
                 None,
             )
@@ -686,7 +730,7 @@ mod tests {
             .create_request(
                 "request-2",
                 GatewayRequestKind::RemoveAuthenticator,
-                std::slice::from_ref(&shared_lock),
+                &shared_lock,
                 11,
                 None,
             )
@@ -705,16 +749,135 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn blocking_lock_rejects_request_without_taking_it() {
+        let (store, _redis) = store().await;
+        let recovery_lock = inflight_key(InflightScope::Recovery, "7");
+        store
+            .create_request(
+                "recovery",
+                GatewayRequestKind::RecoverAccount,
+                &held(InflightScope::Recovery, "7"),
+                10,
+                None,
+            )
+            .await
+            .unwrap();
+
+        let management = InflightLocks {
+            held: vec![inflight_key(InflightScope::Leaf, "7")],
+            blocked_by: vec![recovery_lock.clone()],
+        };
+        let outcome = store
+            .create_request(
+                "management",
+                GatewayRequestKind::InsertAuthenticator,
+                &management,
+                11,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            CreateRequestOutcome::DuplicateInflight(recovery_lock)
+        );
+        assert!(store.request("management").await.unwrap().is_none());
+        let mut manager = store.manager.clone();
+        let leaf_lock_exists: bool = manager.exists(&management.held[0]).await.unwrap();
+        assert!(!leaf_lock_exists);
+
+        // A blocking lock is only checked, so it never blocks the request that holds it.
+        store
+            .update_status(
+                "recovery",
+                &GatewayRequestState::Finalized {
+                    tx_hash: "0xabc".to_string(),
+                },
+                12,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .create_request(
+                    "management",
+                    GatewayRequestKind::InsertAuthenticator,
+                    &management,
+                    13,
+                    None
+                )
+                .await
+                .unwrap(),
+            CreateRequestOutcome::Created
+        );
+        let record = store.request("management").await.unwrap().unwrap();
+        assert_eq!(record.inflight_keys, management.held);
+    }
+
+    /// While `REGISTRY_VERSION` rolls out, a pre-V3 recovery holds the leaf and recovery locks and
+    /// a V3 recovery the recovery lock, so neither version accepts a recovery the other has in
+    /// flight.
+    #[tokio::test]
+    async fn recoveries_exclude_each_other_across_registry_versions() {
+        let (store, _redis) = store().await;
+        let recovery_lock = inflight_key(InflightScope::Recovery, "7");
+        let pre_v3 = InflightLocks {
+            held: vec![
+                inflight_key(InflightScope::Leaf, "7"),
+                recovery_lock.clone(),
+            ],
+            blocked_by: Vec::new(),
+        };
+        let v3 = held(InflightScope::Recovery, "7");
+
+        for (round, (first, second)) in [(&pre_v3, &v3), (&v3, &pre_v3)].into_iter().enumerate() {
+            let first_id = format!("first-{round}");
+            let second_id = format!("second-{round}");
+            let kind = GatewayRequestKind::RecoverAccount;
+            assert_eq!(
+                store
+                    .create_request(&first_id, kind, first, 10, None)
+                    .await
+                    .unwrap(),
+                CreateRequestOutcome::Created
+            );
+            assert_eq!(
+                store
+                    .create_request(&second_id, kind, second, 11, None)
+                    .await
+                    .unwrap(),
+                CreateRequestOutcome::DuplicateInflight(recovery_lock.clone())
+            );
+
+            store
+                .update_status(
+                    &first_id,
+                    &GatewayRequestState::Finalized {
+                        tx_hash: "0xabc".to_string(),
+                    },
+                    12,
+                )
+                .await
+                .unwrap();
+            let mut manager = store.manager.clone();
+            for lock in &first.held {
+                let exists: bool = manager.exists(lock).await.unwrap();
+                assert!(!exists, "{lock} should be released");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn terminal_request_releases_legacy_inflight_lock() {
         let (store, _redis) = store().await;
-        let lock = "7".to_string();
+        let lock = held(InflightScope::Leaf, "7");
         let redis_lock = "gateway:inflight:leaf:7";
 
         store
             .create_request(
                 "request-1",
                 GatewayRequestKind::UpdateAuthenticator,
-                &[lock],
+                &lock,
                 10,
                 None,
             )
@@ -743,14 +906,14 @@ mod tests {
     #[tokio::test]
     async fn old_request_does_not_release_reacquired_inflight_lock() {
         let (store, _redis) = store().await;
-        let shared_lock = "7".to_string();
+        let shared_lock = held(InflightScope::Leaf, "7");
         let redis_lock = "gateway:inflight:leaf:7";
 
         store
             .create_request(
                 "request-1",
                 GatewayRequestKind::UpdateAuthenticator,
-                std::slice::from_ref(&shared_lock),
+                &shared_lock,
                 10,
                 None,
             )
@@ -765,7 +928,7 @@ mod tests {
             .create_request(
                 "request-2",
                 GatewayRequestKind::UpdateAuthenticator,
-                &[shared_lock],
+                &shared_lock,
                 311,
                 None,
             )
@@ -820,7 +983,13 @@ mod tests {
 
         for id in ["queued", "failed"] {
             store
-                .create_request(id, GatewayRequestKind::CreateAccount, &[], 10, None)
+                .create_request(
+                    id,
+                    GatewayRequestKind::CreateAccount,
+                    &InflightLocks::default(),
+                    10,
+                    None,
+                )
                 .await
                 .unwrap();
         }
@@ -850,33 +1019,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rate_limit_buckets_are_independent() {
+        let (store, _redis) = store().await;
+
+        for (i, now) in [100, 101].into_iter().enumerate() {
+            store
+                .check_rate_limit(RateLimitBucket::Leaf(7), &format!("leaf-{i}"), now, 10, 2)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .check_rate_limit(RateLimitBucket::Recovery(7), "recovery", 102, 10, 2)
+                .await
+                .unwrap(),
+            RateLimitOutcome::Allowed(1)
+        );
+    }
+
+    #[tokio::test]
     async fn rate_limit_window_is_enforced_and_expires_inclusively() {
         let (store, _redis) = store().await;
 
         assert_eq!(
             store
-                .check_rate_limit(7, "request-1", 100, 10, 2)
+                .check_rate_limit(RateLimitBucket::Leaf(7), "request-1", 100, 10, 2)
                 .await
                 .unwrap(),
             RateLimitOutcome::Allowed(1)
         );
         assert_eq!(
             store
-                .check_rate_limit(7, "request-2", 101, 10, 2)
+                .check_rate_limit(RateLimitBucket::Leaf(7), "request-2", 101, 10, 2)
                 .await
                 .unwrap(),
             RateLimitOutcome::Allowed(2)
         );
         assert_eq!(
             store
-                .check_rate_limit(7, "request-3", 102, 10, 2)
+                .check_rate_limit(RateLimitBucket::Leaf(7), "request-3", 102, 10, 2)
                 .await
                 .unwrap(),
             RateLimitOutcome::Exceeded
         );
         assert_eq!(
             store
-                .check_rate_limit(7, "request-4", 110, 10, 2)
+                .check_rate_limit(RateLimitBucket::Leaf(7), "request-4", 110, 10, 2)
                 .await
                 .unwrap(),
             RateLimitOutcome::Allowed(2)
@@ -903,7 +1091,7 @@ mod tests {
             .create_request(
                 id,
                 GatewayRequestKind::CreateAccount,
-                &[format!("lock-{id}")],
+                &held(InflightScope::Create, &format!("lock-{id}")),
                 10,
                 Some(bucket),
             )
@@ -1153,7 +1341,7 @@ mod tests {
     #[tokio::test]
     async fn duplicate_inflight_does_not_consume_create_account_token() {
         let (store, _redis) = store().await;
-        let lock = ["0x1234".to_string()];
+        let lock = held(InflightScope::Create, "0x1234");
 
         let create = |id: &'static str| {
             let store = store.clone();
@@ -1209,9 +1397,9 @@ mod tests {
                 .create_request(
                     "ops-request",
                     GatewayRequestKind::InsertAuthenticator,
-                    &["7".to_string()],
+                    &held(InflightScope::Leaf, "7"),
                     10,
-                    None,
+                    None
                 )
                 .await
                 .unwrap(),

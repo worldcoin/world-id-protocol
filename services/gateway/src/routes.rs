@@ -88,8 +88,8 @@ pub(crate) mod validation;
 const ROOT_CACHE_SIZE: u64 = 1024;
 const CREATE_BATCHER_CHANNEL_CAPACITY: usize = 1024;
 const OPS_BATCHER_CHANNEL_CAPACITY: usize = 2048;
-/// Time for a sent billing registration to be included, on top of the longest it stays queued.
-const BILLING_INCLUSION_MARGIN_SECS: u64 = 30;
+/// Time for a sent request to be included, on top of the longest it stays queued.
+const INCLUSION_MARGIN_SECS: u64 = 30;
 /// Registrations the billing sender holds before the gateway sheds new ones with a 503.
 ///
 /// Each registration is its own RPC send under the shared send lock, so this bounds how long the
@@ -120,11 +120,11 @@ pub(crate) async fn build_app(
     )
     .await;
     let base_fee_cache = BaseFeeCache::default();
-    // A registration behind a burst of sends may wait, but none stays queued past the orphan
+    // A request behind a burst of sends may wait, but none stays queued past the orphan
     // sweeper's deadline plus one sweep.
-    let billing_min_validity_secs = orphan_sweeper_config.stale_queued_threshold_secs
+    let min_validity_secs = orphan_sweeper_config.stale_queued_threshold_secs
         + orphan_sweeper_config.interval_secs
-        + BILLING_INCLUSION_MARGIN_SECS;
+        + INCLUSION_MARGIN_SECS;
     let tx_send_lock = Arc::new(Mutex::new(()));
 
     spawn_base_fee_sampler(
@@ -209,7 +209,7 @@ pub(crate) async fn build_app(
         registry: registry.clone(),
         registry_version,
         billing,
-        billing_min_validity_secs,
+        min_validity_secs,
         tracker,
         batcher: batcher_handle,
         root_cache,

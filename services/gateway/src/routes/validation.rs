@@ -288,10 +288,10 @@ impl RequestValidation for InsertAuthenticatorRequest {
 
 impl RequestValidation for UpdateAuthenticatorRequest {
     fn pre_flight(&self, ctx: PreFlightContext) -> Result<(), GatewayErrorResponse> {
-        if ctx.registry_version == RegistryVersion::V2 {
+        if ctx.registry_version.has_wip102() {
             return Err(GatewayErrorResponse::new(
                 GatewayErrorCode::MethodNotAvailable,
-                "POST /update-authenticator is not supported on registry V2; use insert/remove instead."
+                "POST /update-authenticator is not supported from registry V2; use insert/remove instead."
                     .to_string(),
                 StatusCode::NOT_IMPLEMENTED,
             ));
@@ -746,12 +746,12 @@ impl RequestValidation for BillingRegistration {
         }
         // `register` checks the authorization's expiry at inclusion, so a registration that
         // expires while it waits behind other sends would revert and pay gas for nothing.
-        let min_expires_at = now_unix_secs() + ctx.billing_min_validity_secs;
+        let min_expires_at = now_unix_secs() + ctx.min_validity_secs;
         if self.authorization.expires_at < min_expires_at {
             return Err(GatewayErrorResponse::bad_request_message(format!(
                 "authorization.expires_at must be at least {}s away; request a new proof request \
                  from the RP",
-                ctx.billing_min_validity_secs
+                ctx.min_validity_secs
             )));
         }
         let chain_id = chain_id(billing.provider()).await?;

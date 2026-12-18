@@ -134,6 +134,18 @@ pub(crate) async fn spawn_test_gateway_v2(batch_ms: Option<u64>) -> TestGateway 
     spawn_test_gateway_for_registry(anvil, registry_addr, RegistryVersion::V2, batch_ms, None).await
 }
 
+/// Same as [`spawn_test_gateway_v2`] but upgrades the registry further to V3.
+#[allow(dead_code)]
+pub(crate) async fn spawn_test_gateway_v3(batch_ms: Option<u64>) -> TestGateway {
+    let anvil = spawn_test_anvil().await;
+    let deployer = anvil.signer(0).expect("failed to fetch deployer signer");
+    let registry_addr = anvil
+        .deploy_world_id_registry_v3(deployer)
+        .await
+        .expect("failed to deploy WorldIDRegistry V3");
+    spawn_test_gateway_for_registry(anvil, registry_addr, RegistryVersion::V3, batch_ms, None).await
+}
+
 /// Spawn the gateway/Redis half of the stack against an already-deployed
 /// registry. Shared by [`spawn_test_gateway`] and [`spawn_test_gateway_v2`].
 async fn spawn_test_gateway_for_registry(

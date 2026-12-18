@@ -110,7 +110,11 @@ async fn pending_set_lifecycle_finalized() {
     let id = "test-pending-lifecycle-fin".to_string();
 
     tracker
-        .new_request_with_id(id.clone(), GatewayRequestKind::CreateAccount, Vec::new())
+        .new_request_with_id(
+            id.clone(),
+            GatewayRequestKind::CreateAccount,
+            Default::default(),
+        )
         .await
         .unwrap();
 
@@ -144,7 +148,11 @@ async fn pending_set_lifecycle_failed() {
     let id = "test-pending-lifecycle-fail".to_string();
 
     tracker
-        .new_request_with_id(id.clone(), GatewayRequestKind::CreateAccount, Vec::new())
+        .new_request_with_id(
+            id.clone(),
+            GatewayRequestKind::CreateAccount,
+            Default::default(),
+        )
         .await
         .unwrap();
 
@@ -167,7 +175,11 @@ async fn updated_at_written_and_updated() {
     let before = now_unix_secs();
 
     tracker
-        .new_request_with_id(id.clone(), GatewayRequestKind::CreateAccount, Vec::new())
+        .new_request_with_id(
+            id.clone(),
+            GatewayRequestKind::CreateAccount,
+            Default::default(),
+        )
         .await
         .unwrap();
 
@@ -201,7 +213,7 @@ async fn snapshot_batch_returns_records() {
         .new_request_with_id(
             "batch-1".to_string(),
             GatewayRequestKind::CreateAccount,
-            Vec::new(),
+            Default::default(),
         )
         .await
         .unwrap();
@@ -209,7 +221,7 @@ async fn snapshot_batch_returns_records() {
         .new_request_with_id(
             "batch-2".to_string(),
             GatewayRequestKind::UpdateAuthenticator,
-            Vec::new(),
+            Default::default(),
         )
         .await
         .unwrap();

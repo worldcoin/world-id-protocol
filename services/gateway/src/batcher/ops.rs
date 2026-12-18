@@ -40,11 +40,17 @@ pub struct OpsBatcherHandle {
 pub struct OpsEnvelope {
     pub id: String,
     pub calldata: Bytes,
+    /// Sent in a transaction of its own.
+    pub isolated: bool,
 }
 
 impl BatcherEnvelope for OpsEnvelope {
     fn request_id(&self) -> &str {
         &self.id
+    }
+
+    fn isolated(&self) -> bool {
+        self.isolated
     }
 }
 
