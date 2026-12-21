@@ -12,17 +12,21 @@ use crate::{
 ///
 /// The Noir OPRF loaders default to [`ZkArtifactError::NotProvided`](error::ZkArtifactError::NotProvided).
 pub trait ZkArtifactSource: Send + Sync {
-    /// Loads query proof material.
+    /// Loads the Groth16 OPRF query proof material.
     ///
     /// # Errors
     /// Returns an error if the material cannot be loaded or verified.
-    fn query_material(&self) -> Result<Arc<CircomGroth16Material>, error::ZkArtifactError>;
+    fn groth16_oprf_query_material(
+        &self,
+    ) -> Result<Arc<CircomGroth16Material>, error::ZkArtifactError>;
 
-    /// Loads nullifier proof material.
+    /// Loads the Groth16 OPRF nullifier proof material.
     ///
     /// # Errors
     /// Returns an error if the material cannot be loaded or verified.
-    fn nullifier_material(&self) -> Result<Arc<CircomGroth16Material>, error::ZkArtifactError>;
+    fn groth16_oprf_nullifier_material(
+        &self,
+    ) -> Result<Arc<CircomGroth16Material>, error::ZkArtifactError>;
 
     /// Loads ownership proof prover material.
     ///

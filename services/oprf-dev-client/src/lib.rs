@@ -107,7 +107,7 @@ pub fn create_query_proof(args: CreateQueryProofArgs<'_>) -> eyre::Result<QueryP
 
     match mode {
         OprfQueryMode::V1 => {
-            let query_material = artifacts.query_material()?;
+            let query_material = artifacts.groth16_oprf_query_material()?;
             let (proof, public_inputs) =
                 query_material.generate_proof(&query_proof_input, &mut rand::thread_rng())?;
             query_material

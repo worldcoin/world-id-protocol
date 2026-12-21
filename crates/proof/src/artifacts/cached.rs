@@ -51,15 +51,17 @@ impl CachedZkArtifactSource {
 }
 
 impl ZkArtifactSource for CachedZkArtifactSource {
-    fn query_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
+    fn groth16_oprf_query_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
         self.query
-            .get_or_try_init(|| self.inner.query_material())
+            .get_or_try_init(|| self.inner.groth16_oprf_query_material())
             .map(Arc::clone)
     }
 
-    fn nullifier_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
+    fn groth16_oprf_nullifier_material(
+        &self,
+    ) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
         self.nullifier
-            .get_or_try_init(|| self.inner.nullifier_material())
+            .get_or_try_init(|| self.inner.groth16_oprf_nullifier_material())
             .map(Arc::clone)
     }
 

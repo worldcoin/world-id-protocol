@@ -20,11 +20,13 @@ fn not_provided(kind: ZkArtifactKind) -> ZkArtifactError {
 }
 
 impl ZkArtifactSource for DummyZkArtifactSource {
-    fn query_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
+    fn groth16_oprf_query_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
         Err(not_provided(ZkArtifactKind::QueryMaterial))
     }
 
-    fn nullifier_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
+    fn groth16_oprf_nullifier_material(
+        &self,
+    ) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
         Err(not_provided(ZkArtifactKind::NullifierMaterial))
     }
 

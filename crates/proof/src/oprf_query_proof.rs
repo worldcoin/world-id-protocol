@@ -1248,9 +1248,11 @@ mod tests {
         let mut rng = rand::thread_rng();
         let (action, nonce, rp_id) = (7u64.into(), 11u64.into(), 42u64.into());
 
-        let v1 = entrypoint(QueryProver::Groth16(artifacts.query_material().unwrap()))
-            .generate_query_proof(action, nonce, rp_id, &mut rng)
-            .unwrap();
+        let v1 = entrypoint(QueryProver::Groth16(
+            artifacts.groth16_oprf_query_material().unwrap(),
+        ))
+        .generate_query_proof(action, nonce, rp_id, &mut rng)
+        .unwrap();
         assert!(matches!(v1.proof, QueryProof::Groth16(_)));
 
         let v2 = entrypoint(QueryProver::ProveKit(Box::new(

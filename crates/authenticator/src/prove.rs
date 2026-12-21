@@ -98,7 +98,7 @@ impl Authenticator {
         let query_prover = match self.oprf_query_mode {
             OprfQueryMode::V1 => self
                 .zk_artifact_source
-                .query_material()
+                .groth16_oprf_query_material()
                 .map(QueryProver::Groth16),
             OprfQueryMode::V2 => self
                 .zk_artifact_source
@@ -288,7 +288,7 @@ impl Authenticator {
 
         let nullifier_material = self
             .zk_artifact_source
-            .nullifier_material()
+            .groth16_oprf_nullifier_material()
             .map_err(AuthenticatorError::ZkArtifactError)?;
         let merkle_root: FieldElement = billing_query.query_proof_input.merkle_root.into();
         let (proof, _public_inputs, billing_nullifier) = generate_nullifier_proof(
@@ -488,7 +488,7 @@ impl Authenticator {
 
         let nullifier_material = self
             .zk_artifact_source
-            .nullifier_material()
+            .groth16_oprf_nullifier_material()
             .map_err(AuthenticatorError::ZkArtifactError)?;
 
         // 3. Generate per-credential proofs for the selected items

@@ -12,7 +12,7 @@ use crate::{
 pub struct EmbeddedZkArtifacts;
 
 impl ZkArtifactSource for EmbeddedZkArtifacts {
-    fn query_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
+    fn groth16_oprf_query_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
         #[cfg(feature = "embed-zkeys")]
         {
             zkeys::load_embedded_query_material()
@@ -29,7 +29,9 @@ impl ZkArtifactSource for EmbeddedZkArtifacts {
         }
     }
 
-    fn nullifier_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
+    fn groth16_oprf_nullifier_material(
+        &self,
+    ) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
         #[cfg(feature = "embed-zkeys")]
         {
             zkeys::load_embedded_nullifier_material()

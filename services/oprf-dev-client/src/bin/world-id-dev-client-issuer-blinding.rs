@@ -118,7 +118,7 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
 
         let artifacts = &self.components.artifacts;
         let query_prover = match self.components.oprf_query_mode {
-            OprfQueryMode::V1 => QueryProver::Groth16(artifacts.query_material()?),
+            OprfQueryMode::V1 => QueryProver::Groth16(artifacts.groth16_oprf_query_material()?),
             OprfQueryMode::V2 => QueryProver::ProveKit(Box::new(artifacts.oprf_query_prover()?)),
         };
         let oprf_entry_point = OprfEntrypoint::new(
