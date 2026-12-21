@@ -43,7 +43,7 @@ use crate::{
         merkle_watcher::MerkleWatcher,
         nonce_history::NonceHistory,
         query_proof::QueryProofVerifier,
-        rp_module::{RpModuleAuth, RpModuleKind, RpRouteV1, RpRouteV2},
+        rp_module::{RpAuthenticator, RpModuleKind, RpRouteV1, RpRouteV2},
         rp_registry_watcher::RpRegistryWatcher,
         schema_issuer_registry_watcher::SchemaIssuerRegistryWatcher,
     },
@@ -127,7 +127,7 @@ pub fn start(
         None => tracing::warn!("no Billing Contract configured, billing queries are rejected"),
         Some(billing) => billing.validate()?,
     }
-    let rp_auth = Arc::new(RpModuleAuth {
+    let rp_auth = Arc::new(RpAuthenticator {
         merkle_watcher: merkle_watcher.clone(),
         rp_registry_watcher,
         nonce_history,
@@ -140,7 +140,7 @@ pub fn start(
         rpc_provider: http_rpc_provider.clone(),
         query_proof_verifier: query_proof_verifier.clone(),
         billing: config.billing,
-        billing_periods: RpModuleAuth::billing_period_cache(),
+        billing_periods: RpAuthenticator::billing_period_cache(),
     });
 
     tracing::info!("init CredentialSchemaIssuerRegistry watcher..");
@@ -203,7 +203,7 @@ pub fn start(
 /// Adds the V2 modules to `builder`, each over the state its V1 modules use.
 fn with_v2_modules(
     builder: OprfServiceBuilder,
-    rp_auth: &Arc<RpModuleAuth>,
+    rp_auth: &Arc<RpAuthenticator>,
     credential_blinding_factor_auth: &Arc<CredentialBlindingFactorModuleAuth>,
 ) -> OprfServiceBuilder {
     builder

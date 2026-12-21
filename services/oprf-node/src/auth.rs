@@ -81,7 +81,7 @@ mod tests {
             merkle_watcher::MerkleWatcher,
             nonce_history::NonceHistory,
             query_proof::{Groth16QueryProof, QueryProofVerifier},
-            rp_module::RpModuleAuth,
+            rp_module::RpAuthenticator,
             rp_registry_watcher::RpRegistryWatcher,
             schema_issuer_registry_watcher::SchemaIssuerRegistryWatcher,
         },
@@ -422,8 +422,8 @@ mod tests {
             })
         }
 
-        pub(crate) fn rp_module_auth(&self) -> RpModuleAuth {
-            RpModuleAuth {
+        pub(crate) fn rp_authenticator(&self) -> RpAuthenticator {
+            RpAuthenticator {
                 merkle_watcher: self.merkle_watcher.clone(),
                 rp_registry_watcher: self.rp_registry_watcher.clone(),
                 nonce_history: self.nonce_history.clone(),
@@ -437,7 +437,7 @@ mod tests {
                     TEST_BILLING_CHAIN_ID,
                     TEST_BILLING_CONTRACT,
                 )),
-                billing_periods: RpModuleAuth::billing_period_cache(),
+                billing_periods: RpAuthenticator::billing_period_cache(),
             }
         }
     }

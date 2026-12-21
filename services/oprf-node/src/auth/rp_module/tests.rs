@@ -28,8 +28,8 @@ use crate::{
         merkle_watcher::MerkleWatcher,
         nonce_history::NonceHistory,
         rp_module::{
-            RpAccountType, RpModuleAuth, RpModuleError, RpModuleKind, RpRouteV1, RpRouteV2, query,
-            wip101, wip101::Wip101Error,
+            RpAccountType, RpAuthenticator, RpModuleError, RpModuleKind, RpRouteV1, RpRouteV2,
+            query, wip101, wip101::Wip101Error,
         },
         rp_registry_watcher::RpRegistryWatcher,
         tests::{
@@ -172,7 +172,7 @@ impl RpModuleTestSetup {
     }
 
     /// The state of the node, which no other route shares in these tests.
-    fn rp_module_auth_mut(&mut self) -> &mut RpModuleAuth {
+    fn rp_authenticator_mut(&mut self) -> &mut RpAuthenticator {
         Arc::get_mut(&mut self.request_authenticator.auth)
             .expect("the test holds the only reference")
     }
@@ -216,7 +216,7 @@ impl RpModuleTestSetup {
 /// The session route of a node with the registries of `infra`.
 fn session_route(infra: &AuthModulesTestSetup) -> RpRouteV1 {
     RpRouteV1 {
-        auth: Arc::new(infra.rp_module_auth()),
+        auth: Arc::new(infra.rp_authenticator()),
         kind: RpModuleKind::Session,
     }
 }
@@ -224,7 +224,7 @@ fn session_route(infra: &AuthModulesTestSetup) -> RpRouteV1 {
 /// The uniqueness route of a node with the registries of `infra`.
 fn uniqueness_route(infra: &AuthModulesTestSetup) -> RpRouteV1 {
     RpRouteV1 {
-        auth: Arc::new(infra.rp_module_auth()),
+        auth: Arc::new(infra.rp_authenticator()),
         kind: RpModuleKind::Uniqueness,
     }
 }
@@ -285,7 +285,7 @@ fn uniqueness_request(
 /// MSB `0x03` and the fixture nonce, and the state of a node whose Billing Contract it names.
 async fn billing_auth_and_request(
     infra: &AuthModulesTestSetup,
-) -> eyre::Result<(RpModuleAuth, OprfRequest<NullifierOprfRequestAuthV1>)> {
+) -> eyre::Result<(RpAuthenticator, OprfRequest<NullifierOprfRequestAuthV1>)> {
     use alloy::providers::ext::AnvilApi as _;
 
     let rp_id = infra.setup.rp_fixture.world_rp_id;
@@ -345,7 +345,7 @@ async fn billing_auth_and_request(
         }),
     };
 
-    let mut authenticator = infra.rp_module_auth();
+    let mut authenticator = infra.rp_authenticator();
     authenticator.billing = Some(BillingContractConfig::new(TEST_BILLING_CHAIN_ID, address));
     let request = OprfRequest {
         request_id: Uuid::new_v4(),
@@ -898,18 +898,18 @@ async fn test_billing_success() -> eyre::Result<()> {
 async fn test_billing_unavailable_schedule_does_not_spend_the_nonce() -> eyre::Result<()> {
     let mut setup = RpModuleTestSetup::new_billing().await?;
     let provider = std::mem::replace(
-        &mut setup.rp_module_auth_mut().rpc_provider,
+        &mut setup.rp_authenticator_mut().rpc_provider,
         Asserter::new().into(),
     );
     setup.assert_auth_err(1011, "internal server error").await?;
-    setup.rp_module_auth_mut().rpc_provider = provider;
+    setup.rp_authenticator_mut().rpc_provider = provider;
     setup.assert_auth_ok().await
 }
 
 #[tokio::test]
 async fn test_billing_invalid_proof_skips_schedule_lookup() -> eyre::Result<()> {
     let mut setup = RpModuleTestSetup::new_billing().await?;
-    setup.rp_module_auth_mut().rpc_provider = Asserter::new().into();
+    setup.rp_authenticator_mut().rpc_provider = Asserter::new().into();
     setup.request.blinded_query = rand::random();
     setup
         .assert_auth_err(
@@ -1054,7 +1054,7 @@ async fn test_billing_nonce_scope_is_separate_from_uniqueness() -> eyre::Result<
 #[tokio::test]
 async fn test_billing_disabled_without_billing_contract() -> eyre::Result<()> {
     let mut setup = RpModuleTestSetup::new_billing().await?;
-    setup.rp_module_auth_mut().billing = None;
+    setup.rp_authenticator_mut().billing = None;
     setup
         .assert_auth_err(
             error_codes::BILLING_QUERIES_DISABLED,
@@ -1125,7 +1125,7 @@ const NOVEMBER_2026: u64 = 1_793_534_400;
 const DECEMBER_2026: u64 = NOVEMBER_2026 + 30 * 24 * 60 * 60;
 const BILLED_RP: u64 = 7;
 
-fn billing_auth() -> RpModuleAuth {
+fn billing_auth() -> RpAuthenticator {
     let mut auth = mock_rp_auth(Asserter::new().into());
     auth.billing = Some(BillingContractConfig::new(
         TEST_BILLING_CHAIN_ID,
@@ -1146,7 +1146,7 @@ fn billing_scope(period_start: u64) -> BillingContext {
 /// Checks a billing query for `scope` at `now`, for its own `billingAction`, so that only the
 /// check under test can fail.
 fn check_billing(
-    auth: &RpModuleAuth,
+    auth: &RpAuthenticator,
     scope: &BillingContext,
     now: u64,
 ) -> Result<(), RpModuleError> {
@@ -1156,7 +1156,7 @@ fn check_billing(
         scope,
         RpId::new(BILLED_RP),
     )?;
-    RpModuleAuth::validate_period(
+    RpAuthenticator::validate_period(
         scope,
         BillingPeriod {
             start: NOVEMBER_2026,
@@ -1318,8 +1318,8 @@ fn mock_route_v1(kind: RpModuleKind) -> RpRouteV1 {
 }
 
 /// The state of a node without registries and without a Billing Contract.
-fn mock_rp_auth(rpc_provider: taceo_nodes_common::web3::HttpRpcProvider) -> RpModuleAuth {
-    RpModuleAuth {
+fn mock_rp_auth(rpc_provider: taceo_nodes_common::web3::HttpRpcProvider) -> RpAuthenticator {
+    RpAuthenticator {
         merkle_watcher: MerkleWatcher::init(
             Address::ZERO,
             &rpc_provider,
@@ -1339,7 +1339,7 @@ fn mock_rp_auth(rpc_provider: taceo_nodes_common::web3::HttpRpcProvider) -> RpMo
         rpc_provider,
         query_proof_verifier: query_proof_verifier(),
         billing: None,
-        billing_periods: RpModuleAuth::billing_period_cache(),
+        billing_periods: RpAuthenticator::billing_period_cache(),
     }
 }
 
@@ -1602,7 +1602,7 @@ fn session_seed_request(
 /// Accepts a nullifier-module query and a session-seed query under one nonce, then
 /// rejects a replay of each, so the test cannot pass with replay protection off.
 async fn assert_one_nonce_across_modules(
-    auth: RpModuleAuth,
+    auth: RpAuthenticator,
     nullifier_query: &OprfRequest<NullifierOprfRequestAuthV1>,
     seed_query: &OprfRequest<NullifierOprfRequestAuthV1>,
 ) {
@@ -1649,7 +1649,7 @@ async fn test_create_and_bind_shares_one_nonce_across_modules() -> eyre::Result<
             action: infra.setup.rp_fixture.action.into(),
         },
     )?;
-    assert_one_nonce_across_modules(infra.rp_module_auth(), &uniqueness, &seed).await;
+    assert_one_nonce_across_modules(infra.rp_authenticator(), &uniqueness, &seed).await;
     Ok(())
 }
 

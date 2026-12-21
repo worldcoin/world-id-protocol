@@ -15,7 +15,7 @@
 //! with [`RpSignatureVerification::Billing`]; a V2 one carries [`RpQuery::Billing`].
 //!
 //! Every request is decoded into an [`RpRequest`] and authenticated by
-//! [`RpModuleAuth::authenticate`]: a V1 request by the [`RpRouteV1`] of its route, a V2
+//! [`RpAuthenticator::authenticate`]: a V1 request by the [`RpRouteV1`] of its route, a V2
 //! request, which all share one route, by [`RpRouteV2`] and its [`RpQuery`].
 
 use crate::{
@@ -58,7 +58,7 @@ use query::{RpQueryKind, RpRequest};
 
 /// Authenticates the V1 requests of the `kind` route.
 pub(crate) struct RpRouteV1 {
-    pub(crate) auth: Arc<RpModuleAuth>,
+    pub(crate) auth: Arc<RpAuthenticator>,
     pub(crate) kind: RpModuleKind,
 }
 
@@ -107,7 +107,7 @@ impl RpRouteV1 {
 }
 
 /// Authenticates the RP-authorized queries of the V2 route.
-pub(crate) struct RpRouteV2(pub(crate) Arc<RpModuleAuth>);
+pub(crate) struct RpRouteV2(pub(crate) Arc<RpAuthenticator>);
 
 #[async_trait]
 impl OprfRequestAuthenticator for RpRouteV2 {
@@ -273,7 +273,7 @@ pub(crate) struct RelyingParty {
 }
 
 /// The state every RP route authenticates its queries with.
-pub(crate) struct RpModuleAuth {
+pub(crate) struct RpAuthenticator {
     pub(crate) rp_registry_watcher: RpRegistryWatcher,
     pub(crate) nonce_history: NonceHistory,
     pub(crate) created_at_max_difference: chrono::Duration,
@@ -313,7 +313,7 @@ impl RelyingParty {
     }
 }
 
-impl RpModuleAuth {
+impl RpAuthenticator {
     /// A cache for [`Self::billing_periods`], which shares a validated period for 30 seconds.
     pub(crate) fn billing_period_cache() -> Cache<(RpId, u64), BillingPeriod> {
         WatcherCacheConfig {
