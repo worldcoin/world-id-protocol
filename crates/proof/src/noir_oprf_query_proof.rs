@@ -369,12 +369,14 @@ mod tests {
         };
         let mut cbor = Vec::new();
         ciborium::into_writer(&request, &mut cbor).unwrap();
-        // The nodes' `ws_max_message_size` must admit this.
-        assert!(cbor.len() < 1 << 20, "{} bytes of CBOR", cbor.len());
+        let json = serde_json::to_string(&request).unwrap();
+        // The `ws_max_message_size` of the nodes that serve the ProveKit routes must admit the
+        // request in JSON, its larger encoding.
+        assert!(json.len() <= 864 * 1024, "{} bytes of JSON", json.len());
         let from_cbor: OprfRequest<NullifierOprfRequestAuthProveKit> =
             ciborium::from_reader(cbor.as_slice()).unwrap();
         let from_json: OprfRequest<NullifierOprfRequestAuthProveKit> =
-            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+            serde_json::from_str(&json).unwrap();
 
         let blinding_request = OprfRequest {
             request_id: request.request_id,

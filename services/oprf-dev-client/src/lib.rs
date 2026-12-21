@@ -194,7 +194,8 @@ pub struct WorldDevClientConfig {
     #[clap(long, env = "OPRF_DEV_CLIENT_USE_HARDCODED_RP_SIGNER")]
     pub use_hardcoded_rp_signer: bool,
 
-    /// OPRF routes to query: `v1` (Groth16) or `provekit` (ProveKit, release-built nodes).
+    /// OPRF routes to query: `v1` (Groth16) or `provekit` (ProveKit, release-built nodes that serve
+    /// the ProveKit routes).
     #[clap(
         long,
         env = "OPRF_DEV_CLIENT_OPRF_QUERY_MODE",

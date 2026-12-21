@@ -74,6 +74,11 @@ pub struct WorldOprfNodeConfig {
     /// overloaded instead of queueing. Keep it well below 512, the size of the blocking thread pool.
     #[serde(default)]
     pub max_concurrent_provekit_verifications: Option<NonZeroUsize>,
+    /// Whether the node serves the `ProveKit` routes, whose only query proof is of the unaudited
+    /// Noir OPRF query circuit. Their requests take about 612 KB as CBOR and 816 KB as JSON, so
+    /// `oprf.ws_max_message_size` must admit that.
+    #[serde(default)]
+    pub provekit_routes: bool,
 
     /// The WIP-107 Billing Contract whose billing queries the node accepts.
     ///
@@ -228,6 +233,7 @@ impl WorldOprfNodeConfig {
             timeout_external_eth_call: Self::default_timeout_external_eth_call(),
             wip101_gas_limit: Self::default_wip101_gas_limit(),
             max_concurrent_provekit_verifications: None,
+            provekit_routes: false,
             node_config: OprfNodeServiceConfig::with_default_values(environment, version_req),
             rp_cache_config: WatcherCacheConfig::default(),
             issuer_cache_config: WatcherCacheConfig::default(),
