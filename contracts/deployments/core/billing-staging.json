@@ -1,15 +1,15 @@
 {
   "chainId": 480,
-  "commitSha": "6987a177e38a65c34ac420592d6de4cc8cfed87e",
+  "commitSha": "344227a29f58488f2ba0f008f2852b38df133801",
   "deployer": "0x3bBaC142fd23F0DB15DA17c77e8177f52A9AbCbc",
   "feeToken": "0x2cFc85d8E48F8EAB294be644d9E25C3030863003",
   "priceSource": "0x8Bb2943AB030E3eE05a58d9832525B4f60A97FA0",
   "rpRegistry": "0x37d2462fE7B4a07987263AAd062C6593C4f567b9",
-  "startBlock": 37788051,
-  "timestamp": 1794911741,
+  "startBlock": 39261522,
+  "timestamp": 1797858683,
   "worldIDBilling": {
-    "implementation": "0xb239ff77a965a1518819264041074277510BFE98",
-    "proxy": "0x7e275a4d03Bc482258E552F2A0af47CE06eD6dE6"
+    "implementation": "0xED54315CeD13038CB4Fd7061Ef45851f3059dE8F",
+    "proxy": "0x79f6aBa1E66dA5FC13538A033318F10176240317"
   },
   "worldIDVerifier": "0x703a6316c975DEabF30b637c155edD53e24657DB"
 }
