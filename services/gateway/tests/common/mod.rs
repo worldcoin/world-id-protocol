@@ -152,7 +152,7 @@ pub(crate) async fn spawn_test_gateway_v2(batch_ms: Option<u64>) -> TestGateway 
 }
 
 /// A rate limit for [`spawn_test_gateway_with_rate_limit`] and
-/// [`spawn_test_gateway_with_create_account_rate_limit`].
+/// [`spawn_test_gateway_with_creation_rate_limit`].
 #[derive(Clone, Copy)]
 pub(crate) struct RateLimit {
     pub(crate) window_secs: u64,
@@ -163,7 +163,7 @@ pub(crate) struct RateLimit {
 #[derive(Clone, Copy, Default)]
 struct RateLimits {
     leaf: Option<RateLimit>,
-    create_account: Option<RateLimit>,
+    creation: Option<RateLimit>,
 }
 
 /// Same as [`spawn_test_gateway`] but enforces `rate_limit` on leaf operations.
@@ -185,14 +185,14 @@ pub(crate) async fn spawn_test_gateway_with_rate_limit(
 /// Same as [`spawn_test_gateway`] but enforces `rate_limit` on account creation across the
 /// gateway.
 #[allow(dead_code)]
-pub(crate) async fn spawn_test_gateway_with_create_account_rate_limit(
+pub(crate) async fn spawn_test_gateway_with_creation_rate_limit(
     registry_version: RegistryVersion,
     rate_limit: RateLimit,
 ) -> TestGateway {
     spawn_rate_limited_test_gateway(
         registry_version,
         RateLimits {
-            create_account: Some(rate_limit),
+            creation: Some(rate_limit),
             ..RateLimits::default()
         },
     )
@@ -275,12 +275,8 @@ async fn spawn_test_gateway_for_registry(
             request_timeout_secs: 10,
             rate_limit_window_secs: rate_limits.leaf.map(|r| r.window_secs),
             rate_limit_max_requests: rate_limits.leaf.map(|r| r.max_requests),
-            create_account_rate_limit_window_secs: rate_limits
-                .create_account
-                .map(|r| r.window_secs),
-            create_account_rate_limit_max_requests: rate_limits
-                .create_account
-                .map(|r| r.max_requests),
+            create_account_rate_limit_window_secs: rate_limits.creation.map(|r| r.window_secs),
+            create_account_rate_limit_max_requests: rate_limits.creation.map(|r| r.max_requests),
             sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
             stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
             stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
@@ -310,11 +306,9 @@ async fn spawn_test_gateway_for_registry(
                 request_timeout_secs: 10,
                 rate_limit_window_secs: rate_limits.leaf.map(|r| r.window_secs),
                 rate_limit_max_requests: rate_limits.leaf.map(|r| r.max_requests),
-                create_account_rate_limit_window_secs: rate_limits
-                    .create_account
-                    .map(|r| r.window_secs),
+                create_account_rate_limit_window_secs: rate_limits.creation.map(|r| r.window_secs),
                 create_account_rate_limit_max_requests: rate_limits
-                    .create_account
+                    .creation
                     .map(|r| r.max_requests),
                 sweeper_interval_secs: max_wait_secs + 1,
                 stale_queued_threshold_secs: max_wait_secs + 1,

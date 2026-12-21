@@ -19,9 +19,8 @@ use world_id_registries::world_id::{
 };
 
 use crate::common::{
-    RateLimit, TestGateway, authenticator_pubkey,
-    spawn_test_gateway_with_create_account_rate_limit, spawn_test_gateway_with_rate_limit,
-    wait_for_finalized,
+    RateLimit, TestGateway, authenticator_pubkey, spawn_test_gateway_with_creation_rate_limit,
+    spawn_test_gateway_with_rate_limit, wait_for_finalized,
 };
 
 mod common;
@@ -91,7 +90,7 @@ async fn test_rate_limit_is_per_leaf_index() {
 
 #[tokio::test]
 async fn test_create_account_rate_limit_ignores_rejected_requests() {
-    let gw = spawn_test_gateway_with_create_account_rate_limit(
+    let gw = spawn_test_gateway_with_creation_rate_limit(
         RegistryVersion::V2,
         RateLimit {
             window_secs: 3600,
