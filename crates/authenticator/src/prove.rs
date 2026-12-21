@@ -7,6 +7,7 @@ use world_id_primitives::{
 };
 use world_id_proof::{
     AuthenticatorProofInput, FullOprfOutput, OprfEntrypoint, OprfQueryMode, ProofCompression,
+    QueryProver,
     nullifier_proof::{CircomGroth16Material, generate_nullifier_proof},
 };
 
@@ -74,11 +75,10 @@ impl Authenticator {
     /// - Will return an error if there are no OPRF Nodes configured or if the threshold is invalid.
     /// - Will return an error if proof materials are not loaded.
     /// - Will return an error if there are issues fetching an inclusion proof.
-    async fn get_oprf_entrypoint<'a>(
-        &'a self,
-        query_material: &'a CircomGroth16Material,
+    async fn get_oprf_entrypoint(
+        &self,
         account_inclusion_proof: Option<AccountInclusionProof<TREE_DEPTH>>,
-    ) -> Result<OprfEntrypoint<'a>, AuthenticatorError> {
+    ) -> Result<OprfEntrypoint<'_>, AuthenticatorError> {
         // Check OPRF Config
         let services = self.config.nullifier_oracle_urls();
         if services.is_empty() {
@@ -95,31 +95,30 @@ impl Authenticator {
         }
         let threshold = requested_threshold.min(services.len());
 
-        let provekit_prover = match self.oprf_query_mode {
-            OprfQueryMode::V1 => None,
-            OprfQueryMode::V2 => Some(
-                self.zk_artifact_source
-                    .oprf_query_prover()
-                    .map_err(AuthenticatorError::ZkArtifactError)?,
-            ),
-        };
+        let query_prover = match self.oprf_query_mode {
+            OprfQueryMode::V1 => self
+                .zk_artifact_source
+                .query_material()
+                .map(QueryProver::Groth16),
+            OprfQueryMode::V2 => self
+                .zk_artifact_source
+                .oprf_query_prover()
+                .map(|prover| QueryProver::ProveKit(Box::new(prover))),
+        }
+        .map_err(AuthenticatorError::ZkArtifactError)?;
 
         let authenticator_input = self
             .prepare_authenticator_input(account_inclusion_proof)
             .await?;
 
         // TODO: switch the app to `OprfQueryMode::V2` once the OPRF nodes serve the V2 routes.
-        let entrypoint = OprfEntrypoint::new(
+        Ok(OprfEntrypoint::new(
             services,
             threshold,
-            query_material,
+            query_prover,
             authenticator_input,
             &self.ws_connector,
-        );
-        Ok(match provekit_prover {
-            None => entrypoint,
-            Some(prover) => entrypoint.with_v2_query_proof(prover),
-        })
+        ))
     }
 
     pub(crate) async fn prepare_authenticator_input(
@@ -189,13 +188,7 @@ impl Authenticator {
         reject_embedding_similarity(proof_request)?;
         let mut rng = rand::rngs::OsRng;
 
-        let query_material = self
-            .zk_artifact_source
-            .query_material()
-            .map_err(AuthenticatorError::ZkArtifactError)?;
-        let oprf_entrypoint = self
-            .get_oprf_entrypoint(&query_material, account_inclusion_proof)
-            .await?;
+        let oprf_entrypoint = self.get_oprf_entrypoint(account_inclusion_proof).await?;
 
         Ok(oprf_entrypoint
             .gen_nullifier(&mut rng, proof_request, now)
@@ -232,13 +225,7 @@ impl Authenticator {
     ) -> Result<FullOprfOutput, AuthenticatorError> {
         let mut rng = rand::rngs::OsRng;
 
-        let query_material = self
-            .zk_artifact_source
-            .query_material()
-            .map_err(AuthenticatorError::ZkArtifactError)?;
-        let oprf_entrypoint = self
-            .get_oprf_entrypoint(&query_material, account_inclusion_proof)
-            .await?;
+        let oprf_entrypoint = self.get_oprf_entrypoint(account_inclusion_proof).await?;
 
         Ok(oprf_entrypoint
             .gen_billing_nullifier(&mut rng, proof_request, scope, now)
@@ -341,12 +328,7 @@ impl Authenticator {
     ) -> Result<FieldElement, AuthenticatorError> {
         let mut rng = rand::rngs::OsRng;
 
-        // This is called sporadic enough that fetching fresh is reasonable
-        let query_material = self
-            .zk_artifact_source
-            .query_material()
-            .map_err(AuthenticatorError::ZkArtifactError)?;
-        let oprf_entrypoint = self.get_oprf_entrypoint(&query_material, None).await?;
+        let oprf_entrypoint = self.get_oprf_entrypoint(None).await?;
 
         let (blinding_factor, _share_epoch) = oprf_entrypoint
             .gen_credential_blinding_factor(&mut rng, issuer_schema_id)
@@ -405,13 +387,7 @@ impl Authenticator {
         let resolved_session_id_r_seed = match cached_session_id_r_seed {
             Some(seed) => seed,
             None => {
-                let query_material = self
-                    .zk_artifact_source
-                    .query_material()
-                    .map_err(AuthenticatorError::ZkArtifactError)?;
-                let entrypoint = self
-                    .get_oprf_entrypoint(&query_material, account_inclusion_proof)
-                    .await?;
+                let entrypoint = self.get_oprf_entrypoint(account_inclusion_proof).await?;
                 let oprf_output = entrypoint
                     .derive_session_id_r_seed(&mut rng, proof_request, oprf_seed)
                     .await?;
