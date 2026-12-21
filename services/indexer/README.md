@@ -56,13 +56,30 @@ The sync runs on its own checkpoint (`billing_sync_checkpoints`), independent of
 - A changed `BILLING_START_BLOCK`, or an RPC on another chain, restarts the sync from scratch.
 - RPC and database failures are retried with exponential backoff and jitter, and counted in `billing.sync_errors`; `billing.synced_block` and `billing.reorgs` track progress.
 
-The HTTP modes also serve an RP's capacity in one billing period at `GET /billing/capacity?rp_id=rp_000000000000002a&period_start=1796126400`, read live from `getPeriodCapacity` at the latest block, so it does not depend on the sync:
+### Live billing reads
+
+Both endpoints read the billing proxy directly, independently of event sync. Each response uses a single block hash. Configure `BILLING_ADDRESS` with a proxy that supports `getBillingPeriods`. Both endpoints return `404` when billing is disabled and `500` on an RPC failure.
+
+`GET /billing/periods?rp_id=rp_000000000000002a` returns `schedule: null` until the RP sets its anniversary. The day is 1–31 and the time is seconds since midnight UTC. Only the current period accepts registrations, from its start inclusive to its end exclusive. In this example the change from the 10th at 14:00 UTC to the 20th at 01:00 UTC creates a short next period.
 
 ```json
-{ "chain_id": 480, "billing_contract": "0x…", "block_number": 23001234, "rp_id": "rp_000000000000002a", "period_start": 1796126400, "capacity": 3, "registered_count": 1 }
+{
+  "chain_id": 480, "billing_contract": "0x…", "block_number": 23001234,
+  "block_timestamp": 1894669200, "rp_id": "rp_000000000000002a",
+  "schedule": {
+    "active": { "day": 10, "seconds_utc": 50400 },
+    "pending": { "day": 20, "seconds_utc": 3600 },
+    "current": { "start": 1894284000, "end": 1896962400 },
+    "next": { "start": 1896962400, "end": 1897779600 }
+  }
+}
 ```
 
-Authenticators read it to choose the period they register in, since one RP request authorizes only one billing query (WIP-107 §4.6). A `period_start` that is not 00:00:00 AoE on a month's first day answers `400 invalid_billing_period`; without `BILLING_ADDRESS` the endpoint answers `404`, and an RPC failure `500`.
+`GET /billing/capacity?rp_id=rp_000000000000002a&period_start=1894284000` returns the RP's capacity for the current or next period. Paid historical periods remain readable. Zero or an unknown start returns `400 invalid_billing_period`.
+
+```json
+{ "chain_id": 480, "billing_contract": "0x…", "block_number": 23001234, "rp_id": "rp_000000000000002a", "period_start": 1894284000, "capacity": 3, "registered_count": 1 }
+```
 
 ### Reorg Handling
 
@@ -104,7 +121,7 @@ This restart-on-reorg pattern — detect, rollback state, exit cleanly, re-initi
 | `REQUEST_TIMEOUT_SECS` | `10` | HTTP request timeout |
 | `SANITY_CHECK_INTERVAL_SECS` | unset | Interval for root sanity check; disabled if unset or `0` |
 | `ENVIRONMENT` | `development` | `production`, `staging`, or `development` |
-| `BILLING_ADDRESS` | unset | WIP-107 Billing Contract proxy to sync and serve at `/billing/billed-rps`; billing is not indexed if unset |
+| `BILLING_ADDRESS` | unset | WIP-107 Billing Contract proxy for sync and the `/billing/*` endpoints; billing is not indexed if unset |
 | `BILLING_START_BLOCK` | required with `BILLING_ADDRESS` | Block to start syncing the Billing Contract from, e.g. its deployment block |
 | `BILLING_CONFIRMATIONS` | `5` | Blocks below the head the billing sync stays |
 | `BILLING_POLL_INTERVAL_SECS` | `10` | Seconds between billing syncs once current |
