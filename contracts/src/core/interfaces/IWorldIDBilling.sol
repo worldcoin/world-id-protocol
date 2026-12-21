@@ -86,8 +86,9 @@ interface IWorldIDBilling {
     error InvalidAnniversary();
     error InvalidChainId();
     error InvalidBillingContract();
-    error NonCanonicalPeriodStart();
-    error BillingPeriodBeforeUnixEpoch();
+    error NotRpManager();
+    error AnniversaryNotSet();
+    error PeriodChanged();
     error PeriodOutsidePurchaseWindow();
     error PeriodNotCurrent();
     error ZeroCapacityAmount();
@@ -129,7 +130,10 @@ interface IWorldIDBilling {
         uint256 usdPerWld,
         uint256 pricePerWorldID
     );
-    event Registered(uint64 indexed rpId, uint64 indexed periodStart, uint256 indexed billingNullifier);
+    event AnniversarySet(uint64 indexed rpId, uint8 day, uint32 secondsUTC, uint64 effectiveAt);
+    event RegisteredForPeriod(
+        uint64 indexed rpId, uint64 indexed periodStart, uint256 indexed billingNullifier, uint64 periodEnd
+    );
     /// @notice A valid registration of an already registered nullifier; it consumed `nonce` but no capacity.
     event DuplicateRegistration(
         uint64 indexed rpId, uint64 indexed periodStart, uint256 indexed billingNullifier, uint256 nonce
@@ -149,14 +153,30 @@ interface IWorldIDBilling {
     //                   PUBLIC FUNCTIONS                     //
     ////////////////////////////////////////////////////////////
 
-    /// @notice WLD base units charged at the verified rate, prorated by seconds remaining in the AoE month.
-    function quotePurchase(BillingContext calldata scope, uint256 capacityAmount)
+    /// @notice The RP manager sets the initial anniversary or schedules a change for the current period end.
+    function setAnniversaryDay(uint64 rpId, uint8 day, uint32 secondsUTC) external;
+
+    /// @notice Exact schedule if the manager submitted the change at this block.
+    function previewAnniversaryDay(uint64 rpId, uint8 day, uint32 secondsUTC)
         external
         view
-        returns (uint256 wldAmount);
+        returns (Schedule memory schedule, bool initial);
 
-    /// @notice Buys `capacityAmount` registrations for `scope`, paying at most `maxWldAmount` WLD.
-    function purchaseCapacity(BillingContext calldata scope, uint256 capacityAmount, uint256 maxWldAmount) external;
+    /// @notice An unset schedule is all zero. A nonzero pending day takes effect at current.end.
+    function getBillingPeriods(uint64 rpId) external view returns (Schedule memory);
+
+    /// @notice Full WLD charge for current or next capacity. A changed end invalidates the quote.
+    function quoteCapacity(BillingContext calldata scope, uint256 amount, uint64 expectedEnd)
+        external
+        view
+        returns (uint256);
+
+    /// @notice Buy capacity only if the period still ends at expectedEnd and the price is within maxWldAmount.
+    function buyCapacity(BillingContext calldata scope, uint256 amount, uint64 expectedEnd, uint256 maxWldAmount)
+        external;
+
+    /// @notice Current WLD base units per registration, rounded up.
+    function unitPrice() external view returns (uint256);
 
     /// @notice Registers `billingNullifier` for `scope`; returns false for an already registered nullifier.
     function register(
@@ -202,16 +222,6 @@ interface IWorldIDBilling {
         external
         view
         returns (uint160 oprfKeyId, uint256[2] memory oprfPublicKey);
-
-    /// @notice AoE month containing `timestamp`; `periodEnd` is exclusive and registration opens 26 hours early.
-    function getBillingPeriod(uint64 timestamp) external view returns (uint64 periodStart, uint64 periodEnd);
-
-    /// @notice Periods that accept registrations at `timestamp`: the period containing it and, during the last 26
-    ///  hours before the next period starts, that next period; `nextPeriodStart` is zero otherwise (WIP-107 §4.3).
-    function getActivePeriods(uint64 timestamp)
-        external
-        view
-        returns (uint64 currentPeriodStart, uint64 nextPeriodStart);
 
     /// @notice Billing OPRF action for `scope` (WIP-107 §4.3).
     function getBillingAction(BillingContext calldata scope) external pure returns (uint256);

@@ -939,6 +939,37 @@ impl TestAnvil {
         })
     }
 
+    /// Sets the RP's anniversary as its manager and returns the resolved current period.
+    pub async fn set_billing_anniversary(
+        &self,
+        manager: PrivateKeySigner,
+        address: Address,
+        rp: RpId,
+        day: u8,
+        seconds: u32,
+    ) -> Result<world_id_primitives::billing::BillingPeriod> {
+        let provider = ProviderBuilder::new()
+            .wallet(EthereumWallet::from(manager))
+            .connect_http(self.rpc_url.parse().context("invalid anvil endpoint URL")?);
+        let contract = world_id_billing::WorldIDBilling::new(address, provider);
+        let receipt = contract
+            .setAnniversaryDay(rp.into_inner(), day, seconds)
+            .send()
+            .await?
+            .get_receipt()
+            .await?;
+        eyre::ensure!(receipt.status(), "failed to set RP anniversary");
+        let period = contract
+            .getBillingPeriods(rp.into_inner())
+            .call()
+            .await?
+            .current;
+        Ok(world_id_primitives::billing::BillingPeriod {
+            start: period.start,
+            end: period.end,
+        })
+    }
+
     /// Marks `scope.rpId` as billed and buys `capacity` registrations for `scope`, paying from
     /// `signer`, who must own the Billing Contract.
     pub async fn purchase_billing_capacity(
@@ -965,8 +996,14 @@ impl TestAnvil {
         eyre::ensure!(receipt.status(), "failed to mark the RP as billed");
 
         let capacity = U256::from(capacity);
+        let schedule = billing.getBillingPeriods(scope.rpId).call().await?;
+        let end = if scope.periodStart == schedule.current.start {
+            schedule.current.end
+        } else {
+            schedule.next.end
+        };
         let cost = billing
-            .quotePurchase(scope.clone(), capacity)
+            .quoteCapacity(scope.clone(), capacity, end)
             .call()
             .await?;
         for receipt in [
@@ -981,7 +1018,7 @@ impl TestAnvil {
                 .get_receipt()
                 .await?,
             billing
-                .purchaseCapacity(scope, capacity, cost)
+                .buyCapacity(scope, capacity, end, cost)
                 .send()
                 .await?
                 .get_receipt()

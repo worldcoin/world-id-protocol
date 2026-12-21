@@ -13,6 +13,7 @@ import {WorldIDBase} from "../../src/core/abstract/WorldIDBase.sol";
 import {Verifier} from "../../src/core/Verifier.sol";
 import {WorldIDVerifier} from "../../src/core/WorldIDVerifier.sol";
 import {IWorldIDVerifier} from "../../src/core/interfaces/IWorldIDVerifier.sol";
+import {IRpRegistry} from "../../src/core/interfaces/IRpRegistry.sol";
 import {IWorldIDBilling} from "../../src/core/interfaces/IWorldIDBilling.sol";
 import {ICredentialSchemaIssuerRegistry} from "../../src/core/interfaces/ICredentialSchemaIssuerRegistry.sol";
 import {IWIP101} from "../../src/core/interfaces/IWIP101.sol";
@@ -202,7 +203,7 @@ interface IERC165Like {
 //                         TESTS                          //
 ////////////////////////////////////////////////////////////
 
-contract WorldIDBillingTest is Test {
+abstract contract BillingFixture is Test {
     uint64 constant OCT_2026 = 1790812800 + 12 hours;
     uint64 constant NOV_2026 = 1793491200 + 12 hours;
     uint64 constant DEC_2026 = 1796083200 + 12 hours;
@@ -236,6 +237,7 @@ contract WorldIDBillingTest is Test {
     MockRpRegistry rpRegistry;
     WorldIDVerifier worldIDVerifier;
 
+    address internal manager = makeAddr("manager");
     address feeRecipient = makeAddr("feeRecipient");
     address rp = makeAddr("rp");
     address user = makeAddr("user");
@@ -243,7 +245,7 @@ contract WorldIDBillingTest is Test {
     address signer;
     uint256 nextNonce = 1;
 
-    function setUp() public {
+    function setUp() public virtual {
         vm.warp(NOW);
         signer = vm.addr(signerPk);
 
@@ -270,6 +272,7 @@ contract WorldIDBillingTest is Test {
         );
         worldIDVerifier = WorldIDVerifier(address(new ERC1967Proxy(address(new WorldIDVerifier()), verifierInit)));
 
+        _manager(manager);
         billing = _deploy(address(wld));
 
         wld.mint(rp, 1_000_000e18);
@@ -279,6 +282,7 @@ contract WorldIDBillingTest is Test {
 
     function _deploy(address token) internal returns (WorldIDBilling) {
         WorldIDBilling implementation = new WorldIDBilling(address(worldIDVerifier), address(rpRegistry));
+        assertLe(address(implementation).code.length, 24576, "EIP-170 implementation size");
         bytes memory initData = abi.encodeCall(
             WorldIDBilling.initialize,
             (
@@ -332,9 +336,22 @@ contract WorldIDBillingTest is Test {
         return abi.encodePacked(r, s, v);
     }
 
+    function _manager(address who) internal {
+        IRpRegistry.RelyingParty memory info;
+        info.manager = who;
+        vm.mockCall(address(rpRegistry), abi.encodeCall(IRpRegistry.getRp, (RP_ID)), abi.encode(info));
+    }
+
+    function _set(uint8 day, uint32 secondsUTC) internal {
+        vm.prank(manager);
+        billing.setAnniversaryDay(RP_ID, day, secondsUTC);
+    }
+
     function _buy(uint64 periodStart, uint256 amount) internal {
+        IWorldIDBilling.Schedule memory schedule = billing.getBillingPeriods(RP_ID);
+        uint64 end = periodStart == schedule.current.start ? schedule.current.end : schedule.next.end;
         vm.prank(rp);
-        billing.purchaseCapacity(_scope(periodStart), amount, type(uint256).max);
+        billing.buyCapacity(_scope(periodStart), amount, end, type(uint256).max);
     }
 
     function _register(IWorldIDBilling.RegistrationAuthorization memory auth, uint256 nullifier)
@@ -344,40 +361,33 @@ contract WorldIDBillingTest is Test {
         vm.prank(user);
         return billing.register(_scope(OCT_2026), auth, NOW, nullifier, _proof());
     }
+}
 
-    ////////////////////////////////////////////////////////////
-    //                        PERIODS                         //
-    ////////////////////////////////////////////////////////////
-
-    function test_GetBillingPeriod_KnownDates() public view {
-        _assertPeriod(NOW, OCT_2026, NOV_2026);
-        _assertPeriod(OCT_2026, OCT_2026, NOV_2026);
-        _assertPeriod(NOV_2026 - 1, OCT_2026, NOV_2026);
-        _assertPeriod(DEC_2026 + 30 days, DEC_2026, JAN_2027);
-        _assertPeriod(1709164800, 1706745600 + 12 hours, 1709251200 + 12 hours); // 2024-02-29 (leap day)
-        _assertPeriod(1832976000 + 28 days, 1832976000 + 12 hours, 1835481600 + 12 hours); // 2028-02-29
-        _assertPeriod(NOV_2026 - 12 hours, OCT_2026, NOV_2026);
-        _assertPeriod(NOV_2026, NOV_2026, DEC_2026);
+contract WorldIDBillingTest is BillingFixture {
+    function setUp() public override {
+        super.setUp();
+        _set(1, 12 hours);
     }
 
-    function _assertPeriod(uint64 timestamp, uint64 start, uint64 end) internal view {
-        (uint64 periodStart, uint64 periodEnd) = billing.getBillingPeriod(timestamp);
-        assertEq(periodStart, start, "start");
-        assertEq(periodEnd, end, "end");
+    function test_BillingDomainIsSetOnlyForInitializedProxy() public {
+        WorldIDBilling implementation = new WorldIDBilling(address(worldIDVerifier), address(rpRegistry));
+        WorldIDBilling uninitialized = WorldIDBilling(address(new ERC1967Proxy(address(implementation), "")));
+        _checkDomain(implementation, "", "");
+        _checkDomain(uninitialized, "", "");
+        _checkDomain(billing, "WorldIDBilling", "1.0");
     }
 
-    function testFuzz_GetBillingPeriod_ContainsTimestamp(uint64 timestamp) public view {
-        timestamp = uint64(bound(timestamp, 12 hours, 253402300799)); // through 9999-12-31
-        (uint64 periodStart, uint64 periodEnd) = billing.getBillingPeriod(timestamp);
-        assertLe(periodStart, timestamp);
-        assertGt(periodEnd, timestamp);
-        assertGe(periodEnd - periodStart, 28 days);
-        assertLe(periodEnd - periodStart, 31 days);
-        assertEq(periodStart % 1 days, 12 hours);
-        (uint64 again,) = billing.getBillingPeriod(periodStart);
-        assertEq(again, periodStart, "canonical");
-        (uint64 next,) = billing.getBillingPeriod(periodEnd);
-        assertEq(next, periodEnd, "next canonical");
+    function _checkDomain(WorldIDBilling target, string memory expectedName, string memory expectedVersion)
+        internal
+        view
+    {
+        (bytes1 fields, string memory name, string memory version, uint256 chainId, address verifyingContract,,) =
+            target.eip712Domain();
+        assertEq(fields, hex"0f");
+        assertEq(name, expectedName);
+        assertEq(version, expectedVersion);
+        assertEq(chainId, block.chainid);
+        assertEq(verifyingContract, address(target));
     }
 
     function test_BillingAction_MatchesSpec() public view {
@@ -389,117 +399,17 @@ contract WorldIDBillingTest is Test {
         assertEq(expected >> 248, 0, "uniqueness prefix");
     }
 
-    function test_GetBillingPeriod_RejectsUnrepresentablePeriod() public {
-        vm.expectRevert(IWorldIDBilling.BillingPeriodBeforeUnixEpoch.selector);
-        billing.getBillingPeriod(12 hours - 1);
-        _assertPeriod(12 hours, 12 hours, 2678400 + 12 hours);
-    }
-
-    function test_Quote_ProratesUntilAoeMonthEnd() public {
-        vm.warp(NOV_2026 - 12 hours);
-        priceSource.set(USD_PER_WLD, vm.getBlockTimestamp());
-        assertEq(billing.quotePurchase(_scope(OCT_2026), 10), 4032258064516130);
-        assertEq(billing.quotePurchase(_scope(NOV_2026), 10), 0.25e18);
-        _buy(OCT_2026, 10);
-        assertEq(wld.balanceOf(feeRecipient), 4032258064516130);
-    }
-
-    function test_Register_OverlapBoundaries() public {
-        _buy(OCT_2026, 1);
-        _buy(NOV_2026, 2);
-        IWorldIDBilling.BillingContext memory october = _scope(OCT_2026);
-        IWorldIDBilling.BillingContext memory november = _scope(NOV_2026);
-
-        vm.warp(NOV_2026 - 26 hours - 1);
-        IWorldIDBilling.RegistrationAuthorization memory auth = _authorize(november);
-        vm.expectRevert(IWorldIDBilling.PeriodNotCurrent.selector);
-        billing.register(november, auth, uint64(vm.getBlockTimestamp()), NULLIFIER, _proof());
-
-        vm.warp(NOV_2026 - 26 hours);
-        auth = _authorize(november);
-        assertTrue(billing.register(november, auth, uint64(vm.getBlockTimestamp()), NULLIFIER, _proof()));
-
-        vm.warp(NOV_2026 - 1);
-        auth = _authorize(october);
-        assertTrue(billing.register(october, auth, uint64(vm.getBlockTimestamp()), NULLIFIER + 2, _proof()));
-        assertTrue(billing.isRegistered(NULLIFIER + 2));
-        assertTrue(billing.isRegistered(NULLIFIER));
-        // NULLIFIER registered for November during the overlap, while October was still the current month.
-        (uint64 rpId, uint64 periodStart, uint64 registeredAt) = billing.registrationOf(NULLIFIER);
-        assertEq(rpId, RP_ID);
-        assertEq(periodStart, NOV_2026);
-        assertEq(registeredAt, NOV_2026 - 26 hours);
-        (rpId, periodStart, registeredAt) = billing.registrationOf(NULLIFIER + 2);
-        assertEq(rpId, RP_ID);
-        assertEq(periodStart, OCT_2026);
-        assertEq(registeredAt, NOV_2026 - 1);
-        assertFalse(billing.isRegistered(NULLIFIER + 1));
-        (rpId, periodStart, registeredAt) = billing.registrationOf(NULLIFIER + 1);
-        assertEq(rpId, 0);
-        assertEq(periodStart, 0);
-        assertEq(registeredAt, 0);
-
-        vm.warp(NOV_2026);
-        auth = _authorize(october);
-        vm.expectRevert(IWorldIDBilling.PeriodNotCurrent.selector);
-        billing.register(october, auth, uint64(vm.getBlockTimestamp()), NULLIFIER, _proof());
-        auth = _authorize(november);
-        assertTrue(billing.register(november, auth, uint64(vm.getBlockTimestamp()), NULLIFIER + 1, _proof()));
-    }
-
-    function test_RegisterMany_OverlapAcrossYearBoundary() public {
-        vm.warp(DEC_2026 + 10 days);
-        priceSource.set(USD_PER_WLD, vm.getBlockTimestamp());
-        _buy(DEC_2026, 1);
-        _buy(JAN_2027, 1);
-        vm.warp(JAN_2027 - 12 hours);
-
-        IWorldIDBilling.Registration[] memory entries = new IWorldIDBilling.Registration[](1);
-        IWorldIDBilling.BillingContext memory december = _scope(DEC_2026);
-        entries[0] = _entry(december, NULLIFIER);
-        entries[0].expiresAtMin = uint64(vm.getBlockTimestamp());
-        assertTrue(billing.registerMany(december, entries)[0]);
-
-        IWorldIDBilling.BillingContext memory january = _scope(JAN_2027);
-        entries[0] = _entry(january, NULLIFIER + 1);
-        entries[0].expiresAtMin = uint64(vm.getBlockTimestamp());
-        assertTrue(billing.registerMany(january, entries)[0]);
-        (, uint256 decemberCount) = billing.getPeriodCapacity(RP_ID, DEC_2026);
-        (, uint256 januaryCount) = billing.getPeriodCapacity(RP_ID, JAN_2027);
-        assertEq(decemberCount, 1);
-        assertEq(januaryCount, 1);
-
-        vm.warp(JAN_2027);
-        vm.expectRevert(IWorldIDBilling.PeriodNotCurrent.selector);
-        billing.registerMany(december, entries);
-    }
-
-    function test_Register_OverlapAcrossLeapMonthBoundary() public {
-        uint64 february = 1706745600 + 12 hours;
-        uint64 march = 1709251200 + 12 hours;
-        vm.warp(february);
-        priceSource.set(USD_PER_WLD, vm.getBlockTimestamp());
-        _buy(february, 1);
-        _buy(march, 1);
-        vm.warp(march - 26 hours);
-
-        IWorldIDBilling.BillingContext memory scope = _scope(february);
-        assertTrue(billing.register(scope, _authorize(scope), uint64(vm.getBlockTimestamp()), NULLIFIER, _proof()));
-        scope = _scope(march);
-        assertTrue(billing.register(scope, _authorize(scope), uint64(vm.getBlockTimestamp()), NULLIFIER + 1, _proof()));
-    }
-
     ////////////////////////////////////////////////////////////
     //                       PURCHASES                        //
     ////////////////////////////////////////////////////////////
 
     function test_Quote_ExactAndRoundsUp() public {
         // 10 * $0.05 / $2 = 0.25 WLD
-        assertEq(billing.quotePurchase(_scope(NOV_2026), 10), 0.25e18);
+        assertEq(billing.quoteCapacity(_scope(NOV_2026), 10, DEC_2026), 0.25e18);
 
         priceSource.set(3e18, NOW);
         // 1 * $0.05 / $3 = 0.0166.. WLD, rounded up
-        assertEq(billing.quotePurchase(_scope(NOV_2026), 1), 16666666666666667);
+        assertEq(billing.quoteCapacity(_scope(NOV_2026), 1, DEC_2026), 16666666666666667);
     }
 
     function test_RejectsNon18DecimalToken() public {
@@ -524,93 +434,66 @@ contract WorldIDBillingTest is Test {
         new ERC1967Proxy(address(implementation), initData);
     }
 
-    function test_Quote_ProratesPurchaseAndTopUp() public {
+    function test_Quote_ChargesFullPriceForPurchaseAndTopUp() public {
         vm.warp(NOV_2026 + 20 days);
         priceSource.set(USD_PER_WLD, vm.getBlockTimestamp());
-        assertEq(billing.quotePurchase(_scope(NOV_2026), 10), 83333333333333334);
+        assertEq(billing.quoteCapacity(_scope(NOV_2026), 10, DEC_2026), 0.25e18);
         _buy(NOV_2026, 10);
-        assertEq(wld.balanceOf(feeRecipient), 83333333333333334);
+        assertEq(wld.balanceOf(feeRecipient), 0.25e18);
 
         vm.warp(NOV_2026 + 21 days);
         priceSource.set(USD_PER_WLD, vm.getBlockTimestamp());
         _buy(NOV_2026, 5);
-        assertEq(wld.balanceOf(feeRecipient), 83333333333333334 + 0.0375e18);
+        assertEq(wld.balanceOf(feeRecipient), 0.375e18);
         (uint256 capacity, uint256 count) = billing.getPeriodCapacity(RP_ID, NOV_2026);
         assertEq(capacity, 15);
         assertEq(count, 0);
     }
 
-    function test_Quote_OverlapDoesNotChangeProration() public {
-        vm.warp(NOV_2026 - 26 hours);
-        priceSource.set(USD_PER_WLD, vm.getBlockTimestamp());
-        assertEq(billing.quotePurchase(_scope(NOV_2026), 10), 0.25e18);
-        assertEq(billing.quotePurchase(_scope(OCT_2026), 10), 8736559139784947);
-
-        vm.warp(NOV_2026 - 1);
-        priceSource.set(USD_PER_WLD, vm.getBlockTimestamp());
-        assertEq(billing.quotePurchase(_scope(OCT_2026), 10), 93339307049);
-
-        vm.warp(NOV_2026);
-        priceSource.set(USD_PER_WLD, vm.getBlockTimestamp());
-        assertEq(billing.quotePurchase(_scope(NOV_2026), 10), 0.25e18);
-        vm.expectRevert(IWorldIDBilling.PeriodOutsidePurchaseWindow.selector);
-        billing.quotePurchase(_scope(OCT_2026), 10);
-    }
-
     function test_Quote_RoundsUpOnce() public {
-        billing.setPricePerWorldID(21);
+        billing.setPricePerWorldID(9);
         vm.warp(NOV_2026 + 18 days);
         priceSource.set(10e18, vm.getBlockTimestamp());
-        assertEq(billing.quotePurchase(_scope(NOV_2026), 1), 1);
+        assertEq(billing.quoteCapacity(_scope(NOV_2026), 1, DEC_2026), 1);
 
         billing.setPricePerWorldID(5);
         vm.warp(NOV_2026 + 10 days);
         priceSource.set(3e18, vm.getBlockTimestamp());
-        assertEq(billing.quotePurchase(_scope(NOV_2026), 1), 2);
+        assertEq(billing.quoteCapacity(_scope(NOV_2026), 1, DEC_2026), 2);
     }
 
-    function test_Quote_FullPrecisionProration() public {
+    function test_Quote_FullPrecision() public {
         billing.setPricePerWorldID(1e18);
         vm.warp(OCT_2026 + 31 days / 2);
         priceSource.set(USD_PER_WLD, vm.getBlockTimestamp());
         uint256 capacity = 1 << 180;
-        assertEq(billing.quotePurchase(_scope(OCT_2026), capacity), capacity * 1e18 / 4);
+        assertEq(billing.quoteCapacity(_scope(OCT_2026), capacity, NOV_2026), capacity * 1e18 / 2);
     }
 
-    function testFuzz_Quote_ProratesCalendarMonths(
-        uint8 monthIndex,
+    function testFuzz_Quote_IndependentOfPurchaseTime(
         uint256 elapsed,
         uint256 capacity,
         uint256 usdPrice,
         uint256 wldPrice
     ) public {
-        uint64[4] memory starts = [uint64(1675209600 + 12 hours), 1706745600 + 12 hours, NOV_2026, OCT_2026];
-        uint256[4] memory durations = [uint256(28 days), 29 days, 30 days, 31 days];
-        uint256 index = monthIndex % starts.length;
-        uint64 start = starts[index];
-        uint256 duration = durations[index];
-        elapsed = bound(elapsed, 0, duration - 1);
         capacity = bound(capacity, 1, 1e12);
         usdPrice = bound(usdPrice, 1, 1e18);
         wldPrice = bound(wldPrice, 1, 1e20);
-        vm.warp(start + elapsed);
+        vm.warp(NOV_2026 + bound(elapsed, 0, 30 days - 1));
         priceSource.set(wldPrice, vm.getBlockTimestamp());
         billing.setPricePerWorldID(usdPrice);
 
-        uint256 numerator = capacity * usdPrice * (duration - elapsed) * 1e18;
-        uint256 denominator = duration * wldPrice;
-        assertEq(billing.quotePurchase(_scope(start), capacity), (numerator + denominator - 1) / denominator);
+        uint256 expected = (capacity * usdPrice * 1e18 + wldPrice - 1) / wldPrice;
+        assertEq(billing.quoteCapacity(_scope(NOV_2026), capacity, DEC_2026), expected);
     }
 
     function test_Purchase_TransfersAndAddsCapacity() public {
         vm.expectEmit(address(billing));
-        emit IWorldIDBilling.CapacityPurchased(
-            RP_ID, OCT_2026, rp, 10, 205645161290322581, USD_PER_WLD, PRICE_PER_WORLD_ID
-        );
+        emit IWorldIDBilling.CapacityPurchased(RP_ID, OCT_2026, rp, 10, 0.25e18, USD_PER_WLD, PRICE_PER_WORLD_ID);
         vm.prank(rp);
-        billing.purchaseCapacity(_scope(OCT_2026), 10, 205645161290322581);
+        billing.buyCapacity(_scope(OCT_2026), 10, NOV_2026, 0.25e18);
 
-        assertEq(wld.balanceOf(feeRecipient), 205645161290322581);
+        assertEq(wld.balanceOf(feeRecipient), 0.25e18);
         (uint256 capacity, uint256 count) = billing.getPeriodCapacity(RP_ID, OCT_2026);
         assertEq(capacity, 10);
         assertEq(count, 0);
@@ -627,39 +510,39 @@ contract WorldIDBillingTest is Test {
 
         vm.prank(rp);
         vm.expectRevert(IWorldIDBilling.PeriodOutsidePurchaseWindow.selector);
-        billing.purchaseCapacity(_scope(DEC_2026), 1, type(uint256).max);
+        billing.buyCapacity(_scope(DEC_2026), 1, 0, type(uint256).max);
 
         vm.prank(rp);
         vm.expectRevert(IWorldIDBilling.PeriodOutsidePurchaseWindow.selector);
-        billing.purchaseCapacity(_scope(1788220800 + 12 hours), 1, type(uint256).max); // 2026-09-01
+        billing.buyCapacity(_scope(1788220800 + 12 hours), 1, 0, type(uint256).max); // 2026-09-01
     }
 
     function test_Purchase_RejectsInvalidContext() public {
         IWorldIDBilling.BillingContext memory scope = _scope(OCT_2026);
 
         scope.periodStart = OCT_2026 + 1;
-        vm.expectRevert(IWorldIDBilling.NonCanonicalPeriodStart.selector);
-        billing.quotePurchase(scope, 1);
+        vm.expectRevert(IWorldIDBilling.PeriodOutsidePurchaseWindow.selector);
+        billing.quoteCapacity(scope, 1, NOV_2026);
 
         scope = _scope(OCT_2026);
         scope.chainId = block.chainid + 1;
         vm.expectRevert(IWorldIDBilling.InvalidChainId.selector);
-        billing.quotePurchase(scope, 1);
+        billing.quoteCapacity(scope, 1, NOV_2026);
 
         scope = _scope(OCT_2026);
         scope.billingContract = address(0xBEEF);
         vm.expectRevert(IWorldIDBilling.InvalidBillingContract.selector);
-        billing.quotePurchase(scope, 1);
+        billing.quoteCapacity(scope, 1, NOV_2026);
 
         vm.expectRevert(IWorldIDBilling.ZeroCapacityAmount.selector);
-        billing.quotePurchase(_scope(OCT_2026), 0);
+        billing.quoteCapacity(_scope(OCT_2026), 0, NOV_2026);
     }
 
     function test_Purchase_RejectsUnknownOrInactiveRp() public {
         rpRegistry.set(RP_ID, OPRF_KEY_ID, signer, false);
         vm.prank(rp);
         vm.expectRevert(MockRpRegistry.RpIdInactive.selector);
-        billing.purchaseCapacity(_scope(OCT_2026), 1, type(uint256).max);
+        billing.buyCapacity(_scope(OCT_2026), 1, NOV_2026, type(uint256).max);
         assertEq(wld.balanceOf(feeRecipient), 0);
     }
 
@@ -671,17 +554,13 @@ contract WorldIDBillingTest is Test {
 
         vm.prank(rp);
         vm.expectRevert(IWorldIDBilling.PeriodOutsidePurchaseWindow.selector);
-        billing.purchaseCapacity(_scope(1801440000 + 12 hours), 1, type(uint256).max); // 2027-02-01
+        billing.buyCapacity(_scope(1801440000 + 12 hours), 1, 0, type(uint256).max); // 2027-02-01
     }
 
     function test_Purchase_RejectsAboveMax() public {
         vm.prank(rp);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IWorldIDBilling.MaxWldAmountExceeded.selector, 205645161290322581, 205645161290322581 - 1
-            )
-        );
-        billing.purchaseCapacity(_scope(OCT_2026), 10, 205645161290322581 - 1);
+        vm.expectRevert(abi.encodeWithSelector(IWorldIDBilling.MaxWldAmountExceeded.selector, 0.25e18, 0.25e18 - 1));
+        billing.buyCapacity(_scope(OCT_2026), 10, NOV_2026, 0.25e18 - 1);
     }
 
     function test_Purchase_RejectsBadPrices() public {
@@ -689,36 +568,36 @@ contract WorldIDBillingTest is Test {
 
         priceSource.set(0, NOW);
         vm.expectRevert(IWorldIDBilling.InvalidPrice.selector);
-        billing.quotePurchase(scope, 1);
+        billing.quoteCapacity(scope, 1, NOV_2026);
 
         priceSource.set(USD_PER_WLD, NOW + 1);
         vm.expectRevert(abi.encodeWithSelector(IWorldIDBilling.PriceFromFuture.selector, NOW + 1));
-        billing.quotePurchase(scope, 1);
+        billing.quoteCapacity(scope, 1, NOV_2026);
 
         priceSource.set(USD_PER_WLD, NOW - MAX_PRICE_AGE - 1);
         vm.expectRevert(abi.encodeWithSelector(IWorldIDBilling.StalePrice.selector, NOW - MAX_PRICE_AGE - 1));
-        billing.quotePurchase(scope, 1);
+        billing.quoteCapacity(scope, 1, NOV_2026);
 
         priceSource.set(USD_PER_WLD, NOW - MAX_PRICE_AGE);
-        billing.quotePurchase(scope, 1);
+        billing.quoteCapacity(scope, 1, NOV_2026);
 
         priceSource.setAnswer(-1);
         vm.expectRevert(IWorldIDBilling.InvalidPrice.selector);
-        billing.quotePurchase(scope, 1);
+        billing.quoteCapacity(scope, 1, NOV_2026);
 
         priceSource.setBroken(true);
         vm.expectRevert(IWorldIDBilling.PriceUnavailable.selector);
-        billing.quotePurchase(scope, 1);
+        billing.quoteCapacity(scope, 1, NOV_2026);
     }
 
     /// @dev WIP-107 §4.9: the adapter normalizes to 1e18, so other scales are rejected instead of rescaled.
     function test_Price_Requires18Decimals() public {
         priceSource.setDecimals(8);
         vm.expectRevert(abi.encodeWithSelector(IWorldIDBilling.InvalidPriceDecimals.selector, 8));
-        billing.quotePurchase(_scope(NOV_2026), 10);
+        billing.quoteCapacity(_scope(NOV_2026), 10, DEC_2026);
         priceSource.setDecimals(20);
         vm.expectRevert(abi.encodeWithSelector(IWorldIDBilling.InvalidPriceDecimals.selector, 20));
-        billing.quotePurchase(_scope(NOV_2026), 10);
+        billing.quoteCapacity(_scope(NOV_2026), 10, DEC_2026);
 
         vm.expectRevert(abi.encodeWithSelector(IWorldIDBilling.InvalidPriceDecimals.selector, 20));
         billing.setPriceSource(address(priceSource));
@@ -740,15 +619,9 @@ contract WorldIDBillingTest is Test {
         new ERC1967Proxy(address(implementation), initData);
     }
 
-    /// @dev Prices that would overflow `duration * usdPerWld` fail with `InvalidPrice`, not an arithmetic panic.
-    function test_Price_RejectsOutOfBoundsAnswer() public {
-        uint256 maxPrice = type(uint256).max / 31 days;
-        priceSource.setAnswer(int256(maxPrice + 1));
-        vm.expectRevert(IWorldIDBilling.InvalidPrice.selector);
-        billing.quotePurchase(_scope(OCT_2026), 1);
-
-        priceSource.setAnswer(int256(maxPrice));
-        assertEq(billing.quotePurchase(_scope(OCT_2026), 1), 1, "largest accepted price quotes without overflow");
+    function test_Price_MaxPositiveAnswerRoundsUp() public {
+        priceSource.setAnswer(type(int256).max);
+        assertEq(billing.quoteCapacity(_scope(OCT_2026), 1, NOV_2026), 1);
     }
 
     function test_Purchase_BadPriceKeepsExistingCapacity() public {
@@ -756,7 +629,7 @@ contract WorldIDBillingTest is Test {
         priceSource.setBroken(true);
         vm.prank(rp);
         vm.expectRevert(IWorldIDBilling.PriceUnavailable.selector);
-        billing.purchaseCapacity(_scope(OCT_2026), 1, type(uint256).max);
+        billing.buyCapacity(_scope(OCT_2026), 1, NOV_2026, type(uint256).max);
         (uint256 capacity,) = billing.getPeriodCapacity(RP_ID, OCT_2026);
         assertEq(capacity, 3);
     }
@@ -764,16 +637,14 @@ contract WorldIDBillingTest is Test {
     function test_Purchase_RejectsFeeOnTransfer() public {
         FeeOnTransferToken token = new FeeOnTransferToken();
         WorldIDBilling feeBilling = _deploy(address(token));
+        vm.prank(manager);
+        feeBilling.setAnniversaryDay(RP_ID, 1, 12 hours);
         token.mint(rp, 1e18);
         vm.startPrank(rp);
         token.approve(address(feeBilling), type(uint256).max);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                IWorldIDBilling.FeeTransferMismatch.selector, 205645161290322581, 205645161290322581 - 1
-            )
-        );
-        feeBilling.purchaseCapacity(
-            IWorldIDBilling.BillingContext(block.chainid, address(feeBilling), RP_ID, OCT_2026), 10, 1e18
+        vm.expectRevert(abi.encodeWithSelector(IWorldIDBilling.FeeTransferMismatch.selector, 0.25e18, 0.25e18 - 1));
+        feeBilling.buyCapacity(
+            IWorldIDBilling.BillingContext(block.chainid, address(feeBilling), RP_ID, OCT_2026), 10, NOV_2026, 1e18
         );
         vm.stopPrank();
     }
@@ -791,30 +662,13 @@ contract WorldIDBillingTest is Test {
     //                     REGISTRATION                       //
     ////////////////////////////////////////////////////////////
 
-    /// @dev Same boundaries as `test_Register_OverlapBoundaries`, through the view clients use to pick contexts.
-    function test_GetActivePeriods_Overlap() public view {
-        _assertActivePeriods(NOV_2026 - 26 hours - 1, OCT_2026, 0);
-        _assertActivePeriods(NOV_2026 - 26 hours, OCT_2026, NOV_2026);
-        _assertActivePeriods(NOV_2026 - 1, OCT_2026, NOV_2026);
-        _assertActivePeriods(NOV_2026, NOV_2026, 0);
-        // Across a year boundary, with a 31-day December.
-        _assertActivePeriods(JAN_2027 - 26 hours, DEC_2026, JAN_2027);
-        _assertActivePeriods(JAN_2027, JAN_2027, 0);
-    }
-
-    function _assertActivePeriods(uint64 timestamp, uint64 expectedCurrent, uint64 expectedNext) internal view {
-        (uint64 current, uint64 next) = billing.getActivePeriods(timestamp);
-        assertEq(current, expectedCurrent, "current period");
-        assertEq(next, expectedNext, "next period");
-    }
-
     function test_Register_FirstAndDuplicate() public {
         _buy(OCT_2026, 1);
         IWorldIDBilling.BillingContext memory scope = _scope(OCT_2026);
 
         IWorldIDBilling.RegistrationAuthorization memory auth = _authorize(scope);
         vm.expectEmit(address(billing));
-        emit IWorldIDBilling.Registered(RP_ID, OCT_2026, NULLIFIER);
+        emit IWorldIDBilling.RegisteredForPeriod(RP_ID, OCT_2026, NULLIFIER, NOV_2026);
         assertTrue(_register(auth, NULLIFIER));
         assertTrue(billing.isRegistered(NULLIFIER));
         assertTrue(billing.usedNonces(RP_ID, auth.nonce));
@@ -872,9 +726,9 @@ contract WorldIDBillingTest is Test {
         entries[2] = _entry(scope, NULLIFIER);
 
         vm.expectEmit(address(billing));
-        emit IWorldIDBilling.Registered(RP_ID, OCT_2026, NULLIFIER);
+        emit IWorldIDBilling.RegisteredForPeriod(RP_ID, OCT_2026, NULLIFIER, NOV_2026);
         vm.expectEmit(address(billing));
-        emit IWorldIDBilling.Registered(RP_ID, OCT_2026, NULLIFIER + 1);
+        emit IWorldIDBilling.RegisteredForPeriod(RP_ID, OCT_2026, NULLIFIER + 1, NOV_2026);
         vm.prank(user);
         bool[] memory successes = billing.registerMany(scope, entries);
 
@@ -939,7 +793,7 @@ contract WorldIDBillingTest is Test {
         vm.expectRevert(IWorldIDBilling.InvalidBillingContract.selector);
         billing.registerMany(scope, none);
 
-        vm.expectRevert(IWorldIDBilling.NonCanonicalPeriodStart.selector);
+        vm.expectRevert(IWorldIDBilling.PeriodNotCurrent.selector);
         billing.registerMany(_scope(OCT_2026 + 1), none);
 
         vm.expectRevert(IWorldIDBilling.PeriodNotCurrent.selector);
@@ -1198,7 +1052,7 @@ contract WorldIDBillingTest is Test {
         vm.expectRevert(IWorldIDBilling.PinnedOprfKeyChanged.selector);
         _register(auth, NULLIFIER);
 
-        vm.warp(NOV_2026 - 26 hours);
+        vm.warp(NOV_2026);
         IWorldIDBilling.BillingContext memory november = _scope(NOV_2026);
         assertTrue(
             billing.register(november, _authorize(november), uint64(vm.getBlockTimestamp()), NULLIFIER + 2, _proof())
@@ -1220,7 +1074,7 @@ contract WorldIDBillingTest is Test {
         uint256 balanceBefore = wld.balanceOf(rp);
         vm.prank(rp);
         vm.expectRevert(IWorldIDBilling.PinnedOprfKeyChanged.selector);
-        billing.purchaseCapacity(_scope(OCT_2026), 10, type(uint256).max);
+        billing.buyCapacity(_scope(OCT_2026), 10, NOV_2026, type(uint256).max);
         (uint256 capacity,) = billing.getPeriodCapacity(RP_ID, OCT_2026);
         assertEq(capacity, 1);
         assertEq(wld.balanceOf(rp), balanceBefore, "no payment for a frozen period");
@@ -1240,7 +1094,7 @@ contract WorldIDBillingTest is Test {
         billing.setPaused(true);
         vm.prank(rp);
         vm.expectRevert(PausableUpgradeable.EnforcedPause.selector);
-        billing.purchaseCapacity(_scope(OCT_2026), 1, type(uint256).max);
+        billing.buyCapacity(_scope(OCT_2026), 1, NOV_2026, type(uint256).max);
         (uint256 capacity,) = billing.getPeriodCapacity(RP_ID, OCT_2026);
         assertEq(capacity, 2, "pause preserves purchased capacity");
 
@@ -1254,13 +1108,13 @@ contract WorldIDBillingTest is Test {
         rpRegistry.set(RP_ID, OPRF_KEY_ID + 1, signer, true);
         vm.prank(rp);
         vm.expectRevert(IWorldIDBilling.OprfKeyMismatch.selector);
-        billing.purchaseCapacity(_scope(OCT_2026), 1, type(uint256).max);
+        billing.buyCapacity(_scope(OCT_2026), 1, NOV_2026, type(uint256).max);
 
         rpRegistry.set(RP_ID, OPRF_KEY_ID, signer, true);
         oprfKeyRegistry.set(OPRF_KEY_ID, 0, 0);
         vm.prank(rp);
         vm.expectRevert(IWorldIDBilling.OprfKeyMismatch.selector);
-        billing.purchaseCapacity(_scope(OCT_2026), 1, type(uint256).max);
+        billing.buyCapacity(_scope(OCT_2026), 1, NOV_2026, type(uint256).max);
     }
 
     function test_Register_RejectsBadEoaSignatures() public {
@@ -1572,7 +1426,7 @@ contract WorldIDBillingTest is Test {
     function test_Implementation_CannotBeUsedDirectly() public {
         WorldIDBilling implementation = new WorldIDBilling(address(worldIDVerifier), address(rpRegistry));
         vm.expectRevert();
-        implementation.quotePurchase(_scope(OCT_2026), 1);
+        implementation.quoteCapacity(_scope(OCT_2026), 1, NOV_2026);
 
         // Getters revert instead of returning the implementation's empty storage.
         vm.expectRevert();

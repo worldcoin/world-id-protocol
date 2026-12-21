@@ -180,6 +180,56 @@
   },
   {
     "type": "function",
+    "name": "buyCapacity",
+    "inputs": [
+      {
+        "name": "scope",
+        "type": "tuple",
+        "internalType": "struct IWorldIDBilling.BillingContext",
+        "components": [
+          {
+            "name": "chainId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "billingContract",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "rpId",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "periodStart",
+            "type": "uint64",
+            "internalType": "uint64"
+          }
+        ]
+      },
+      {
+        "name": "amount",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "expectedEnd",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "maxWldAmount",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "eip712Domain",
     "inputs": [],
     "outputs": [
@@ -220,30 +270,6 @@
       }
     ],
     "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "getActivePeriods",
-    "inputs": [
-      {
-        "name": "timestamp",
-        "type": "uint64",
-        "internalType": "uint64"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "currentPeriodStart",
-        "type": "uint64",
-        "internalType": "uint64"
-      },
-      {
-        "name": "nextPeriodStart",
-        "type": "uint64",
-        "internalType": "uint64"
-      }
-    ],
-    "stateMutability": "pure"
   },
   {
     "type": "function",
@@ -288,27 +314,92 @@
   },
   {
     "type": "function",
-    "name": "getBillingPeriod",
+    "name": "getBillingPeriods",
     "inputs": [
       {
-        "name": "timestamp",
+        "name": "rpId",
         "type": "uint64",
         "internalType": "uint64"
       }
     ],
     "outputs": [
       {
-        "name": "periodStart",
-        "type": "uint64",
-        "internalType": "uint64"
-      },
-      {
-        "name": "periodEnd",
-        "type": "uint64",
-        "internalType": "uint64"
+        "name": "schedule",
+        "type": "tuple",
+        "internalType": "struct IWorldIDBilling.Schedule",
+        "components": [
+          {
+            "name": "active",
+            "type": "tuple",
+            "internalType": "struct IWorldIDBilling.Anniversary",
+            "components": [
+              {
+                "name": "day",
+                "type": "uint8",
+                "internalType": "uint8"
+              },
+              {
+                "name": "secondsUTC",
+                "type": "uint32",
+                "internalType": "uint32"
+              }
+            ]
+          },
+          {
+            "name": "pending",
+            "type": "tuple",
+            "internalType": "struct IWorldIDBilling.Anniversary",
+            "components": [
+              {
+                "name": "day",
+                "type": "uint8",
+                "internalType": "uint8"
+              },
+              {
+                "name": "secondsUTC",
+                "type": "uint32",
+                "internalType": "uint32"
+              }
+            ]
+          },
+          {
+            "name": "current",
+            "type": "tuple",
+            "internalType": "struct IWorldIDBilling.Period",
+            "components": [
+              {
+                "name": "start",
+                "type": "uint64",
+                "internalType": "uint64"
+              },
+              {
+                "name": "end",
+                "type": "uint64",
+                "internalType": "uint64"
+              }
+            ]
+          },
+          {
+            "name": "next",
+            "type": "tuple",
+            "internalType": "struct IWorldIDBilling.Period",
+            "components": [
+              {
+                "name": "start",
+                "type": "uint64",
+                "internalType": "uint64"
+              },
+              {
+                "name": "end",
+                "type": "uint64",
+                "internalType": "uint64"
+              }
+            ]
+          }
+        ]
       }
     ],
-    "stateMutability": "pure"
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -568,6 +659,110 @@
   },
   {
     "type": "function",
+    "name": "previewAnniversaryDay",
+    "inputs": [
+      {
+        "name": "rpId",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "day",
+        "type": "uint8",
+        "internalType": "uint8"
+      },
+      {
+        "name": "secondsUTC",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "schedule",
+        "type": "tuple",
+        "internalType": "struct IWorldIDBilling.Schedule",
+        "components": [
+          {
+            "name": "active",
+            "type": "tuple",
+            "internalType": "struct IWorldIDBilling.Anniversary",
+            "components": [
+              {
+                "name": "day",
+                "type": "uint8",
+                "internalType": "uint8"
+              },
+              {
+                "name": "secondsUTC",
+                "type": "uint32",
+                "internalType": "uint32"
+              }
+            ]
+          },
+          {
+            "name": "pending",
+            "type": "tuple",
+            "internalType": "struct IWorldIDBilling.Anniversary",
+            "components": [
+              {
+                "name": "day",
+                "type": "uint8",
+                "internalType": "uint8"
+              },
+              {
+                "name": "secondsUTC",
+                "type": "uint32",
+                "internalType": "uint32"
+              }
+            ]
+          },
+          {
+            "name": "current",
+            "type": "tuple",
+            "internalType": "struct IWorldIDBilling.Period",
+            "components": [
+              {
+                "name": "start",
+                "type": "uint64",
+                "internalType": "uint64"
+              },
+              {
+                "name": "end",
+                "type": "uint64",
+                "internalType": "uint64"
+              }
+            ]
+          },
+          {
+            "name": "next",
+            "type": "tuple",
+            "internalType": "struct IWorldIDBilling.Period",
+            "components": [
+              {
+                "name": "start",
+                "type": "uint64",
+                "internalType": "uint64"
+              },
+              {
+                "name": "end",
+                "type": "uint64",
+                "internalType": "uint64"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "initial",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "pricePerWorldID",
     "inputs": [],
     "outputs": [
@@ -607,7 +802,7 @@
   },
   {
     "type": "function",
-    "name": "purchaseCapacity",
+    "name": "quoteCapacity",
     "inputs": [
       {
         "name": "scope",
@@ -637,59 +832,19 @@
         ]
       },
       {
-        "name": "capacityAmount",
+        "name": "amount",
         "type": "uint256",
         "internalType": "uint256"
       },
       {
-        "name": "maxWldAmount",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "quotePurchase",
-    "inputs": [
-      {
-        "name": "scope",
-        "type": "tuple",
-        "internalType": "struct IWorldIDBilling.BillingContext",
-        "components": [
-          {
-            "name": "chainId",
-            "type": "uint256",
-            "internalType": "uint256"
-          },
-          {
-            "name": "billingContract",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "rpId",
-            "type": "uint64",
-            "internalType": "uint64"
-          },
-          {
-            "name": "periodStart",
-            "type": "uint64",
-            "internalType": "uint64"
-          }
-        ]
-      },
-      {
-        "name": "capacityAmount",
-        "type": "uint256",
-        "internalType": "uint256"
+        "name": "expectedEnd",
+        "type": "uint64",
+        "internalType": "uint64"
       }
     ],
     "outputs": [
       {
-        "name": "wldAmount",
+        "name": "cost",
         "type": "uint256",
         "internalType": "uint256"
       }
@@ -947,6 +1102,29 @@
   },
   {
     "type": "function",
+    "name": "setAnniversaryDay",
+    "inputs": [
+      {
+        "name": "rpId",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "day",
+        "type": "uint8",
+        "internalType": "uint8"
+      },
+      {
+        "name": "secondsUTC",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "setBilledRp",
     "inputs": [
       {
@@ -1087,6 +1265,19 @@
   },
   {
     "type": "function",
+    "name": "unitPrice",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "upgradeToAndCall",
     "inputs": [
       {
@@ -1126,6 +1317,37 @@
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "event",
+    "name": "AnniversarySet",
+    "inputs": [
+      {
+        "name": "rpId",
+        "type": "uint64",
+        "indexed": true,
+        "internalType": "uint64"
+      },
+      {
+        "name": "day",
+        "type": "uint8",
+        "indexed": false,
+        "internalType": "uint8"
+      },
+      {
+        "name": "secondsUTC",
+        "type": "uint32",
+        "indexed": false,
+        "internalType": "uint32"
+      },
+      {
+        "name": "effectiveAt",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      }
+    ],
+    "anonymous": false
   },
   {
     "type": "event",
@@ -1418,7 +1640,7 @@
   },
   {
     "type": "event",
-    "name": "Registered",
+    "name": "RegisteredForPeriod",
     "inputs": [
       {
         "name": "rpId",
@@ -1437,6 +1659,12 @@
         "type": "uint256",
         "indexed": true,
         "internalType": "uint256"
+      },
+      {
+        "name": "periodEnd",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
       }
     ],
     "anonymous": false
@@ -1530,7 +1758,7 @@
   },
   {
     "type": "error",
-    "name": "BillingPeriodBeforeUnixEpoch",
+    "name": "AnniversaryNotSet",
     "inputs": []
   },
   {
@@ -1685,17 +1913,17 @@
   },
   {
     "type": "error",
-    "name": "NonCanonicalPeriodStart",
-    "inputs": []
-  },
-  {
-    "type": "error",
     "name": "NonceAlreadyUsed",
     "inputs": []
   },
   {
     "type": "error",
     "name": "NotInitializing",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NotRpManager",
     "inputs": []
   },
   {
@@ -1724,6 +1952,11 @@
         "internalType": "address"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "PeriodChanged",
+    "inputs": []
   },
   {
     "type": "error",
