@@ -41,19 +41,24 @@ use world_id_primitives::{
     Config, EmbeddingSimilarityParams, FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
     POH_ISSUER_SCHEMA_ID, ProofResponse, SELFIE_CHECK_ISSUER_SCHEMA_ID, ServiceEndpoint,
     SessionRef, TREE_DEPTH,
-    api_types::GatewayRequestState,
-    billing::{BillingContext, BillingWitness},
+    api_types::{
+        BillingAnniversary, BillingSchedule, GatewayRequestState, IndexerBillingPeriodsResponse,
+    },
+    billing::{BillingContext, BillingPeriod, BillingWitness},
     merkle::AccountInclusionProof,
 };
 
 use crate::{
-    anvil::{TestAnvil, world_id_billing::IWorldIDBilling},
+    anvil::{
+        TestAnvil,
+        world_id_billing::{IWorldIDBilling, WorldIDBilling},
+    },
     fixtures::{
         MerkleFixture, RegistryTestContext, build_base_credential, generate_rp_fixture,
         single_leaf_merkle_fixture,
     },
     redis_testcontainer,
-    stubs::{SpawnedKeyGens, spawn_indexer_stub, spawn_oprf_nodes_with_billing},
+    stubs::{SpawnedKeyGens, spawn_indexer_stub_with_schedule, spawn_oprf_nodes_with_billing},
 };
 
 /// The Credential the fixture account holds.
@@ -220,19 +225,6 @@ impl EmbeddingSimilarityFixture {
         .await?;
         let leaf_index = authenticator.leaf_index();
 
-        // Indexer stub serving the account's inclusion proof.
-        let MerkleFixture {
-            key_set,
-            inclusion_proof,
-            root: merkle_root,
-            ..
-        } = single_leaf_merkle_fixture(vec![authenticator.offchain_pubkey()], leaf_index)?;
-        let (indexer_url, indexer) = spawn_indexer_stub(
-            leaf_index,
-            AccountInclusionProof::<{ TREE_DEPTH }>::new(inclusion_proof, key_set),
-        )
-        .await?;
-
         // OPRF nodes for credential blinding, and billing queries if billed.
         let connection_string = crate::shared_postgres_testcontainer().await?;
         let secret_managers =
@@ -295,8 +287,8 @@ impl EmbeddingSimilarityFixture {
                         anvil.signer(3)?,
                         deployment.billing,
                         rp_fixture.world_rp_id,
-                        1,
-                        12 * 60 * 60,
+                        10,
+                        14 * 60 * 60,
                     )
                     .await?;
                 let scope = BillingContext {
@@ -328,6 +320,24 @@ impl EmbeddingSimilarityFixture {
             }
             None => None,
         };
+
+        // Indexer stub serving the account's inclusion proof.
+        let MerkleFixture {
+            key_set,
+            inclusion_proof,
+            root: merkle_root,
+            ..
+        } = single_leaf_merkle_fixture(vec![authenticator.offchain_pubkey()], leaf_index)?;
+        let snapshot = match &billing {
+            Some(billing) => Some(billing.snapshot(&anvil).await?),
+            None => None,
+        };
+        let (indexer_url, indexer) = spawn_indexer_stub_with_schedule(
+            leaf_index,
+            AccountInclusionProof::<{ TREE_DEPTH }>::new(inclusion_proof, key_set),
+            snapshot,
+        )
+        .await?;
 
         // Authenticator pointed at the indexer, gateway and OPRF nodes.
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -460,9 +470,21 @@ impl EmbeddingSimilarityFixture {
             .billing
             .as_ref()
             .ok_or_else(|| eyre!("the fixture was spawned without billing"))?;
+        let schedule = self
+            .authenticator
+            .fetch_billing_periods(billing.contract, billing.scope.rp_id)
+            .await?
+            .schedule
+            .ok_or_else(|| eyre!("missing RP billing schedule"))?;
         let query = self
             .authenticator
-            .generate_billing_nullifier(&self.proof_request, &billing.scope, now_secs(), None)
+            .generate_billing_nullifier(
+                &self.proof_request,
+                &billing.scope,
+                schedule.current,
+                now_secs(),
+                None,
+            )
             .await?;
         let witness = query.billing_witness();
         let registration = self.authenticator.generate_billing_registration(
@@ -550,6 +572,45 @@ impl EmbeddingSimilarityFixture {
             self.artifacts.as_ref(),
         )
         .await
+    }
+}
+
+impl FixtureBilling {
+    /// Serve the same contract snapshot to the fixture and downstream SDK tests.
+    async fn snapshot(&self, anvil: &TestAnvil) -> Result<IndexerBillingPeriodsResponse> {
+        let provider = anvil.provider()?;
+        let head = provider
+            .get_block_by_number(alloy::eips::BlockNumberOrTag::Latest)
+            .await?
+            .ok_or_else(|| eyre!("missing Anvil head"))?
+            .header;
+        let schedule = WorldIDBilling::new(self.contract, provider)
+            .getBillingPeriods(self.scope.rp_id.into_inner())
+            .block(alloy::eips::BlockId::hash_canonical(head.hash))
+            .call()
+            .await?;
+        Ok(IndexerBillingPeriodsResponse {
+            chain_id: self.chain_id,
+            billing_contract: self.contract,
+            block_number: head.number,
+            block_timestamp: head.timestamp,
+            rp_id: self.scope.rp_id,
+            schedule: Some(BillingSchedule {
+                active: BillingAnniversary {
+                    day: schedule.active.day,
+                    seconds_utc: schedule.active.secondsUTC,
+                },
+                pending: None,
+                current: BillingPeriod {
+                    start: schedule.current.start,
+                    end: schedule.current.end,
+                },
+                next: BillingPeriod {
+                    start: schedule.next.start,
+                    end: schedule.next.end,
+                },
+            }),
+        })
     }
 }
 

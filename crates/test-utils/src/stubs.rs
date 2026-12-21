@@ -5,7 +5,12 @@ use alloy::{
     signers::local::PrivateKeySigner,
 };
 use ark_serialize::CanonicalSerialize;
-use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::StatusCode,
+    routing::{get, post},
+};
 use eyre::{Context as _, Result};
 use secrecy::SecretString;
 use semver::VersionReq;
@@ -22,7 +27,10 @@ use world_id_oprf_node::config::{
 };
 use world_id_primitives::{
     TREE_DEPTH,
-    api_types::{IndexerAuthenticatorPubkeysResponse, IndexerQueryRequest},
+    api_types::{
+        IndexerAuthenticatorPubkeysResponse, IndexerBillingPeriodsQuery,
+        IndexerBillingPeriodsResponse, IndexerQueryRequest,
+    },
     merkle::AccountInclusionProof,
 };
 
@@ -65,6 +73,14 @@ pub async fn spawn_indexer_stub(
     leaf_index: u64,
     proof: AccountInclusionProof<{ TREE_DEPTH }>,
 ) -> Result<(String, JoinHandle<()>)> {
+    spawn_indexer_stub_with_schedule(leaf_index, proof, None).await
+}
+
+pub(crate) async fn spawn_indexer_stub_with_schedule(
+    leaf_index: u64,
+    proof: AccountInclusionProof<{ TREE_DEPTH }>,
+    snapshot: Option<IndexerBillingPeriodsResponse>,
+) -> Result<(String, JoinHandle<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .wrap_err("failed to bind indexer stub listener")?;
@@ -75,6 +91,17 @@ pub async fn spawn_indexer_stub(
     let handle = tokio::spawn(async move {
         let app =
             Router::new()
+                .route(
+                    "/billing/periods",
+                    get(
+                        move |Query(query): Query<IndexerBillingPeriodsQuery>| async move {
+                            snapshot
+                                .filter(|response| response.rp_id == query.rp_id)
+                                .map(Json)
+                                .ok_or(StatusCode::NOT_FOUND)
+                        },
+                    ),
+                )
                 .route(
                     "/inclusion-proof",
                     post(
