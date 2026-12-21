@@ -213,8 +213,8 @@ impl Authenticator {
     ///
     /// # Arguments
     /// - `proof_request`: the Proof of Embedding Similarity request received from the RP.
-    /// - `scope`: the billing context to register for, see
-    ///   [`registration_period_start`](world_id_primitives::billing::registration_period_start).
+    /// - `scope`: the billing context to register for. This client still checks the legacy
+    ///   fixed calendar and cannot validate arbitrary RP anniversaries.
     /// - `now`: the current Unix timestamp, used to reject expired requests and inactive periods.
     /// - `account_inclusion_proof`: an optionally cached object can be passed to
     ///   avoid an additional network call. If not passed, it'll be fetched from the indexer.
