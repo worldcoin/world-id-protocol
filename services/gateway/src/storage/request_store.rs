@@ -895,15 +895,16 @@ mod tests {
             blocked_by: Vec::new(),
         };
         let duplicate = CreateRequestOutcome::DuplicateInflight(address_lock.clone());
+        let create_kind = GatewayRequestKind::CreateAccount;
         let insert_kind = GatewayRequestKind::InsertAuthenticator;
 
         store
-            .create_request("create", GatewayRequestKind::CreateAccount, &create, 10)
+            .create_request("create", create_kind, &create, 10, None)
             .await
             .unwrap();
         assert_eq!(
             store
-                .create_request("insert", insert_kind, &insert, 11)
+                .create_request("insert", insert_kind, &insert, 11, None)
                 .await
                 .unwrap(),
             duplicate,
@@ -921,14 +922,14 @@ mod tests {
         store.update_status("create", &finalized, 12).await.unwrap();
         assert_eq!(
             store
-                .create_request("insert", insert_kind, &insert, 13)
+                .create_request("insert", insert_kind, &insert, 13, None)
                 .await
                 .unwrap(),
             CreateRequestOutcome::Created,
         );
         assert_eq!(
             store
-                .create_request("create-2", GatewayRequestKind::CreateAccount, &create, 14)
+                .create_request("create-2", create_kind, &create, 14, None)
                 .await
                 .unwrap(),
             duplicate,

@@ -232,7 +232,7 @@ mod tests {
             Self {
                 registry: WorldIdRegistryInstance::new(address, Arc::new(provider)),
                 domain: domain(chain_id, address),
-                tracker: RequestTracker::new(redis_url, None, 60).await,
+                tracker: RequestTracker::new(redis_url, None, None, 60).await,
                 anvil,
                 _redis,
                 owners,
