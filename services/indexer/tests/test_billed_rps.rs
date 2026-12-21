@@ -380,20 +380,6 @@ async fn live_billing_reads_distinguish_disabled_and_invalid_contracts() {
     }
 }
 
-async fn periods(rp_id: u64) -> IndexerBillingPeriodsResponse {
-    reqwest::get(format!(
-        "http://127.0.0.1:8124/billing/periods?rp_id={}",
-        RpId::new(rp_id)
-    ))
-    .await
-    .unwrap()
-    .error_for_status()
-    .unwrap()
-    .json()
-    .await
-    .unwrap()
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn billing_periods_and_capacity_follow_the_rp_schedule() {
     let setup = TestSetup::new().await;
@@ -565,6 +551,20 @@ async fn billing_periods_and_capacity_follow_the_rp_schedule() {
     );
 
     indexer_task.abort();
+}
+
+async fn periods(rp_id: u64) -> IndexerBillingPeriodsResponse {
+    reqwest::get(format!(
+        "http://127.0.0.1:8124/billing/periods?rp_id={}",
+        RpId::new(rp_id)
+    ))
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json()
+    .await
+    .unwrap()
 }
 
 /// Writes `WorldIDBilling._capacities[rp_id][period_start]` (storage slot 6) directly.
