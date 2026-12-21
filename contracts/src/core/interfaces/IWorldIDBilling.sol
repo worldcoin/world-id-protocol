@@ -11,7 +11,25 @@ interface IWorldIDBilling {
     //                        STRUCTS                         //
     ////////////////////////////////////////////////////////////
 
-    /// @notice Identifies one deployment, RP and billing period; registration overlaps adjacent periods.
+    /// @notice UTC anniversary and half-open periods. A zero day means unset.
+    struct Anniversary {
+        uint8 day;
+        uint32 secondsUTC;
+    }
+
+    struct Period {
+        uint64 start;
+        uint64 end;
+    }
+
+    struct Schedule {
+        Anniversary active;
+        Anniversary pending;
+        Period current;
+        Period next;
+    }
+
+    /// @notice Identifies one deployment, RP and billing period.
     struct BillingContext {
         uint256 chainId;
         address billingContract;
@@ -65,6 +83,7 @@ interface IWorldIDBilling {
     //                        ERRORS                          //
     ////////////////////////////////////////////////////////////
 
+    error InvalidAnniversary();
     error InvalidChainId();
     error InvalidBillingContract();
     error NonCanonicalPeriodStart();
