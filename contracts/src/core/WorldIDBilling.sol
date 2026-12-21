@@ -147,8 +147,12 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
         if (feeToken == address(0)) revert ZeroAddress();
         if (feeRecipient == address(0)) revert ZeroAddress();
 
-        __BaseUpgradeable_init(msg.sender, EIP712_NAME, EIP712_VERSION, feeRecipient, feeToken, 0);
+        // Billing has no registration fee and supplies its fixed EIP-712 domain through the hooks below.
+        __Ownable_init(msg.sender);
+        __Ownable2Step_init();
         __Pausable_init();
+        _feeRecipient = feeRecipient;
+        _feeToken = IERC20(feeToken);
 
         if (IERC20Metadata(feeToken).decimals() != TOKEN_DECIMALS) revert InvalidTokenDecimals();
         if (initialPricePerWorldID == 0) revert InvalidPricePerWorldID();
@@ -491,6 +495,20 @@ contract WorldIDBilling is WorldIDBase, PausableUpgradeable, ReentrancyGuardTran
     ////////////////////////////////////////////////////////////
     //                   INTERNAL FUNCTIONS                   //
     ////////////////////////////////////////////////////////////
+
+    function _EIP712Name() internal view virtual override returns (string memory) {
+        return _hasBillingDomain() ? EIP712_NAME : "";
+    }
+
+    function _EIP712Version() internal view virtual override returns (string memory) {
+        return _hasBillingDomain() ? EIP712_VERSION : "";
+    }
+
+    /// @dev The uninitialized proxy and the implementation with disabled initializers have no domain.
+    function _hasBillingDomain() private view returns (bool) {
+        uint64 version = _getInitializedVersion();
+        return version != 0 && version != type(uint64).max;
+    }
 
     function _quoteCapacity(BillingContext calldata scope, uint256 amount, uint64 expectedEnd)
         internal

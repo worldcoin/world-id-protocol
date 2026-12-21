@@ -10,11 +10,8 @@ use crate::{
     ZeroKnowledgeProof, request::RequestVersion,
 };
 
-/// The `periodStart` an Authenticator without a cached registration registers under (WIP-107 §4.6):
-/// the next period while it is active and has capacity left, otherwise the current one.
-///
-/// A cached registration for either active period takes precedence; checking the cache is the
-/// caller's job.
+/// Selects a registration month for the legacy overlapping calendar when there is no
+/// cached registration. Anniversary schedules only allow the RP's current period.
 #[must_use]
 pub const fn registration_period_start(active: ActivePeriods, next_has_capacity: bool) -> u64 {
     match active.next {

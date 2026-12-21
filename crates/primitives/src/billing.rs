@@ -1,12 +1,16 @@
 //! Types and helpers for WIP-107 per-period World ID fees.
 //!
-//! A [`BillingContext`] names one RP's billing period. Its [`BillingContext::billing_action`]
-//! is the OPRF action of the period's billing query, and [`billing_nullifier`] finalizes that
+//! A [`BillingContext`](crate::billing::BillingContext) names one RP's billing period. Its [`BillingContext::billing_action`](crate::billing::BillingContext::billing_action)
+//! is the OPRF action of the period's billing query, and [`billing_nullifier`](crate::billing::billing_nullifier) finalizes that
 //! query into the `billingNullifier` the Billing Contract registers. The contract supplies
 //! the period boundaries for each RP (WIP-107 §4.3).
 //!
-//! Everything but [`BILLED_ACTION_PREFIX`] builds without the `protocol` feature, so a TEE
-//! Verifier can check billing state without the proof and OPRF dependencies.
+//! Use the current [`BillingPeriod`](crate::billing::BillingPeriod) from `getBillingPeriods(rpId)` for an anniversary schedule.
+//! The fixed-calendar helpers below are for clients of the legacy deployment only. Their
+//! overlap and first-of-month rules cannot validate an RP's anniversary.
+//!
+//! A TEE verifier can check the billing state without the `protocol` feature. Registration
+//! types and `BILLED_ACTION_PREFIX` require that feature.
 
 use alloy_primitives::{Address, U256, keccak256};
 use alloy_sol_types::SolValue;
@@ -36,7 +40,8 @@ pub const BILLED_ACTION_PREFIX: OprfPrefix = OprfPrefix::EmbeddingSimilarity;
 /// Domain of the billing action, `BILLING_ACTION_DOMAIN` in the Billing Contract (WIP-107 §4.3).
 pub const BILLING_ACTION_DOMAIN: &str = "world-id-billing-v1";
 
-/// Overlap between consecutive billing periods, in seconds (WIP-107 §4.1).
+// TODO: Remove the fixed-calendar helpers with the last legacy indexer and proof client callers.
+/// Overlap in seconds between months on the legacy billing deployment.
 pub const PERIOD_OVERLAP: u64 = 93_600;
 
 /// Offset of 00:00:00 AoE (UTC−12:00) from 00:00:00 UTC, in seconds.
@@ -104,20 +109,20 @@ impl BillingContext {
             .expect("a 248-bit value is always below the field modulus")
     }
 
-    /// Returns whether `period_start` is canonical, i.e. 00:00:00 AoE on a month's first day.
+    /// Whether this start is midnight AoE on the first of a legacy billing month.
     #[must_use]
     pub fn is_canonical(&self) -> bool {
         is_canonical_period_start(self.period_start)
     }
 
-    /// Returns whether this context is active at `timestamp` (WIP-107 §4.3).
+    /// Whether this context is active under the legacy overlapping calendar.
     #[must_use]
     pub fn is_active_at(&self, timestamp: u64) -> bool {
         is_period_active(self.period_start, timestamp)
     }
 }
 
-/// The periods active at a timestamp, as `getActivePeriods` returns them (WIP-107 §4.3).
+/// Legacy billing months active at a timestamp, including the overlap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActivePeriods {
     /// The start of the AoE month containing the timestamp.
@@ -126,11 +131,10 @@ pub struct ActivePeriods {
     pub next: Option<u64>,
 }
 
-/// The start of the AoE month containing `timestamp`.
+/// The start of the legacy AoE month containing `timestamp`.
 ///
 /// # Errors
-/// Fails for a timestamp in a month that starts before the Unix epoch, as the Billing Contract
-/// rejects it.
+/// Fails for a timestamp in a month that starts before the Unix epoch.
 pub fn period_start(timestamp: u64) -> Result<u64, PrimitiveError> {
     let aoe = timestamp
         .checked_sub(AOE_OFFSET)
@@ -139,8 +143,7 @@ pub fn period_start(timestamp: u64) -> Result<u64, PrimitiveError> {
     Ok(days_from_civil(year, month, 1) * SECONDS_PER_DAY + AOE_OFFSET)
 }
 
-/// The start and exclusive end of the AoE month containing `timestamp`, as `getBillingPeriod`
-/// returns them.
+/// The start and exclusive end of the legacy AoE month containing `timestamp`.
 ///
 /// # Errors
 /// Fails as [`period_start`] does, or if the end does not fit in a `u64`.
@@ -149,7 +152,7 @@ pub fn billing_period(timestamp: u64) -> Result<(u64, u64), PrimitiveError> {
     Ok((start, next_period_start(start)?))
 }
 
-/// The periods active at `timestamp`.
+/// Legacy billing months active at `timestamp`.
 ///
 /// # Errors
 /// Fails as [`billing_period`] does.
@@ -159,13 +162,13 @@ pub fn active_periods(timestamp: u64) -> Result<ActivePeriods, PrimitiveError> {
     Ok(ActivePeriods { current, next })
 }
 
-/// Returns whether `period_start` is 00:00:00 AoE on a month's first day.
+/// Whether `period_start` is the start of a legacy AoE month.
 #[must_use]
 pub fn is_canonical_period_start(period_start: u64) -> bool {
     self::period_start(period_start).is_ok_and(|start| start == period_start)
 }
 
-/// Returns whether the period starting at `period_start` is active at `timestamp`: within
+/// Whether the legacy billing month starting at `period_start` is active at `timestamp` within
 /// `[period_start - PERIOD_OVERLAP, period_end)`. A noncanonical `period_start` is never active.
 #[must_use]
 pub fn is_period_active(period_start: u64, timestamp: u64) -> bool {

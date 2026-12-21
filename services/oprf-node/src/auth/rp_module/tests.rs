@@ -757,6 +757,98 @@ async fn test_billing_unavailable_schedule_does_not_spend_the_nonce() -> eyre::R
 }
 
 #[tokio::test]
+async fn test_billing_invalid_proof_skips_schedule_lookup() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetup::new_billing().await?;
+    setup.request_authenticator.rpc_provider = Asserter::new().into();
+    setup.request.blinded_query = rand::random();
+    setup
+        .assert_auth_err(
+            error_codes::INVALID_QUERY_PROOF,
+            "cannot verify query proof",
+        )
+        .await
+}
+
+#[tokio::test]
+async fn test_billing_cache_only_reuses_the_same_rp_and_start() -> eyre::Result<()> {
+    use alloy::{primitives::Bytes, sol_types::SolValue as _};
+
+    use world_id_registries::world_id_billing::IWorldIDBilling::{Anniversary, Period, Schedule};
+
+    let mut auth = billing_auth();
+    let now = RpModuleAuth::now_secs()?;
+    let scope = billing_scope(now - 60);
+    let mut schedule = Schedule {
+        active: Anniversary {
+            day: 0,
+            secondsUTC: 0,
+        },
+        pending: Anniversary {
+            day: 0,
+            secondsUTC: 0,
+        },
+        current: Period { start: 0, end: 0 },
+        next: Period { start: 0, end: 0 },
+    };
+    let rpc = Asserter::new();
+    rpc.push_success(&Bytes::from(schedule.abi_encode()));
+    schedule.active.day = 10;
+    schedule.current = Period {
+        start: scope.period_start,
+        end: now + 60,
+    };
+    schedule.next = Period {
+        start: now + 60,
+        end: now + 120,
+    };
+    rpc.push_success(&Bytes::from(schedule.abi_encode()));
+    auth.rpc_provider = rpc.into();
+
+    // An unset schedule must not stick. Concurrent retries share the one valid response.
+    assert_invalid_billing(auth.check_current_period(&scope).await, INACTIVE_PERIOD);
+    tokio::try_join!(
+        auth.check_current_period(&scope),
+        auth.check_current_period(&scope)
+    )?;
+    auth.check_current_period(&scope).await?;
+
+    for other in [
+        BillingContext {
+            rp_id: RpId::new(BILLED_RP + 1),
+            ..scope
+        },
+        BillingContext {
+            period_start: scope.period_start + 1,
+            ..scope
+        },
+    ] {
+        assert!(matches!(
+            auth.check_current_period(&other).await,
+            Err(RpModuleError::Internal(_))
+        ));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_billing_cache_rechecks_expiry_on_every_hit() -> eyre::Result<()> {
+    let auth = billing_auth();
+    let end = RpModuleAuth::now_secs()?;
+    let scope = billing_scope(end - 60);
+    auth.billing_periods
+        .insert(
+            (scope.rp_id, scope.period_start),
+            BillingPeriod {
+                start: scope.period_start,
+                end,
+            },
+        )
+        .await;
+    assert_invalid_billing(auth.check_current_period(&scope).await, INACTIVE_PERIOD);
+    Ok(())
+}
+
+#[tokio::test]
 async fn test_billing_rejects_a_request_after_onchain_renewal() -> eyre::Result<()> {
     use alloy::providers::ext::AnvilApi as _;
 

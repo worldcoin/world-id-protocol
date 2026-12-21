@@ -20,11 +20,15 @@ and `TACEO_OPRF_NODE__SERVICE__BILLING__CONTRACT`. Use the billing proxy on the
 node's RPC chain. Before switching nodes, check that the proxy supports
 `getBillingPeriods(uint64)`. Leave both settings unset to reject billing queries.
 
-After checking the RP signature and Merkle root, the node reads the RP's current
-period directly from the proxy. The requested start must match and the node's
-UTC clock must fall within `[start, end)`. An unset schedule, RPC failure or
-timeout rejects the query without spending the nonce. Monitor the RPC duration
-with `taceo.oprf.node.billing.period_lookup_seconds`.
+The node checks the RP signature, Merkle root and query proof before looking up
+the current period. Concurrent requests for the same RP and period start share
+one proxy read. The node caches a matching current interval for up to 30 seconds.
+Every request must still fall within `[start, end)` on the node's UTC clock.
+A new period start requires a fresh read, including at the exact renewal boundary.
+
+On a cache miss, an unset schedule, RPC failure or timeout rejects the query
+without spending the nonce. Failed lookups are never cached. Monitor RPC
+duration with `taceo.oprf.node.billing.period_lookup_seconds`.
 
 ## Releases
 
