@@ -6,8 +6,7 @@ use world_id_primitives::{
     billing::{BillingContext, BillingRegistration, RegistrationAuthorization},
 };
 use world_id_proof::{
-    AuthenticatorProofInput, FullOprfOutput, OprfEntrypoint, OprfQueryMode, ProofCompression,
-    QueryProver,
+    AuthenticatorProofInput, FullOprfOutput, OprfEntrypoint, ProofCompression, QueryProver,
     nullifier_proof::{CircomGroth16Material, generate_nullifier_proof},
 };
 
@@ -95,17 +94,9 @@ impl Authenticator {
         }
         let threshold = requested_threshold.min(services.len());
 
-        let query_prover = match self.oprf_query_mode {
-            OprfQueryMode::V1 => self
-                .zk_artifact_source
-                .groth16_oprf_query_material()
-                .map(QueryProver::Groth16),
-            OprfQueryMode::V2 => self
-                .zk_artifact_source
-                .oprf_query_prover()
-                .map(|prover| QueryProver::ProveKit(Box::new(prover))),
-        }
-        .map_err(AuthenticatorError::ZkArtifactError)?;
+        let query_prover =
+            QueryProver::load(self.oprf_query_mode, self.zk_artifact_source.as_ref())
+                .map_err(AuthenticatorError::ZkArtifactError)?;
 
         let authenticator_input = self
             .prepare_authenticator_input(account_inclusion_proof)

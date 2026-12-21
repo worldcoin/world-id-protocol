@@ -28,7 +28,7 @@ use world_id_primitives::{
 use world_id_proof::{
     WhirR1CSProof,
     circuit_inputs::QueryProofCircuitInput,
-    noir_oprf_query_proof::{generate_oprf_query_proof_with_prover, verify_oprf_query_proof},
+    noir_oprf_query_proof::{generate_oprf_query_proof, verify_oprf_query_proof},
 };
 
 const HARDCODED_RP_SIGNER: &str =
@@ -103,10 +103,9 @@ pub fn create_query_proof(args: CreateQueryProofArgs<'_>) -> eyre::Result<QueryP
         nonce: *nonce,
     };
 
-    let blinded_query = check_query_input_validity(&query_proof_input)?;
-
     match mode {
         OprfQueryMode::V1 => {
+            let blinded_query = check_query_input_validity(&query_proof_input)?;
             let query_material = artifacts.groth16_oprf_query_material()?;
             let (proof, public_inputs) =
                 query_material.generate_proof(&query_proof_input, &mut rand::thread_rng())?;
@@ -120,14 +119,7 @@ pub fn create_query_proof(args: CreateQueryProofArgs<'_>) -> eyre::Result<QueryP
             Ok(QueryProof::Groth16(proof))
         }
         OprfQueryMode::V2 => {
-            let proof = generate_oprf_query_proof_with_prover(
-                query_proof_input.clone(),
-                artifacts.oprf_query_prover()?,
-            )?;
-            eyre::ensure!(
-                proof.q == blinded_query,
-                "the ProveKit query proof's q differs from the blinded query"
-            );
+            let proof = generate_oprf_query_proof(query_proof_input, artifacts)?;
             verify_oprf_query_proof(
                 &proof,
                 inclusion_proof.root,
@@ -361,7 +353,7 @@ mod tests {
     /// The node decodes the inner auth, so the enums must add nothing on the wire.
     #[test]
     fn auth_enums_serialize_as_the_inner_auth() {
-        let provekit = CredentialBlindingFactorOprfRequestAuthV2 {
+        let v2 = CredentialBlindingFactorOprfRequestAuthV2 {
             proof: serde_json::from_value(
                 serde_json::json!({ "narg_string": "0102", "hints": "03" }),
             )
@@ -373,25 +365,25 @@ mod tests {
         };
         let v1 = CredentialBlindingFactorOprfRequestAuthV1 {
             proof: groth16_proof().into(),
-            action: provekit.action,
-            nonce: provekit.nonce,
-            merkle_root: provekit.merkle_root,
-            issuer_schema_id: provekit.issuer_schema_id,
+            action: v2.action,
+            nonce: v2.nonce,
+            merkle_root: v2.merkle_root,
+            issuer_schema_id: v2.issuer_schema_id,
         };
         assert_eq!(
-            cbor(&CredentialBlindingFactorAuth::V2(provekit.clone())),
-            cbor(&provekit)
+            cbor(&CredentialBlindingFactorAuth::V2(v2.clone())),
+            cbor(&v2)
         );
         assert_eq!(
             cbor(&CredentialBlindingFactorAuth::V1(Box::new(v1.clone()))),
             cbor(&v1)
         );
 
-        let provekit = NullifierOprfRequestAuthV2 {
-            proof: provekit.proof,
-            action: provekit.action,
-            nonce: provekit.nonce,
-            merkle_root: provekit.merkle_root,
+        let v2 = NullifierOprfRequestAuthV2 {
+            proof: v2.proof,
+            action: v2.action,
+            nonce: v2.nonce,
+            merkle_root: v2.merkle_root,
             created_at: 4,
             expires_at: 5,
             rp_id: RpId::new(6),
@@ -402,17 +394,17 @@ mod tests {
         };
         let v1 = NullifierOprfRequestAuthV1 {
             proof: groth16_proof().into(),
-            action: provekit.action,
-            nonce: provekit.nonce,
-            merkle_root: provekit.merkle_root,
-            created_at: provekit.created_at,
-            expires_at: provekit.expires_at,
+            action: v2.action,
+            nonce: v2.nonce,
+            merkle_root: v2.merkle_root,
+            created_at: v2.created_at,
+            expires_at: v2.expires_at,
             signature: None,
-            rp_id: provekit.rp_id,
+            rp_id: v2.rp_id,
             wip101_data: None,
             rp_signature_verification: None,
         };
-        assert_eq!(cbor(&NullifierAuth::V2(provekit.clone())), cbor(&provekit));
+        assert_eq!(cbor(&NullifierAuth::V2(v2.clone())), cbor(&v2));
         assert_eq!(cbor(&NullifierAuth::V1(Box::new(v1.clone()))), cbor(&v1));
     }
 

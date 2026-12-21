@@ -34,6 +34,7 @@ use crate::circuit_inputs::QueryProofCircuitInput;
 
 use crate::{
     AuthenticatorProofInput, OprfQueryProver, ProofError, ProofInputError,
+    artifacts::{ZkArtifactError, ZkArtifactSource},
     groth16::groth16_material_builder,
     noir_oprf_query_proof::generate_oprf_query_proof_with_prover,
 };
@@ -78,7 +79,7 @@ fn build_query_builder() -> CircomGroth16MaterialBuilder {
     groth16_material_builder(QUERY_ZKEY_FINGERPRINT, QUERY_GRAPH_FINGERPRINT)
 }
 
-/// Which OPRF routes a client uses, and so which query proofs it sends.
+/// Which OPRF routes a client uses, and so which query proof it sends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum OprfQueryMode {
     /// The Groth16 query proof, to the V1 routes.
@@ -130,6 +131,22 @@ pub enum QueryProver {
     Groth16(Arc<CircomGroth16Material>),
     /// The ProveKit query proof, sent to the [`OprfQueryMode::V2`] routes.
     ProveKit(Box<OprfQueryProver>),
+}
+
+impl QueryProver {
+    /// Loads only the prover that `mode` sends.
+    ///
+    /// # Errors
+    /// Returns an error if `artifacts` cannot provide that prover.
+    pub fn load(
+        mode: OprfQueryMode,
+        artifacts: &dyn ZkArtifactSource,
+    ) -> Result<Self, ZkArtifactError> {
+        Ok(match mode {
+            OprfQueryMode::V1 => Self::Groth16(artifacts.groth16_oprf_query_material()?),
+            OprfQueryMode::V2 => Self::ProveKit(Box::new(artifacts.oprf_query_prover()?)),
+        })
+    }
 }
 
 /// A complete verifiable OPRF output with the entire inputs to the Query Proof circuit.
@@ -660,24 +677,19 @@ impl<'a> OprfEntrypoint<'a> {
             action: *action,
             nonce: *nonce,
         };
-        let blinded_query = check_query_input_validity(&query_proof_input)?;
-
         let proof = match &self.query_prover {
             QueryProver::ProveKit(prover) => {
                 tracing::debug!("generating ProveKit query proof");
+                // TODO: take `self` in the `gen_*` methods to prove without cloning the prover.
                 let proof = generate_oprf_query_proof_with_prover(
                     query_proof_input.clone(),
                     (**prover).clone(),
                 )?;
-                if proof.q != blinded_query {
-                    return Err(ProofError::InternalError(eyre::eyre!(
-                        "the ProveKit query proof's q differs from the blinded query"
-                    )));
-                }
                 QueryProof::ProveKit(proof.proof)
             }
             QueryProver::Groth16(query_material) => {
                 tracing::debug!("generating Groth16 query proof");
+                let blinded_query = check_query_input_validity(&query_proof_input)?;
                 let (proof, public_inputs) =
                     query_material.generate_proof(&query_proof_input, rng)?;
                 query_material.verify_proof(&proof, &public_inputs)?;
@@ -1051,6 +1063,7 @@ pub(crate) mod input_validation_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::artifacts::{ZkArtifactKind, dummy::DummyZkArtifactSource};
     use test_case::test_case;
 
     #[test_case(100, 200, 150 => matches Ok(()); "valid")]
@@ -1212,6 +1225,15 @@ mod tests {
         assert_eq!(OprfQueryMode::default(), OprfQueryMode::V1);
     }
 
+    #[test_case(OprfQueryMode::V1 => ZkArtifactKind::QueryMaterial; "v1 loads the Groth16 material")]
+    #[test_case(OprfQueryMode::V2 => ZkArtifactKind::OprfQueryProver; "v2 loads the ProveKit prover")]
+    fn query_prover_loads_only_the_prover_of_its_mode(mode: OprfQueryMode) -> ZkArtifactKind {
+        let Err(error) = QueryProver::load(mode, &DummyZkArtifactSource) else {
+            panic!("the dummy source provides no artifacts");
+        };
+        error.kind()
+    }
+
     #[cfg(all(
         not(target_arch = "wasm32"),
         feature = "embed-zkeys",
@@ -1223,7 +1245,7 @@ mod tests {
         use world_id_primitives::{AuthenticatorPublicKeySet, merkle::MerkleInclusionProof};
         use world_id_test_utils::merkle::first_leaf_merkle_path;
 
-        use crate::artifacts::{ZkArtifactSource as _, embedded::EmbeddedZkArtifacts};
+        use crate::artifacts::embedded::EmbeddedZkArtifacts;
 
         let sk = EdDSAPrivateKey::from_bytes([42u8; 32]);
         let key_set = AuthenticatorPublicKeySet::new(vec![sk.public()]).expect("one key fits");
@@ -1248,18 +1270,14 @@ mod tests {
         let mut rng = rand::thread_rng();
         let (action, nonce, rp_id) = (7u64.into(), 11u64.into(), 42u64.into());
 
-        let v1 = entrypoint(QueryProver::Groth16(
-            artifacts.groth16_oprf_query_material().unwrap(),
-        ))
-        .generate_query_proof(action, nonce, rp_id, &mut rng)
-        .unwrap();
+        let v1 = entrypoint(QueryProver::load(OprfQueryMode::V1, &artifacts).unwrap())
+            .generate_query_proof(action, nonce, rp_id, &mut rng)
+            .unwrap();
         assert!(matches!(v1.proof, QueryProof::Groth16(_)));
 
-        let v2 = entrypoint(QueryProver::ProveKit(Box::new(
-            artifacts.oprf_query_prover().unwrap(),
-        )))
-        .generate_query_proof(action, nonce, rp_id, &mut rng)
-        .unwrap();
+        let v2 = entrypoint(QueryProver::load(OprfQueryMode::V2, &artifacts).unwrap())
+            .generate_query_proof(action, nonce, rp_id, &mut rng)
+            .unwrap();
         assert!(matches!(v2.proof, QueryProof::ProveKit(_)));
         assert_eq!(v2.query_proof_input.rp_id, *rp_id);
     }

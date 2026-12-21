@@ -1085,45 +1085,49 @@ mod tests {
     /// A V2 auth must carry its ProveKit proof; a V1 payload, whose proof is Groth16, is not one.
     #[test]
     fn auth_v2_rejects_a_missing_proof_and_v1_payloads() {
-        let full = serde_json::to_value(test_auth_v2()).unwrap();
-        let mut payloads = Vec::new();
-        let mut payload = full.clone();
-        payload.as_object_mut().unwrap().remove("proof");
-        payloads.push(payload);
-        payloads.push(serde_json::to_value(test_auth(None)).unwrap());
-        let mut payload = full.clone();
-        payload.as_object_mut().unwrap().remove("rp_auth");
-        payloads.push(payload);
-        let mut payload = full;
-        payload["rp_auth"] = serde_json::json!({ "eoa": {}, "wip101": {} });
-        payloads.push(payload);
+        let nullifier_v1 = test_auth(None);
+        let blinding_v1 = CredentialBlindingFactorOprfRequestAuthV1 {
+            proof: test_proof(),
+            action: nullifier_v1.action,
+            nonce: nullifier_v1.nonce,
+            merkle_root: nullifier_v1.merkle_root,
+            issuer_schema_id: 42,
+        };
 
-        for payload in payloads {
-            assert!(serde_json::from_value::<NullifierOprfRequestAuthV2>(payload.clone()).is_err());
-            assert!(
-                ciborium::from_reader::<NullifierOprfRequestAuthV2, _>(cbor(&payload).as_slice())
-                    .is_err()
-            );
-        }
+        let full = serde_json::to_value(test_auth_v2()).unwrap();
+        let mut missing_rp_auth = full.clone();
+        missing_rp_auth.as_object_mut().unwrap().remove("rp_auth");
+        let mut both_rp_auths = full.clone();
+        both_rp_auths["rp_auth"] = serde_json::json!({ "eoa": {}, "wip101": {} });
+        assert_rejects::<NullifierOprfRequestAuthV2>(&nullifier_v1, without_proof(full));
+        assert_rejects::<NullifierOprfRequestAuthV2>(&nullifier_v1, missing_rp_auth);
+        assert_rejects::<NullifierOprfRequestAuthV2>(&nullifier_v1, both_rp_auths);
+
+        let full = serde_json::to_value(test_session_auth_v2()).unwrap();
+        assert_rejects::<SessionOprfRequestAuthV2>(&nullifier_v1, without_proof(full));
 
         let full = serde_json::to_value(test_blinding_auth_v2()).unwrap();
-        let mut blinding_v1 = full.clone();
-        blinding_v1["proof"] = serde_json::to_value(test_proof()).unwrap();
-        let mut missing_proof = full;
-        missing_proof.as_object_mut().unwrap().remove("proof");
-        for payload in [missing_proof, blinding_v1] {
-            assert!(
-                serde_json::from_value::<CredentialBlindingFactorOprfRequestAuthV2>(
-                    payload.clone()
-                )
-                .is_err()
-            );
-            assert!(
-                ciborium::from_reader::<CredentialBlindingFactorOprfRequestAuthV2, _>(
-                    cbor(&payload).as_slice()
-                )
-                .is_err()
-            );
-        }
+        assert_rejects::<CredentialBlindingFactorOprfRequestAuthV2>(
+            &blinding_v1,
+            without_proof(full),
+        );
+    }
+
+    /// Asserts `T` parses neither `v1` nor `invalid`, from JSON or CBOR.
+    fn assert_rejects<T: serde::de::DeserializeOwned>(
+        v1: &impl Serialize,
+        invalid: serde_json::Value,
+    ) {
+        assert!(
+            serde_json::to_vec(v1).is_ok_and(|json| serde_json::from_slice::<T>(&json).is_err())
+        );
+        assert!(ciborium::from_reader::<T, _>(cbor(v1).as_slice()).is_err());
+        assert!(serde_json::from_value::<T>(invalid.clone()).is_err());
+        assert!(ciborium::from_reader::<T, _>(cbor(&invalid).as_slice()).is_err());
+    }
+
+    fn without_proof(mut payload: serde_json::Value) -> serde_json::Value {
+        payload.as_object_mut().unwrap().remove("proof");
+        payload
     }
 }

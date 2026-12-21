@@ -25,10 +25,7 @@ use world_id_primitives::{
         OprfModule,
     },
 };
-use world_id_proof::{
-    AuthenticatorProofInput, OprfEntrypoint, OprfQueryMode, QueryProver,
-    artifacts::ZkArtifactSource as _,
-};
+use world_id_proof::{AuthenticatorProofInput, OprfEntrypoint, QueryProver};
 use world_id_test_utils::anvil::{CredentialSchemaIssuerRegistry, ICredentialSchemaIssuerRegistry};
 
 #[derive(Parser, Debug)]
@@ -116,11 +113,10 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
             setup.key_index,
         );
 
-        let artifacts = &self.components.artifacts;
-        let query_prover = match self.components.oprf_query_mode {
-            OprfQueryMode::V1 => QueryProver::Groth16(artifacts.groth16_oprf_query_material()?),
-            OprfQueryMode::V2 => QueryProver::ProveKit(Box::new(artifacts.oprf_query_prover()?)),
-        };
+        let query_prover = QueryProver::load(
+            self.components.oprf_query_mode,
+            self.components.artifacts.as_ref(),
+        )?;
         let oprf_entry_point = OprfEntrypoint::new(
             &config.nodes,
             config.threshold,
