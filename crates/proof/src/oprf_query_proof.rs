@@ -516,7 +516,6 @@ impl NullifierQuery {
 }
 
 /// The fields the V1 and ProveKit nullifier, billing and session auths share.
-
 struct NullifierAuthFields<'r> {
     action: BaseField,
     merkle_root: BaseField,

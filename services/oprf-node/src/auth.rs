@@ -63,6 +63,11 @@ const QUERY_VERIFICATION_KEY: &str = include_str!("../../../circom/OPRFQuery.vk.
 /// A Groth16 proof of the Circom OPRF Query circuit.
 pub(crate) type Groth16QueryProof = circom_types::groth16::Proof<Bn254>;
 
+pub(super) enum QueryProof<'a> {
+    Groth16(&'a Groth16QueryProof),
+    ProveKit(&'a WhirR1CSProof),
+}
+
 /// The public inputs of a request's query proofs.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct QueryPublicInputs {
@@ -74,7 +79,7 @@ pub(crate) struct QueryPublicInputs {
     pub(crate) nonce: ark_babyjubjub::Fq,
 }
 
-/// Why the query proofs of a request could not be verified.
+/// Why the query proof of a request could not be verified.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum QueryProofVerifierError {
     /// Every `ProveKit` verification slot is taken, so the request was not verified.
@@ -127,29 +132,14 @@ impl QueryProofVerifier {
         })
     }
 
-    /// Returns whether the query proofs of a request verify for `public_inputs`: its Groth16
-    /// proof and, for a V2 request, its `ProveKit` proof.
-    ///
-    /// The `ProveKit` proof is verified only if the Groth16 proof is valid, as it is far more
-    /// expensive to verify.
-    ///
-    /// # Errors
-    /// Returns [`QueryProofVerifierError::Overloaded`] if a `ProveKit` proof arrives while every
-    /// verification slot is taken, and [`QueryProofVerifierError::Internal`] if a verification
-    /// fails to complete.
-    pub(crate) async fn verify(
+    pub(super) async fn verify(
         &self,
-        groth16_proof: &Groth16QueryProof,
-        provekit_proof: Option<&WhirR1CSProof>,
+        proof: QueryProof<'_>,
         public_inputs: QueryPublicInputs,
     ) -> Result<bool, QueryProofVerifierError> {
-        tracing::trace!("verifying user proof...");
-        if !self.verify_groth16(groth16_proof, public_inputs) {
-            return Ok(false);
-        }
-        match provekit_proof {
-            None => Ok(true),
-            Some(proof) => self.verify_provekit(proof, public_inputs).await,
+        match proof {
+            QueryProof::Groth16(proof) => Ok(self.verify_groth16(proof, public_inputs)),
+            QueryProof::ProveKit(proof) => self.verify_provekit(proof, public_inputs).await,
         }
     }
 
@@ -203,7 +193,7 @@ impl QueryProofVerifier {
             result
         })
         .await
-        .context("while verifying a ProveKit query proof")?;
+        .context("while verifying a `ProveKit` query proof")?;
         match result {
             Ok(()) => Ok(true),
             Err(ProofError::Verification(_)) => Ok(false),
@@ -430,17 +420,16 @@ mod tests {
             })
         }
 
-        /// Generates a Groth16 and a `ProveKit` query proof over the same blinded query, for a
-        /// V2 request.
-        pub(crate) fn generate_v2_query_proofs(
+        /// Generates a `ProveKit` query proof over the same blinded query, for a
+        /// `ProveKit` request.
+        pub(crate) fn generate_provekit_query_proof(
             &self,
             action: FieldElement,
             query_origin_id: FieldElement,
-        ) -> eyre::Result<V2QueryProofs> {
+        ) -> eyre::Result<ProveKitQueryProof> {
             let (input, blinded_query) = self.query_proof_input(action, query_origin_id)?;
-            Ok(V2QueryProofs {
-                groth16_proof: generate_groth16_query_proof(&input)?,
-                provekit_proof: generate_oprf_query_proof(input, test_artifacts())?.proof,
+            Ok(ProveKitQueryProof {
+                proof: generate_oprf_query_proof(input, test_artifacts())?.proof,
                 blinded_query,
             })
         }
@@ -521,10 +510,9 @@ mod tests {
         pub(crate) nonce: ark_babyjubjub::Fq,
     }
 
-    /// Result of [`OprfRequestAuthTestSetup::generate_v2_query_proofs`].
-    pub(crate) struct V2QueryProofs {
-        pub(crate) groth16_proof: Groth16QueryProof,
-        pub(crate) provekit_proof: WhirR1CSProof,
+    /// Result of [`OprfRequestAuthTestSetup::generate_provekit_query_proof`].
+    pub(crate) struct ProveKitQueryProof {
+        pub(crate) proof: WhirR1CSProof,
         pub(crate) blinded_query: ark_babyjubjub::EdwardsAffine,
     }
 
