@@ -22,7 +22,7 @@ use crate::{
         nonce_history::{DuplicateNonce, NonceHistory, NonceScope},
         rp_registry_watcher::{RpRegistryWatcher, RpRegistryWatcherError},
     },
-    config::BillingContractConfig,
+    config::{BillingContractConfig, WatcherCacheConfig},
     metrics,
 };
 use alloy::primitives::{Address, U256};
@@ -30,6 +30,7 @@ use ark_bn254::Bn254;
 use ark_groth16::PreparedVerifyingKey;
 use async_trait::async_trait;
 use chrono::Utc;
+use moka::future::Cache;
 use std::{fmt, num::NonZeroU64, sync::Arc, time::Duration};
 use taceo_nodes_common::web3;
 use taceo_oprf::types::{
@@ -39,10 +40,11 @@ use taceo_oprf::types::{
 use tracing::instrument;
 use world_id_primitives::{
     FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
-    billing::{BILLED_ACTION_PREFIX, BillingContext},
+    billing::{BILLED_ACTION_PREFIX, BillingContext, BillingPeriod},
     oprf::{NullifierOprfRequestAuthV1, RpSignatureVerification, WorldIdRequestAuthError},
     rp::RpId,
 };
+use world_id_registries::world_id_billing::WorldIdBilling;
 
 pub(crate) mod wip101;
 
@@ -193,6 +195,8 @@ pub(crate) struct RpModuleAuth {
     rpc_provider: web3::HttpRpcProvider,
     query_vk: Arc<PreparedVerifyingKey<Bn254>>,
     billing: Option<BillingContractConfig>,
+    // Each authenticator is bound to one chain and proxy. A new start always misses at rollover.
+    billing_periods: Cache<(RpId, u64), BillingPeriod>,
 }
 
 impl RelyingParty {
@@ -276,6 +280,11 @@ impl RpModuleAuth {
             rpc_provider,
             query_vk,
             billing,
+            billing_periods: WatcherCacheConfig {
+                time_to_live: Duration::from_secs(30),
+                ..Default::default()
+            }
+            .build_cache(),
         }
     }
 
@@ -396,17 +405,13 @@ impl RpModuleAuth {
         Ok(rp.oprf_key_id)
     }
 
-    /// Checks a billing query (WIP-107 §4.5) at `now` before its RP signature and query proof: the
-    /// signed action is a Proof of Embedding Similarity's, `scope` names this node's Billing
-    /// Contract, the request's RP and a canonical period active at `now`, and `action` is the
-    /// `billingAction` of `scope`.
+    /// Checks local scope and action bindings before authenticating the request.
     fn check_billing_query(
         &self,
         action: FieldElement,
         signed_action: FieldElement,
         scope: &BillingContext,
         rp_id: RpId,
-        now: u64,
     ) -> Result<(), RpModuleError> {
         let billing = self.billing.ok_or(RpModuleError::BillingQueriesDisabled)?;
         let invalid = |context| Err(RpModuleError::InvalidBillingQuery { context });
@@ -420,10 +425,6 @@ impl RpModuleAuth {
         }
         if scope.rp_id != rp_id {
             return invalid("scope names another RP");
-        }
-        // Also rejects a noncanonical `period_start`.
-        if !scope.is_active_at(now) {
-            return invalid("period_start is not a canonical period active now");
         }
         if action != scope.billing_action() {
             return invalid("action is not the billing action of scope");
@@ -485,14 +486,11 @@ impl RpModuleAuth {
                         scope,
                     }) => {
                         metrics::auth_module::inc_billing();
-                        let now = u64::try_from(Utc::now().timestamp())
-                            .map_err(|_| eyre::eyre!("system clock is before the Unix epoch"))?;
                         self.check_billing_query(
                             action,
                             signed_action,
                             &scope,
                             request.auth.rp_id,
-                            now,
                         )?;
                         NonceScope::Billing
                     }
@@ -513,7 +511,6 @@ impl RpModuleAuth {
 
         let oprf_key_id = verify_rp_signature_check?;
         merkle_check?;
-
         let valid = super::verify_query_proof(
             &self.query_vk,
             &request.auth.proof.clone().into(),
@@ -523,18 +520,77 @@ impl RpModuleAuth {
             request.auth.action,
             request.auth.nonce,
         );
-        if valid {
-            tracing::trace!("add nonce to store...");
-            // Add nonce to history to check if the nonce was only used once in this scope.
-            // Only add if everything else was successful
-            self.nonce_history
-                .add_nonce(FieldElement::from(request.auth.nonce), nonce_scope)
-                .await?;
-            tracing::trace!("authentication successful!");
-            Ok(oprf_key_id)
-        } else {
-            Err(RpModuleError::InvalidQueryProof)
+        if !valid {
+            return Err(RpModuleError::InvalidQueryProof);
         }
+
+        if let Some(RpSignatureVerification::Billing { scope, .. }) =
+            request.auth.rp_signature_verification
+        {
+            self.check_current_period(&scope).await?;
+        }
+
+        self.nonce_history
+            .add_nonce(FieldElement::from(request.auth.nonce), nonce_scope)
+            .await?;
+        tracing::trace!("authentication successful!");
+        Ok(oprf_key_id)
+    }
+
+    /// Share a lookup only for the same RP and start. Even a fresh cache entry can cross renewal.
+    async fn check_current_period(&self, scope: &BillingContext) -> Result<(), RpModuleError> {
+        let period = self
+            .billing_periods
+            .try_get_with(
+                (scope.rp_id, scope.period_start),
+                self.fetch_current_period(scope),
+            )
+            .await
+            .map_err(|error| match error.as_ref() {
+                RpModuleError::InvalidBillingQuery { context } => {
+                    RpModuleError::InvalidBillingQuery { context }
+                }
+                other => RpModuleError::Internal(eyre::eyre!("{other}")),
+            })?;
+        Self::validate_period(scope, period, Self::now_secs()?)
+    }
+
+    async fn fetch_current_period(
+        &self,
+        scope: &BillingContext,
+    ) -> Result<BillingPeriod, RpModuleError> {
+        let contract = WorldIdBilling::new(scope.billing_contract, self.rpc_provider.inner());
+        let call = contract.getBillingPeriods(scope.rp_id.into_inner());
+        let started = std::time::Instant::now();
+        let response = tokio::time::timeout(self.timeout_external_eth_call, call.call()).await;
+        metrics::auth_module::record_billing_lookup(started.elapsed());
+        let schedule = response
+            .map_err(|_| eyre::eyre!("billing period lookup timed out"))?
+            .map_err(|error| eyre::eyre!("billing period lookup failed: {error}"))?;
+        let period = BillingPeriod {
+            start: schedule.current.start,
+            end: schedule.current.end,
+        };
+        Self::validate_period(scope, period, Self::now_secs()?)?;
+        Ok(period)
+    }
+
+    fn now_secs() -> eyre::Result<u64> {
+        u64::try_from(Utc::now().timestamp())
+            .map_err(|_| eyre::eyre!("system clock is before the Unix epoch"))
+    }
+
+    fn validate_period(
+        scope: &BillingContext,
+        period: BillingPeriod,
+        now: u64,
+    ) -> Result<(), RpModuleError> {
+        if scope.period_start != period.start || !period.contains(now) {
+            return Err(RpModuleError::InvalidBillingQuery {
+                context: "period_start is not the current RP period",
+            });
+        }
+        Ok(())
     }
 }
 
