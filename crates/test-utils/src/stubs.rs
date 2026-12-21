@@ -225,6 +225,9 @@ async fn spawn_orpf_node(
             .expect("Can build http provider"),
     );
     config.billing = billing;
+    config.provekit_routes = true;
+    // A `ProveKit` request takes about 612 KB as CBOR and 816 KB as JSON.
+    config.node_config.ws_max_message_size = 864 * 1024;
 
     tokio::spawn(async move {
         let cancellation_token = CancellationToken::new();

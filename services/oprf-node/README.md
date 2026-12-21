@@ -13,6 +13,16 @@ Longer values produce a startup warning and are capped at 10 minutes.
 Cache hits do not extend the lifetime. The first request after expiry reads
 the registry again.
 
+## ProveKit routes
+
+The node serves the ProveKit routes only when
+`TACEO_OPRF_NODE__SERVICE__PROVEKIT_ROUTES` is `true`. They are off by default
+because their only query proof is of the unaudited Noir OPRF query circuit.
+
+A ProveKit request takes about 612 KB as CBOR and 816 KB as JSON, so a node that
+serves them also needs `TACEO_OPRF_NODE__SERVICE__OPRF__WS_MAX_MESSAGE_SIZE` set
+to at least `884736` (864 KiB). The limit applies to every route.
+
 ## Releases
 
 `world-id-oprf-node` is released independently from the published Rust crates. Releases are

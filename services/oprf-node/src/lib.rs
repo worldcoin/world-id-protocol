@@ -28,8 +28,6 @@
 //! For details on the OPRF protocol, see the [design document](https://github.com/TaceoLabs/nullifier-oracle-service/blob/491416de204dcad8d46ee1296d59b58b5be54ed9/docs/oprf.pdf).
 use std::sync::Arc;
 
-use ark_bn254::Bn254;
-use circom_types::groth16::VerificationKey;
 use eyre::Context;
 use taceo_oprf::{
     service::{OprfServiceBuilder, StartedServices, secret_manager::SecretManagerService},
@@ -39,18 +37,21 @@ use world_id_primitives::oprf::OprfModule;
 
 use crate::{
     auth::{
-        credential_blinding_factor::CredentialBlindingFactorModuleAuth,
+        QueryProofVerifier,
+        credential_blinding_factor::{
+            CredentialBlindingFactorModuleAuth, CredentialBlindingFactorModuleAuthProveKit,
+        },
         merkle_watcher::MerkleWatcher,
         nonce_history::NonceHistory,
-        rp_module::{RpModuleAuth, RpModuleAuthArgs},
+        rp_module::{
+            BillingRpModuleAuthProveKit, NullifierRpModuleAuthProveKit, RpModuleAuth,
+            RpModuleAuthArgs, SessionRpModuleAuthProveKit,
+        },
         rp_registry_watcher::RpRegistryWatcher,
         schema_issuer_registry_watcher::SchemaIssuerRegistryWatcher,
     },
     config::WorldOprfNodeConfig,
 };
-
-/// The embedded Groth16 verification key for OPRF query proofs.
-const QUERY_VERIFICATION_KEY: &str = include_str!("../../../circom/OPRFQuery.vk.json");
 
 pub(crate) mod auth;
 pub mod config;
@@ -68,9 +69,11 @@ pub mod metrics;
 ///   - RP registry watcher
 ///   - Credential schema issuer registry watcher
 /// - Setting up request authentication services:
-///   - Nullifier OPRF request authentication
-///   - Credential blinding factor OPRF request authentication
-/// - Initializing the OPRF service and registering its modules
+///   - Nullifier OPRF request authentication, for V1 requests (a Groth16 query proof) and `ProveKit`
+///     requests (a `ProveKit` query proof); `ProveKit` billing queries have their own route
+///   - Credential blinding factor OPRF request authentication, for V1 and `ProveKit` requests
+/// - Initializing the OPRF service and registering its modules, the `ProveKit` ones only if
+///   [`WorldOprfNodeConfig::provekit_routes`] is set
 /// - Constructing the Axum router for handling incoming HTTP requests
 ///
 /// # Arguments
@@ -83,10 +86,6 @@ pub mod metrics;
 ///
 /// # Errors
 /// Returns an error if any component fails to initialize.
-#[expect(
-    clippy::missing_panics_doc,
-    reason = "Can realistically not panic as we embed the key at compile time"
-)]
 pub fn start(
     config: WorldOprfNodeConfig,
     secret_manager: SecretManagerService,
@@ -117,9 +116,9 @@ pub fn start(
         config.rp_cache_config,
     );
 
-    let query_vk = serde_json::from_str::<VerificationKey<Bn254>>(QUERY_VERIFICATION_KEY)
-        .expect("can deserialize embedded vk");
-    let query_vk = Arc::new(ark_groth16::prepare_verifying_key(&query_vk.into()));
+    tracing::info!("loading query proof verifiers..");
+    let query_proof_verifier =
+        QueryProofVerifier::load_embedded(config.max_concurrent_provekit_verifications)?;
 
     let nonce_history = NonceHistory::init(
         // keep cache for 2x so that we catch all replays that would be valid and some that would be invalid anyways
@@ -138,18 +137,17 @@ pub fn start(
         timeout_external_eth_call: config.timeout_external_eth_call,
         wip101_gas_limit: config.wip101_gas_limit,
         rpc_provider: http_rpc_provider.clone(),
-        query_vk: Arc::clone(&query_vk),
+        query_proof_verifier: query_proof_verifier.clone(),
         billing: config.billing,
     };
     match config.billing {
         None => tracing::warn!("no Billing Contract configured, billing queries are rejected"),
         Some(billing) => billing.validate()?,
     }
-    let nullifier_oprf_req_auth_service =
-        Arc::new(RpModuleAuth::new_uniqueness(rp_module_args.clone()));
+    let nullifier_auth = Arc::new(RpModuleAuth::new_uniqueness(rp_module_args.clone()));
 
     tracing::info!("init session oprf request auth service..");
-    let session_oprf_req_auth_service = Arc::new(RpModuleAuth::new_session(rp_module_args));
+    let session_auth = Arc::new(RpModuleAuth::new_session(rp_module_args));
 
     tracing::info!("init CredentialSchemaIssuerRegistry watcher..");
     let schema_issuer_registry_watcher = SchemaIssuerRegistryWatcher::init(
@@ -163,30 +161,64 @@ pub fn start(
         Arc::new(CredentialBlindingFactorModuleAuth::init(
             merkle_watcher,
             schema_issuer_registry_watcher,
-            Arc::clone(&query_vk),
+            query_proof_verifier,
         ));
 
     tracing::info!("init oprf service..");
-    let router = OprfServiceBuilder::init(
+    let builder = OprfServiceBuilder::init(
         node_config,
         secret_manager,
         started_services,
         node_information,
         taceo_nodes_common::version_info!(),
-    )
-    .module(
-        &format!("/{}", OprfModule::Nullifier),
-        nullifier_oprf_req_auth_service,
-    )
-    .module(
-        &format!("/{}", OprfModule::CredentialBlindingFactor),
-        credential_blinding_factor_oprf_req_auth_service,
-    )
-    .module(
-        &format!("/{}", OprfModule::Session),
-        session_oprf_req_auth_service,
-    )
-    .build();
+    );
+    let builder = if config.provekit_routes {
+        tracing::info!("serving the ProveKit routes..");
+        with_provekit_modules(
+            builder,
+            &nullifier_auth,
+            &session_auth,
+            &credential_blinding_factor_oprf_req_auth_service,
+        )
+    } else {
+        builder
+    };
+    let router = builder
+        .module(&format!("/{}", OprfModule::Nullifier), nullifier_auth)
+        .module(
+            &format!("/{}", OprfModule::CredentialBlindingFactor),
+            credential_blinding_factor_oprf_req_auth_service,
+        )
+        .module(&format!("/{}", OprfModule::Session), session_auth)
+        .build();
 
     Ok(router)
+}
+
+/// Adds the `ProveKit` modules to `builder`, each over the state of the V1 module it wraps.
+fn with_provekit_modules(
+    builder: OprfServiceBuilder,
+    nullifier_auth: &Arc<RpModuleAuth>,
+    session_auth: &Arc<RpModuleAuth>,
+    credential_blinding_factor_auth: &Arc<CredentialBlindingFactorModuleAuth>,
+) -> OprfServiceBuilder {
+    builder
+        .module(
+            &format!("/{}", OprfModule::NullifierProveKit),
+            Arc::new(NullifierRpModuleAuthProveKit(Arc::clone(nullifier_auth))),
+        )
+        .module(
+            &format!("/{}", OprfModule::BillingProveKit),
+            Arc::new(BillingRpModuleAuthProveKit(Arc::clone(nullifier_auth))),
+        )
+        .module(
+            &format!("/{}", OprfModule::CredentialBlindingFactorProveKit),
+            Arc::new(CredentialBlindingFactorModuleAuthProveKit(Arc::clone(
+                credential_blinding_factor_auth,
+            ))),
+        )
+        .module(
+            &format!("/{}", OprfModule::SessionProveKit),
+            Arc::new(SessionRpModuleAuthProveKit(Arc::clone(session_auth))),
+        )
 }

@@ -472,7 +472,7 @@ impl Authenticator {
         Ok(raw_index)
     }
 
-    /// Selects the OPRF routes and query proofs: V1 (Groth16, default) or V2 (Groth16 + ProveKit).
+    /// Selects the OPRF routes and query proof: V1 (Groth16, default) or ProveKit.
     #[must_use]
     pub const fn with_oprf_query_mode(mut self, mode: OprfQueryMode) -> Self {
         self.oprf_query_mode = mode;
