@@ -23,3 +23,27 @@ sol! {
     /// The requested OPRF key has been deleted.
     error DeletedId(uint160 id);
 }
+
+sol! {
+    /// The part of `CredentialSchemaIssuerRegistry` that off-chain verifiers read.
+    #[sol(rpc)]
+    interface CredentialSchemaIssuerRegistry {
+        struct Pubkey {
+            uint256 x;
+            uint256 y;
+        }
+
+        function issuerSchemaIdToPubkey(uint64 issuerSchemaId) external view returns (Pubkey memory);
+    }
+
+    /// The part of `OprfKeyRegistry` that off-chain verifiers read.
+    #[sol(rpc)]
+    interface OprfKeyRegistry {
+        struct Affine {
+            uint256 x;
+            uint256 y;
+        }
+
+        function getOprfPublicKey(uint160 oprfKeyId) external view returns (Affine memory);
+    }
+}

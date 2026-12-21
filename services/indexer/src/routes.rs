@@ -5,9 +5,9 @@ use world_id_primitives::api_types::{
     AccountInclusionProofSchema, IndexerAuthenticatorPubkeysResponse,
     IndexerAuthenticatorsResponse, IndexerBilledRpsResponse, IndexerBillingCapacityResponse,
     IndexerPackedAccountRequest, IndexerPackedAccountResponse, IndexerPendingRecoveryAgentResponse,
-    IndexerQueryRequest, IndexerRecoveryAgentResponse, IndexerRecoveryNonceResponse,
-    IndexerSignatureNonceResponse, IndexerVerifyInputs, IndexerVerifyRequest,
-    IndexerVerifyResponse,
+    IndexerProveKitVerifyRequest, IndexerQueryRequest, IndexerRecoveryAgentResponse,
+    IndexerRecoveryNonceResponse, IndexerSignatureNonceResponse, IndexerVerifyInputs,
+    IndexerVerifyRequest, IndexerVerifyResponse,
 };
 use world_id_services_common::V1RecoveryAgentMethodsDeprecationLayer;
 
@@ -24,6 +24,9 @@ mod get_signature_nonce;
 mod health;
 mod inclusion_proof;
 mod verify;
+mod verify_provekit;
+
+pub use verify_provekit::{ProveKitVerifier, Registries as ProveKitRegistries};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -39,6 +42,7 @@ mod verify;
         get_pending_recovery_agent::handler,
         inclusion_proof::handler,
         verify::handler,
+        verify_provekit::handler,
     ),
     components(schemas(
         IndexerAuthenticatorPubkeysResponse,
@@ -56,6 +60,7 @@ mod verify;
         IndexerErrorBody,
         IndexerVerifyInputs,
         IndexerVerifyRequest,
+        IndexerProveKitVerifyRequest,
         IndexerVerifyResponse,
     )),
     tags(
@@ -68,9 +73,26 @@ async fn openapi() -> impl IntoResponse {
     Json(ApiDoc::openapi())
 }
 
-pub(crate) fn handler(state: AppState, request_timeout_secs: u64) -> Router {
-    Router::new()
-        .route("/verify", axum::routing::post(verify::handler))
+/// The indexer API; `/verify` is served only if `groth16_verify_enabled` and `/verify/provekit`
+/// only if `state` holds a ProveKit verifier.
+pub(crate) fn handler(
+    state: AppState,
+    request_timeout_secs: u64,
+    groth16_verify_enabled: bool,
+) -> Router {
+    let mut router = Router::new();
+    if groth16_verify_enabled {
+        router = router.route("/verify", axum::routing::post(verify::handler));
+    }
+    if state.provekit.is_some() {
+        router = router.route(
+            "/verify/provekit",
+            axum::routing::post(verify_provekit::handler).layer(
+                axum::extract::DefaultBodyLimit::max(verify_provekit::MAX_BODY_BYTES),
+            ),
+        );
+    }
+    router
         .route(
             "/inclusion-proof",
             axum::routing::post(inclusion_proof::handler),

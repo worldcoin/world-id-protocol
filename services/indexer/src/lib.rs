@@ -2,15 +2,21 @@
 
 use crate::{
     blockchain::{Blockchain, BlockchainEvent, RegistryEvent},
-    config::{AppState, BillingConfig, HttpConfig, IndexerConfig, RunMode},
+    config::{AppState, BillingConfig, HttpConfig, IndexerConfig, RunMode, VerifyConfig},
     db::DB,
     events_committer::EventsCommitter,
     rollback_executor::rollback_to_last_valid_root,
 };
-use alloy::{primitives::Address, providers::DynProvider};
+use alloy::{
+    primitives::Address,
+    providers::{DynProvider, Provider as _},
+};
 use futures_util::StreamExt;
 use std::{backtrace::Backtrace, net::SocketAddr, sync::Arc, time::Duration};
 use tracing::instrument;
+use world_id_proof::artifacts::{
+    ZkArtifactSource, ZkArtifactSourceExt, embedded::EmbeddedZkArtifacts,
+};
 use world_id_registries::{world_id::WorldIdRegistry, world_id_verifier::WorldIdVerifier};
 
 // re-exports
@@ -92,9 +98,15 @@ async fn start_http_server(
     db: DB,
     tree_state: tree::TreeState,
     request_timeout_secs: u64,
+    verify: VerifyConfig,
 ) -> eyre::Result<()> {
     let registry = WorldIdRegistry::new(registry_address, http_provider.clone());
-    let verifier = WorldIdVerifier::new(verifier_address, http_provider);
+    let verifier = WorldIdVerifier::new(verifier_address, http_provider.clone());
+    let provekit = if verify.provekit_enabled {
+        Some(connect_provekit(&verifier, verify, request_timeout_secs).await?)
+    } else {
+        None
+    };
     let router = routes::handler(
         AppState::new(
             db,
@@ -102,8 +114,10 @@ async fn start_http_server(
             tree_state,
             Arc::new(verifier),
             billing,
+            provekit,
         ),
         request_timeout_secs,
+        verify.groth16_enabled,
     );
     tracing::info!(%addr, "HTTP server listening");
     let listener = tokio::net::TcpListener::bind(addr)
@@ -119,6 +133,45 @@ async fn start_http_server(
             backtrace: Backtrace::capture().to_string(),
         })?;
     Ok(())
+}
+
+/// Loads the embedded OPRF nullifier verifier and reads the registries `verifier` reads through
+/// Multicall3, so a broken artifact, verifier or missing Multicall3 fails startup rather than the
+/// first request.
+async fn connect_provekit(
+    verifier: &WorldIdVerifier::WorldIdVerifierInstance<DynProvider>,
+    verify: VerifyConfig,
+    timeout_secs: u64,
+) -> eyre::Result<routes::ProveKitVerifier> {
+    let artifacts = EmbeddedZkArtifacts.cached();
+    artifacts
+        .oprf_nullifier_verifier()
+        .map_err(|error| eyre::eyre!("failed to load the OPRF nullifier verifier: {error}"))?;
+    let multicall = verifier
+        .provider()
+        .multicall()
+        .add(verifier.getWorldIDRegistry())
+        .add(verifier.getCredentialSchemaIssuerRegistry())
+        .add(verifier.getOprfKeyRegistry());
+    let read = multicall.aggregate();
+    let (world_id, issuer, oprf_key) =
+        tokio::time::timeout(Duration::from_secs(timeout_secs), read)
+            .await
+            .map_err(|_| eyre::eyre!("Timed out reading the verifier's registries"))?
+            .map_err(|error| {
+                eyre::eyre!("Failed to read the verifier's registries through Multicall3: {error}")
+            })?;
+    Ok(routes::ProveKitVerifier {
+        artifacts: Arc::new(artifacts) as Arc<dyn ZkArtifactSource>,
+        registries: Arc::new(std::sync::RwLock::new(routes::ProveKitRegistries {
+            world_id,
+            issuer,
+            oprf_key,
+        })),
+        slots: Arc::new(tokio::sync::Semaphore::new(
+            verify.max_concurrent_provekit_verifications.get(),
+        )),
+    })
 }
 
 /// Starts syncing `billing`, if configured, for the indexer modes.
@@ -310,6 +363,7 @@ async fn run_http_only(
     let verifier_address = http_cfg.verifier_address;
     let http_addr = http_cfg.http_addr;
     let request_timeout_secs = http_cfg.request_timeout_secs;
+    let verify = http_cfg.verify;
     let http_handle = tokio::spawn(async move {
         start_http_server(
             http_provider,
@@ -320,6 +374,7 @@ async fn run_http_only(
             db,
             tree_state,
             request_timeout_secs,
+            verify,
         )
         .await
     });
@@ -368,6 +423,7 @@ async fn run_both(
     let verifier_address = http_cfg.verifier_address;
     let http_addr = http_cfg.http_addr;
     let request_timeout_secs = http_cfg.request_timeout_secs;
+    let verify = http_cfg.verify;
     let http_provider_clone = http_provider.clone();
     // Spawned tasks run for the lifetime of the process; they are not
     // joined because the event streaming loop below never returns.
@@ -381,6 +437,7 @@ async fn run_both(
             http_pool,
             http_tree_state,
             request_timeout_secs,
+            verify,
         )
         .await
     });
