@@ -427,6 +427,16 @@ async fn rejects_inputs_the_circuit_or_proof_type_does_not_allow() {
         run(Chain::matching_fixture(), req).await,
         "Public input is outside the circuit field",
     );
+
+    let mut req = fixture_request();
+    req.credential_genesis_issued_at_min = U256::from(u64::MAX) + U256::from(1);
+    assert_rejected(
+        run(Chain::matching_fixture(), req).await,
+        "Credential genesis issuance lower bound is out of range",
+    );
+    let mut req = fixture_request();
+    req.credential_genesis_issued_at_min = U256::from(u64::MAX);
+    assert!(ClaimedInputs::try_from(&req).is_ok());
 }
 
 #[test]

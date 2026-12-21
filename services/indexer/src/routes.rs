@@ -6,9 +6,8 @@ use world_id_primitives::api_types::{
     IndexerAuthenticatorsResponse, IndexerBilledRpsResponse, IndexerBillingCapacityResponse,
     IndexerPackedAccountRequest, IndexerPackedAccountResponse, IndexerPendingRecoveryAgentResponse,
     IndexerProveKitVerifyRequest, IndexerQueryRequest, IndexerRecoveryAgentResponse,
-    IndexerRecoveryNonceResponse,
-    IndexerSignatureNonceResponse, IndexerVerifyInputs, IndexerVerifyRequest,
-    IndexerVerifyResponse,
+    IndexerRecoveryNonceResponse, IndexerSignatureNonceResponse, IndexerVerifyInputs,
+    IndexerVerifyRequest, IndexerVerifyResponse,
 };
 use world_id_services_common::V1RecoveryAgentMethodsDeprecationLayer;
 

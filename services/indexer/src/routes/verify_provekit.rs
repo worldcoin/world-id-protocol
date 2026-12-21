@@ -212,6 +212,12 @@ impl TryFrom<&IndexerProveKitVerifyRequest> for ClaimedInputs {
                 )
             }
         };
+        // The verifier rejects a cutoff above u64 before running the proof.
+        if req.credential_genesis_issued_at_min > U256::from(u64::MAX) {
+            return Err(invalid_proof(
+                "Credential genesis issuance lower bound is out of range",
+            ));
+        }
         Ok(Self {
             nullifier,
             action,
@@ -433,6 +439,9 @@ async fn verify_proof(
     match verification.await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(ProofError::Verification(_))) => Err(invalid_proof("Invalid zero-knowledge proof")),
+        Ok(Err(ProofError::ProofInputError(error))) => {
+            Err(invalid_proof(&format!("Invalid public input: {error}")))
+        }
         Ok(Err(error)) => {
             tracing::error!(%error, "ProveKit verification failed");
             Err(IndexerErrorResponse::internal_server_error())
