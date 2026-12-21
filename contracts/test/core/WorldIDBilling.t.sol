@@ -369,6 +369,27 @@ contract WorldIDBillingTest is BillingFixture {
         _set(1, 12 hours);
     }
 
+    function test_BillingDomainIsSetOnlyForInitializedProxy() public {
+        WorldIDBilling implementation = new WorldIDBilling(address(worldIDVerifier), address(rpRegistry));
+        WorldIDBilling uninitialized = WorldIDBilling(address(new ERC1967Proxy(address(implementation), "")));
+        _checkDomain(implementation, "", "");
+        _checkDomain(uninitialized, "", "");
+        _checkDomain(billing, "WorldIDBilling", "1.0");
+    }
+
+    function _checkDomain(WorldIDBilling target, string memory expectedName, string memory expectedVersion)
+        internal
+        view
+    {
+        (bytes1 fields, string memory name, string memory version, uint256 chainId, address verifyingContract,,) =
+            target.eip712Domain();
+        assertEq(fields, hex"0f");
+        assertEq(name, expectedName);
+        assertEq(version, expectedVersion);
+        assertEq(chainId, block.chainid);
+        assertEq(verifyingContract, address(target));
+    }
+
     function test_BillingAction_MatchesSpec() public view {
         IWorldIDBilling.BillingContext memory scope = _scope(OCT_2026);
         uint256 expected = uint256(

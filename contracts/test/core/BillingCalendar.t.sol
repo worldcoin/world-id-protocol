@@ -31,6 +31,41 @@ contract BillingCalendarTest is Test {
         assertEq(schedule.current.end, _date(2032, 1, 20, 14 hours));
     }
 
+    function test_ReapplyingActiveAnniversaryCancelsPendingChange() public pure {
+        IWorldIDBilling.Schedule memory schedule;
+        uint64 at = _date(2026, 12, 9, 0);
+        (schedule,) = BillingCalendar.preview(schedule, 10, 14 hours, at);
+        bytes memory original = abi.encode(schedule);
+
+        (schedule,) = BillingCalendar.preview(schedule, 20, 16 hours, at);
+        assertEq(schedule.next.end, _date(2026, 12, 20, 16 hours));
+
+        bool initial;
+        (schedule, initial) = BillingCalendar.preview(schedule, 10, 14 hours, at);
+        assertFalse(initial);
+        assertEq(schedule.pending.day, 0);
+        assertEq(schedule.pending.secondsUTC, 0);
+        assertEq(abi.encode(schedule), original);
+
+        (schedule,) = BillingCalendar.preview(schedule, 10, 14 hours, at);
+        assertEq(abi.encode(schedule), original);
+    }
+
+    function test_ChangingOnlyTheTimeSchedulesANewAnniversary() public pure {
+        IWorldIDBilling.Schedule memory schedule;
+        uint64 at = _date(2026, 12, 9, 0);
+        (schedule,) = BillingCalendar.preview(schedule, 10, 14 hours, at);
+        (schedule,) = BillingCalendar.preview(schedule, 10, 16 hours, at);
+        assertEq(schedule.pending.day, 10);
+        assertEq(schedule.pending.secondsUTC, 16 hours);
+        assertEq(schedule.current.end, _date(2026, 12, 10, 14 hours));
+        assertEq(schedule.next.end, _date(2026, 12, 10, 16 hours));
+
+        schedule = BillingCalendar.resolve(schedule, schedule.current.end);
+        assertEq(schedule.active.secondsUTC, 16 hours);
+        assertEq(schedule.pending.day, 0);
+    }
+
     function test_MissingDayCoincidesWithCurrentEnd() public pure {
         IWorldIDBilling.Schedule memory schedule;
         uint64 at = _date(2027, 2, 24, 0);
