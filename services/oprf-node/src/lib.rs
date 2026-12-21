@@ -43,7 +43,7 @@ use crate::{
         merkle_watcher::MerkleWatcher,
         nonce_history::NonceHistory,
         query_proof::QueryProofVerifier,
-        rp_module::{RpModuleAuth, RpModuleAuthArgs, RpRouteV2},
+        rp_module::{RpModuleAuth, RpModuleKind, RpRouteV1, RpRouteV2},
         rp_registry_watcher::RpRegistryWatcher,
         schema_issuer_registry_watcher::SchemaIssuerRegistryWatcher,
     },
@@ -122,8 +122,12 @@ pub fn start(
         config.created_at_max_difference * 2,
     );
 
-    tracing::info!("init nullifier oprf request auth service..");
-    let rp_module_args = RpModuleAuthArgs {
+    tracing::info!("init RP oprf request auth service..");
+    match config.billing {
+        None => tracing::warn!("no Billing Contract configured, billing queries are rejected"),
+        Some(billing) => billing.validate()?,
+    }
+    let rp_auth = Arc::new(RpModuleAuth {
         merkle_watcher: merkle_watcher.clone(),
         rp_registry_watcher,
         nonce_history,
@@ -136,15 +140,8 @@ pub fn start(
         rpc_provider: http_rpc_provider.clone(),
         query_proof_verifier: query_proof_verifier.clone(),
         billing: config.billing,
-    };
-    match config.billing {
-        None => tracing::warn!("no Billing Contract configured, billing queries are rejected"),
-        Some(billing) => billing.validate()?,
-    }
-    let nullifier_auth = Arc::new(RpModuleAuth::new_uniqueness(rp_module_args.clone()));
-
-    tracing::info!("init session oprf request auth service..");
-    let session_auth = Arc::new(RpModuleAuth::new_session(rp_module_args));
+        billing_periods: RpModuleAuth::billing_period_cache(),
+    });
 
     tracing::info!("init CredentialSchemaIssuerRegistry watcher..");
     let schema_issuer_registry_watcher = SchemaIssuerRegistryWatcher::init(
@@ -173,25 +170,37 @@ pub fn start(
         tracing::info!("serving the V2 routes..");
         with_v2_modules(
             builder,
-            &nullifier_auth,
+            &rp_auth,
             &credential_blinding_factor_oprf_req_auth_service,
         )
     } else {
         builder
     };
     let router = builder
-        .module(&format!("/{}", OprfModule::Nullifier), nullifier_auth)
+        .module(
+            &format!("/{}", OprfModule::Nullifier),
+            Arc::new(RpRouteV1 {
+                auth: Arc::clone(&rp_auth),
+                kind: RpModuleKind::Uniqueness,
+            }),
+        )
         .module(
             &format!("/{}", OprfModule::CredentialBlindingFactor),
             credential_blinding_factor_oprf_req_auth_service,
         )
-        .module(&format!("/{}", OprfModule::Session), session_auth)
+        .module(
+            &format!("/{}", OprfModule::Session),
+            Arc::new(RpRouteV1 {
+                auth: rp_auth,
+                kind: RpModuleKind::Session,
+            }),
+        )
         .build();
 
     Ok(router)
 }
 
-/// Adds the V2 modules to `builder`, each over the state of a V1 module.
+/// Adds the V2 modules to `builder`, each over the state its V1 modules use.
 fn with_v2_modules(
     builder: OprfServiceBuilder,
     rp_auth: &Arc<RpModuleAuth>,
