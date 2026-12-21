@@ -12606,6 +12606,7 @@ dependencies = [
  "ark-ff 0.6.0",
  "ark-serialize 0.6.0",
  "arrayvec",
+ "base64 0.22.1",
  "cbor-diag",
  "ciborium",
  "coset",
