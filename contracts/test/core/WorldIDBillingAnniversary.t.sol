@@ -153,6 +153,28 @@ contract WorldIDBillingAnniversaryTest is BillingFixture {
         assertEq(billing.getBillingPeriods(RP_ID).next.end, _date(2026, 12, 10, 0));
     }
 
+    function test_CancellingPendingChangeRestoresPrepaidPeriod() public {
+        _set(10, 14 hours);
+        IWorldIDBilling.Schedule memory original = billing.getBillingPeriods(RP_ID);
+        _buy(original.next.start, 2);
+        _set(20, 16 hours);
+        uint64 shortEnd = billing.getBillingPeriods(RP_ID).next.end;
+        assertLt(shortEnd, original.next.end);
+
+        (IWorldIDBilling.Schedule memory preview, bool initial) = billing.previewAnniversaryDay(RP_ID, 10, 14 hours);
+        assertFalse(initial);
+        assertEq(abi.encode(preview), abi.encode(original));
+        _set(10, 14 hours);
+        assertEq(abi.encode(billing.getBillingPeriods(RP_ID)), abi.encode(original));
+        vm.expectRevert(IWorldIDBilling.PeriodChanged.selector);
+        billing.quoteCapacity(_scope(original.next.start), 1, shortEnd);
+
+        vm.warp(original.next.start);
+        assertEq(billing.getBillingPeriods(RP_ID).current.end, original.next.end);
+        (uint256 capacity,) = billing.getPeriodCapacity(RP_ID, original.next.start);
+        assertEq(capacity, 2);
+    }
+
     function test_SkipUnpaidBridgeAndPrepayFollowingPeriod() public {
         _set(10, 52223);
         _set(20, 52223);
