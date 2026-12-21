@@ -7,11 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [1.4.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-oprf-node-v1.3.0...world-id-oprf-node-v1.4.0)
+## [1.4.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-oprf-node-v1.3.0...world-id-oprf-node-v1.4.0) (2026-12-21)
 
 ### Features
 
-- Validate WIP-107 billing queries against the RP’s current on-chain period and report schedule lookup latency ([#1383](https://github.com/worldcoin/world-id-protocol/pull/1383)). Operators using billing must configure a proxy that exposes `getBillingPeriods(uint64)`. Unconfigured nodes continue to reject billing queries.
+- Validate WIP-107 billing queries against the RP’s current on-chain period, cache validated intervals for up to 30 seconds and report lookup latency ([#1383](https://github.com/worldcoin/world-id-protocol/pull/1383)). Operators using billing must configure a proxy that exposes `getBillingPeriods(uint64)`. Unconfigured nodes continue to reject billing queries.
 
 ### Bug Fixes
 
