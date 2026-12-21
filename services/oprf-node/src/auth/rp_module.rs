@@ -533,22 +533,29 @@ impl RpAuthenticator {
                 context: "not supported for WIP101 contract-backed RPs",
             });
         }
-        let call = wip101::verify_rp_request_call(
-            *request.nonce,
-            request.created_at,
-            request.expires_at,
-            *request.action,
-            request.credentials.wip101_data.unwrap_or_default(),
-        )?;
         Ok(rp
             .verify_wip101_call(
-                call,
+                wip101_call(request)?,
                 &self.rpc_provider,
                 self.timeout_external_eth_call,
                 self.wip101_gas_limit,
             )
             .await?)
     }
+}
+
+/// The call that asks a WIP-101 contract about `request`: about the action of the query, with
+/// the auxiliary data of the request, if it has any. Fails if that data exceeds the WIP-101 limit.
+fn wip101_call(
+    request: &RpRequest<'_>,
+) -> Result<wip101::IWIP101::verifyRpRequestCall, wip101::Wip101Error> {
+    wip101::verify_rp_request_call(
+        *request.nonce,
+        request.created_at,
+        request.expires_at,
+        *request.action,
+        request.credentials.wip101_data.unwrap_or_default(),
+    )
 }
 
 fn parse_timestamp(t: u64) -> Result<chrono::DateTime<Utc>, RpModuleError> {

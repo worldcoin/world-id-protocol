@@ -1428,6 +1428,80 @@ async fn test_dispatch_contract_signer_ignores_a_signature() {
         .expect("contract RP with valid WIP101 response should pass");
 }
 
+const WITHIN_AUX_DATA_LIMIT: &str = "auxiliary data within the WIP-101 limit";
+
+/// A WIP-101 contract is asked about the action of the query and gets the auxiliary data of the
+/// request, or none.
+#[test]
+fn test_wip101_call_carries_the_query_action_and_aux_data() {
+    let aux_data = [0xab, 0xcd];
+
+    let mut uniqueness = dispatch_request();
+    uniqueness.auth.wip101_data = Some(aux_data.to_vec());
+    let mut session_seed = dispatch_request();
+    session_seed.auth.action = action_with_msb(OprfPrefix::SessionOprfSeed as u8);
+    session_seed.auth.signature = Some(
+        LocalSigner::random()
+            .sign_message_sync(b"not the RP request")
+            .expect("can sign"),
+    );
+    let v1_calls = [
+        (RpModuleKind::Uniqueness, &uniqueness, &aux_data[..]),
+        (RpModuleKind::Session, &session_seed, &[][..]),
+    ]
+    .map(|(route, request, data)| {
+        let call = super::wip101_call(&decoded(route, request)).expect(WITHIN_AUX_DATA_LIMIT);
+        (call, &request.auth, data)
+    });
+    for (call, auth, data) in v1_calls {
+        let expected = wip101::verify_rp_request_call(
+            auth.nonce,
+            auth.created_at,
+            auth.expires_at,
+            auth.action,
+            data,
+        )
+        .expect(WITHIN_AUX_DATA_LIMIT);
+        assert_same_wip101_call(&call, &expected);
+    }
+
+    let v2_auths = [
+        (query::tests::dummy_eoa_auth(), &[][..]),
+        (
+            RpAuth::Wip101 {
+                data: Bytes::copy_from_slice(&aux_data),
+            },
+            &aux_data[..],
+        ),
+    ];
+    for (rp_auth, data) in v2_auths {
+        let [request, ..] = requests_without_signed_action(&rp_auth);
+        let auth = &request.auth;
+        let expected = wip101::verify_rp_request_call(
+            auth.nonce,
+            auth.created_at,
+            auth.expires_at,
+            auth.action,
+            data,
+        )
+        .expect(WITHIN_AUX_DATA_LIMIT);
+        let call = super::wip101_call(&decoded_v2(&request)).expect(WITHIN_AUX_DATA_LIMIT);
+        assert_same_wip101_call(&call, &expected);
+    }
+}
+
+fn assert_same_wip101_call(
+    call: &wip101::IWIP101::verifyRpRequestCall,
+    expected: &wip101::IWIP101::verifyRpRequestCall,
+) {
+    assert_eq!(call.version, expected.version);
+    assert_eq!(call.nonce, expected.nonce);
+    assert_eq!(call.createdAt, expected.createdAt);
+    assert_eq!(call.expiresAt, expected.expiresAt);
+    assert_eq!(call.action, expected.action);
+    assert_eq!(call.data, expected.data);
+}
+
 #[tokio::test]
 async fn test_dispatch_enforces_wip101_gas_limit() -> eyre::Result<()> {
     use alloy::{primitives::bytes, providers::ext::AnvilApi as _};

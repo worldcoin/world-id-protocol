@@ -41,6 +41,7 @@ where
     mapped
 }
 
+// TODO: Move these fixtures, which every auth module's tests share, to a file of their own.
 #[cfg(test)]
 mod tests {
     use std::{num::NonZeroUsize, sync::OnceLock, time::Duration};
