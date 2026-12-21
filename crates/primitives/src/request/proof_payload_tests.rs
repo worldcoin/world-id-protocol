@@ -70,8 +70,11 @@ fn provekit_item_carries_its_proof_under_provekit_proof() {
     let value = serde_json::to_value(provekit_uniqueness_item()).unwrap();
 
     assert!(value.get("proof").is_none());
-    assert!(value["provekit_proof"]["proof"]["narg_string"].is_string());
-    assert!(value["provekit_proof"]["merkle_root"].is_string());
+    assert!(
+        value["provekit_proof"]
+            .as_str()
+            .is_some_and(|proof| proof.starts_with("prvk1_"))
+    );
 }
 
 #[test]
