@@ -29,7 +29,7 @@ interface IWorldIDBilling {
         Period next;
     }
 
-    /// @notice Identifies one deployment, RP and billing period; registration overlaps adjacent periods.
+    /// @notice Identifies one deployment, RP and billing period.
     struct BillingContext {
         uint256 chainId;
         address billingContract;
@@ -83,9 +83,9 @@ interface IWorldIDBilling {
     //                        ERRORS                          //
     ////////////////////////////////////////////////////////////
 
+    error InvalidAnniversary();
     error InvalidChainId();
     error InvalidBillingContract();
-    error InvalidAnniversary();
     error NonCanonicalPeriodStart();
     error BillingPeriodBeforeUnixEpoch();
     error PeriodOutsidePurchaseWindow();
