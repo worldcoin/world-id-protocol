@@ -2,7 +2,9 @@
 #![recursion_limit = "256"]
 
 use alloy::{
-    primitives::U256, providers::ProviderBuilder, signers::local::PrivateKeySigner,
+    primitives::{Address, U256},
+    providers::ProviderBuilder,
+    signers::local::PrivateKeySigner,
     sol_types::Eip712Domain,
 };
 use reqwest::StatusCode;
@@ -17,8 +19,8 @@ use world_id_registries::world_id::{
 };
 
 use crate::common::{
-    RateLimit, TestGateway, authenticator_pubkey, spawn_test_gateway_with_rate_limit,
-    wait_for_finalized,
+    RateLimit, TestGateway, authenticator_pubkey, spawn_test_gateway_with_creation_rate_limit,
+    spawn_test_gateway_with_rate_limit, wait_for_finalized,
 };
 
 mod common;
@@ -84,6 +86,56 @@ async fn test_rate_limit_is_per_leaf_index() {
     assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
 
     second.submit_insert(&gw).await;
+}
+
+#[tokio::test]
+async fn test_create_account_rate_limit_ignores_rejected_requests() {
+    let gw = spawn_test_gateway_with_creation_rate_limit(
+        RegistryVersion::V2,
+        RateLimit {
+            window_secs: 3600,
+            max_requests: 2,
+        },
+    )
+    .await;
+
+    // Requests failing pre-flight checks take no tokens.
+    for _ in 0..3 {
+        assert_rejected(post(&gw, "create-account", &signup(1, "0x0")).await).await;
+    }
+
+    let resp = post(&gw, "create-account", &signup(1, "0x1")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let accepted: GatewayStatusResponse = resp.json().await.unwrap();
+    wait_for_finalized(&gw.client, &gw.base_url, &accepted.request_id).await;
+
+    // Requests failing simulation take no tokens.
+    for _ in 0..3 {
+        assert_rejected(post(&gw, "create-account", &signup(1, "0x1")).await).await;
+    }
+
+    let resp = post(&gw, "create-account", &signup(2, "0x1")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = post(&gw, "create-account", &signup(3, "0x1")).await;
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(body["code"], "rate_limit_exceeded");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap()
+            .contains("Account creation rate limit exceeded: maximum 2 accounts per 3600 seconds")
+    );
+}
+
+/// A create-account body with one authenticator derived from `seed`.
+fn signup(seed: u8, offchain_signer_commitment: &str) -> serde_json::Value {
+    serde_json::json!({
+        "authenticator_addresses": [Address::from([seed; 20]).to_string()],
+        "authenticator_pubkeys": [authenticator_pubkey(u32::from(seed)).to_string()],
+        "offchain_signer_commitment": offchain_signer_commitment,
+    })
 }
 
 /// An account created through the gateway, tracking the state its next valid request needs.

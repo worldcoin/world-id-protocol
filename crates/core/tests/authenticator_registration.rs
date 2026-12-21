@@ -55,6 +55,8 @@ async fn test_authenticator_registration() {
         redis_url,
         request_timeout_secs: 10,
         rate_limit_max_requests: None,
+        create_account_rate_limit_window_secs: None,
+        create_account_rate_limit_max_requests: None,
         rate_limit_window_secs: None,
         sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
         stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,

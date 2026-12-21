@@ -75,7 +75,7 @@ pub(crate) async fn spawn_test_gateway(batch_ms: Option<u64>) -> TestGateway {
         RegistryVersion::V1,
         batch_ms,
         None,
-        None,
+        RateLimits::default(),
     )
     .await
 }
@@ -125,7 +125,7 @@ pub(crate) async fn spawn_test_gateway_with_billing_stub() -> TestGateway {
         RegistryVersion::V1,
         None,
         Some(billing_addr),
-        None,
+        RateLimits::default(),
     )
     .await
 }
@@ -146,16 +146,24 @@ pub(crate) async fn spawn_test_gateway_v2(batch_ms: Option<u64>) -> TestGateway 
         RegistryVersion::V2,
         batch_ms,
         None,
-        None,
+        RateLimits::default(),
     )
     .await
 }
 
-/// A per-leaf rate limit for [`spawn_test_gateway_with_rate_limit`].
+/// A rate limit for [`spawn_test_gateway_with_rate_limit`] and
+/// [`spawn_test_gateway_with_creation_rate_limit`].
 #[derive(Clone, Copy)]
 pub(crate) struct RateLimit {
     pub(crate) window_secs: u64,
     pub(crate) max_requests: u64,
+}
+
+/// Rate limits of a test gateway; all disabled by default.
+#[derive(Clone, Copy, Default)]
+struct RateLimits {
+    leaf: Option<RateLimit>,
+    creation: Option<RateLimit>,
 }
 
 /// Same as [`spawn_test_gateway`] but enforces `rate_limit` on leaf operations.
@@ -163,6 +171,37 @@ pub(crate) struct RateLimit {
 pub(crate) async fn spawn_test_gateway_with_rate_limit(
     registry_version: RegistryVersion,
     rate_limit: RateLimit,
+) -> TestGateway {
+    spawn_rate_limited_test_gateway(
+        registry_version,
+        RateLimits {
+            leaf: Some(rate_limit),
+            ..RateLimits::default()
+        },
+    )
+    .await
+}
+
+/// Same as [`spawn_test_gateway`] but enforces `rate_limit` on account creation across the
+/// gateway.
+#[allow(dead_code)]
+pub(crate) async fn spawn_test_gateway_with_creation_rate_limit(
+    registry_version: RegistryVersion,
+    rate_limit: RateLimit,
+) -> TestGateway {
+    spawn_rate_limited_test_gateway(
+        registry_version,
+        RateLimits {
+            creation: Some(rate_limit),
+            ..RateLimits::default()
+        },
+    )
+    .await
+}
+
+async fn spawn_rate_limited_test_gateway(
+    registry_version: RegistryVersion,
+    rate_limits: RateLimits,
 ) -> TestGateway {
     let anvil = spawn_test_anvil().await;
     let deployer = anvil.signer(0).expect("failed to fetch deployer signer");
@@ -178,7 +217,7 @@ pub(crate) async fn spawn_test_gateway_with_rate_limit(
         registry_version,
         None,
         None,
-        Some(rate_limit),
+        rate_limits,
     )
     .await
 }
@@ -198,7 +237,7 @@ pub(crate) async fn spawn_test_gateway_v3(batch_ms: Option<u64>) -> TestGateway 
         RegistryVersion::V3,
         batch_ms,
         None,
-        None,
+        RateLimits::default(),
     )
     .await
 }
@@ -211,7 +250,7 @@ async fn spawn_test_gateway_for_registry(
     registry_version: RegistryVersion,
     batch_ms: Option<u64>,
     billing_addr: Option<Address>,
-    rate_limit: Option<RateLimit>,
+    rate_limits: RateLimits,
 ) -> TestGateway {
     let rpc_url = anvil.endpoint().to_string();
     let chain_id = anvil.instance.chain_id();
@@ -234,8 +273,10 @@ async fn spawn_test_gateway_for_registry(
             listen_addr: (std::net::Ipv4Addr::LOCALHOST, 0).into(),
             redis_url: redis_url.clone(),
             request_timeout_secs: 10,
-            rate_limit_window_secs: rate_limit.map(|r| r.window_secs),
-            rate_limit_max_requests: rate_limit.map(|r| r.max_requests),
+            rate_limit_window_secs: rate_limits.leaf.map(|r| r.window_secs),
+            rate_limit_max_requests: rate_limits.leaf.map(|r| r.max_requests),
+            create_account_rate_limit_window_secs: rate_limits.creation.map(|r| r.window_secs),
+            create_account_rate_limit_max_requests: rate_limits.creation.map(|r| r.max_requests),
             sweeper_interval_secs: defaults::SWEEPER_INTERVAL_SECS,
             stale_queued_threshold_secs: defaults::STALE_QUEUED_THRESHOLD_SECS,
             stale_submitted_threshold_secs: defaults::STALE_SUBMITTED_THRESHOLD_SECS,
@@ -263,8 +304,12 @@ async fn spawn_test_gateway_for_registry(
                 max_ops_batch_size: 10,
                 redis_url: redis_url.clone(),
                 request_timeout_secs: 10,
-                rate_limit_window_secs: rate_limit.map(|r| r.window_secs),
-                rate_limit_max_requests: rate_limit.map(|r| r.max_requests),
+                rate_limit_window_secs: rate_limits.leaf.map(|r| r.window_secs),
+                rate_limit_max_requests: rate_limits.leaf.map(|r| r.max_requests),
+                create_account_rate_limit_window_secs: rate_limits.creation.map(|r| r.window_secs),
+                create_account_rate_limit_max_requests: rate_limits
+                    .creation
+                    .map(|r| r.max_requests),
                 sweeper_interval_secs: max_wait_secs + 1,
                 stale_queued_threshold_secs: max_wait_secs + 1,
                 stale_submitted_threshold_secs: 600,

@@ -107,6 +107,7 @@ pub(crate) async fn build_app(
     batcher_config: BatcherConfig,
     redis_url: String,
     rate_limit: Option<RateLimitConfig>,
+    create_account_rate_limit: Option<RateLimitConfig>,
     request_timeout_secs: u64,
     orphan_sweeper_config: OrphanSweeperConfig,
     batch_policy_config: BatchPolicyConfig,
@@ -114,6 +115,7 @@ pub(crate) async fn build_app(
     let tracker = RequestTracker::new(
         redis_url,
         rate_limit,
+        create_account_rate_limit,
         // Timeout for receirpt polling tasks. Same as sweeper timeout for submitted transactions.
         orphan_sweeper_config.stale_submitted_threshold_secs,
     )
@@ -271,6 +273,7 @@ pub(crate) async fn build_app(
     request_body = CreateAccountRequest,
     responses(
         (status = 202, description = "TODO", body = GatewayStatusResponse),
+        (status = 429, description = "Account creation rate limit exceeded", body = GatewayErrorBody),
         (status = 500, description = "TODO", body = GatewayErrorBody)
     ),
     tag = "Gateway"

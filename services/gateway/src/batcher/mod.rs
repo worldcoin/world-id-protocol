@@ -742,7 +742,7 @@ mod tests {
         let (_redis, redis_url) = world_id_test_utils::redis_testcontainer()
             .await
             .expect("failed to start Redis");
-        let tracker = RequestTracker::new(redis_url, None, 60).await;
+        let tracker = RequestTracker::new(redis_url, None, None, 60).await;
 
         let ids = ["queued-1", "swept", "queued-2"].map(String::from);
         for id in &ids {
