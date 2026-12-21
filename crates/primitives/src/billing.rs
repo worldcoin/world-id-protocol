@@ -1,11 +1,12 @@
 //! Types and helpers for WIP-107 per-period World ID fees.
 //!
-//! A [`BillingContext`](crate::billing::BillingContext) names one RP's billing period. Its [`BillingContext::billing_action`](crate::billing::BillingContext::billing_action)
-//! is the OPRF action of the period's billing query, and [`billing_nullifier`](crate::billing::billing_nullifier) finalizes that
-//! query into the `billingNullifier` the Billing Contract registers. The contract supplies
-//! the period boundaries for each RP (WIP-107 §4.3).
+//! A [billing context](crate::billing::BillingContext) identifies one RP's period.
+//! Its [billing action](crate::billing::BillingContext::billing_action) scopes the OPRF query.
+//! [Finalizing the query](crate::billing::billing_nullifier) produces the `billingNullifier`
+//! registered on chain.
 //!
-//! Use the current [`BillingPeriod`](crate::billing::BillingPeriod) from `getBillingPeriods(rpId)` for an anniversary schedule.
+//! For an anniversary schedule, read the [current period](crate::billing::BillingPeriod)
+//! from `getBillingPeriods(rpId)` on the billing contract (WIP-107 §4.3).
 //! The fixed-calendar helpers below are for clients of the legacy deployment only. Their
 //! overlap and first-of-month rules cannot validate an RP's anniversary.
 //!
