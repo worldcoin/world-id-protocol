@@ -540,6 +540,9 @@ pub(crate) async fn send_claimed(
         outcome,
         simulation,
     } = send.await;
+    // Only the RPC send: simulation latency is recorded on its own, and failing rejected
+    // requests below is not part of either.
+    let send_latency_ms = start.elapsed().saturating_sub(simulation).as_millis() as f64;
     if !simulation.is_zero() {
         metrics::record_batch_simulation_latency(batch_type, simulation.as_millis() as f64);
     }
@@ -547,8 +550,6 @@ pub(crate) async fn send_claimed(
     if ids.is_empty() {
         return;
     }
-    // Only the RPC send: simulation latency is recorded on its own above.
-    let send_latency_ms = start.elapsed().saturating_sub(simulation).as_millis() as f64;
 
     match outcome {
         Ok(Some(sent)) => {
