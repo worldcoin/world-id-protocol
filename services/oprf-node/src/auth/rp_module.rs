@@ -1,22 +1,19 @@
-//! Unified RP-authenticated OPRF module.
+//! Authentication of the RP-authorized OPRF queries.
 //!
-//! Both the session and uniqueness modules share identical struct fields, init
-//! logic, and query-proof verification. They differ only in:
-//! - which [`OprfPrefix`] the action field must carry ([`OprfPrefix::Uniqueness`] for uniqueness vs
-//!   [`OprfPrefix::SessionOprfSeed`]/[`OprfPrefix::SessionAction`] for sessions)
-//! - whether the action is included in the RP signature. Some for uniqueness, none for session. For session-seed queries initiated by an RP request for a uniqueness proof
-//!   (MSB `0x00`) or a Proof of Embedding Similarity (MSB `0x03`), the request's action is part of the data the RP signs over and is included in the
-//!   `rp_signature_verification` field.
-//! - which [`WorldIdRequestAuthError`] variant is returned for an invalid action
+//! A uniqueness, session or billing query is authorized by an RP: by its signature, or through
+//! its WIP-101 contract. Every such query runs through one flow, [`RpAuthenticator::authenticate`],
+//! as the [`RpRequest`] its route decodes it into:
+//! - [`RpRouteV1`] serves the two V1 routes. The [`RpModuleKind`] of the route and the
+//!   [`RpSignatureVerification`] data of the request say what a query is for.
+//! - [`RpRouteV2`] serves the one V2 route, where the [`RpQuery`] of the request
+//!   says it.
 //!
-//! The uniqueness module also serves WIP-107 billing queries: their action is the `billingAction`
-//! of a billing context, which the RP does not sign. Such a query carries the signed `0x03` action
-//! and the context, and consumes its own nonce scope. A V1 billing query is a uniqueness request
-//! with [`RpSignatureVerification::Billing`]; a V2 one carries [`RpQuery::Billing`].
+//! What a query is for, its [`RpQueryKind`], decides the prefix its action carries, the action the
+//! RP's signature covers, whether a WIP-101 contract can authorize it, and the scope its nonce is
+//! consumed in.
 //!
-//! Every request is decoded into an [`RpRequest`] and authenticated by
-//! [`RpAuthenticator::authenticate`]: a V1 request by the [`RpRouteV1`] of its route, a V2
-//! request, which all share one route, by [`RpRouteV2`] and its [`RpQuery`].
+//! A WIP-107 billing query is for the `billingAction` of a billing context, which the RP does not
+//! sign. It carries the action the RP signed (MSB `0x03`) and the context.
 
 use crate::{
     auth::{

@@ -56,22 +56,17 @@ pub mod metrics;
 
 /// Starts the OPRF node and initializes all required services.
 ///
-/// This is the main entry point for running an OPRF node. It sets up all
-/// watchers, authentication services, and the OPRF service itself, and returns
-/// the HTTP router.
+/// This is the main entry point for running an OPRF node. It initializes what the node
+/// authenticates requests with (the on-chain watchers of the Merkle tree, the RP registry and the
+/// credential schema issuer registry, the query proof verifier and the nonce history), then the
+/// OPRF service, and returns the HTTP router.
 ///
-/// The initialization flow consists of:
-/// - Initializing on-chain watchers:
-///   - Merkle tree watcher (for identity commitments)
-///   - RP registry watcher
-///   - Credential schema issuer registry watcher
-/// - Setting up request authentication services:
-///   - Nullifier and session OPRF request authentication, for V1 requests (a Groth16 query proof)
-///     on their two routes and V2 requests (a `ProveKit` query proof) on one
-///   - Credential blinding factor OPRF request authentication, for V1 and V2 requests
-/// - Initializing the OPRF service and registering its modules, the V2 ones only if
-///   [`WorldOprfNodeConfig::v2_routes`] is set
-/// - Constructing the Axum router for handling incoming HTTP requests
+/// The router serves one route per [`OprfModule`], at `/api/{module}/oprf`:
+/// - `nullifier` and `session`: the RP-authorized queries, as V1 requests with a Groth16 query
+///   proof
+/// - `credential_blinding_factor`: the credential blinding factor queries, as V1 requests
+/// - `rp_v2` and `credential_blinding_factor_v2`: the same queries with a `ProveKit`
+///   query proof, served only if [`WorldOprfNodeConfig::v2_routes`] is set
 ///
 /// # Arguments
 /// - `config`: Full node configuration.
@@ -82,7 +77,8 @@ pub mod metrics;
 /// The configured [`axum::Router`] for serving HTTP requests.
 ///
 /// # Errors
-/// Returns an error if any component fails to initialize.
+/// Returns an error if any component fails to initialize. A node that serves the V2
+/// routes fails if it cannot load their verifier; a node that does not never loads it.
 pub fn start(
     config: WorldOprfNodeConfig,
     secret_manager: SecretManagerService,
