@@ -438,8 +438,9 @@ impl RequestTracker {
     /// is empty, before the request is simulated.
     ///
     /// Takes no token: [`Self::new_request_with_id`] takes it once the request
-    /// is validated. Storage errors let the request through, since that later
-    /// step enforces the limit.
+    /// is validated. It may extend the bucket's expiry after the window grows.
+    /// Storage errors let the request through, since that later step enforces
+    /// the limit.
     pub async fn check_create_account_rate_limit(
         &self,
         request_id: &str,

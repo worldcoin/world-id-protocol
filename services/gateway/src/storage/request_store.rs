@@ -53,6 +53,8 @@ local function refill_bucket(bucket_key, capacity, window_ms, now_ms)
     if units_per_token ~= window_ms then
         units = math.floor(units * window_ms / units_per_token)
         if units_per_token < window_ms then
+            -- Also runs in the pre-check: an empty bucket is never written, so
+            -- only this keeps it from expiring into a full one too early.
             redis.call('PEXPIRE', bucket_key, string.format('%.0f', window_ms))
         end
     end
@@ -340,7 +342,10 @@ impl RequestStore {
     }
 
     /// Returns whether the account creation bucket holds at least one token,
-    /// without taking it. Only the key's expiry may change.
+    /// without taking it.
+    ///
+    /// The only write is extending the key's expiry when the configured window
+    /// is longer than the stored one; tokens and refill state are never changed.
     pub(crate) async fn create_account_bucket_has_token(
         &self,
         bucket: TokenBucket,
@@ -599,6 +604,8 @@ mod tests {
         testcontainers::{ContainerAsync, ImageExt as _, runners::AsyncRunner as _},
     };
     use world_id_primitives::api_types::GatewayErrorCode;
+
+    use std::collections::HashMap;
 
     use super::*;
 
@@ -1442,7 +1449,11 @@ mod tests {
             CreateRequestOutcome::Created
         );
 
-        // The empty bucket is only read, never written, under the longer window.
+        let mut manager = store.manager.clone();
+        let state_before: HashMap<String, String> =
+            manager.hgetall(CREATE_ACCOUNT_BUCKET_KEY).await.unwrap();
+
+        // Under the longer window, the empty bucket only goes through the pre-check.
         let longer_window_ms = 3_600_000;
         let longer_window = TokenBucket {
             window_ms: longer_window_ms,
@@ -1455,7 +1466,12 @@ mod tests {
                 .unwrap()
         );
 
-        let mut manager = store.manager.clone();
+        let state_after: HashMap<String, String> =
+            manager.hgetall(CREATE_ACCOUNT_BUCKET_KEY).await.unwrap();
+        assert_eq!(
+            state_after, state_before,
+            "the pre-check must not change tokens"
+        );
         let ttl_ms: i64 = redis::cmd("PTTL")
             .arg(CREATE_ACCOUNT_BUCKET_KEY)
             .query_async(&mut manager)
