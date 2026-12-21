@@ -21,7 +21,7 @@ use world_id_primitives::{
     AuthenticatorPublicKeySet, TREE_DEPTH,
     merkle::MerkleInclusionProof,
     oprf::{
-        CredentialBlindingFactorOprfRequestAuthProveKit, CredentialBlindingFactorOprfRequestAuthV1,
+        CredentialBlindingFactorOprfRequestAuthV1, CredentialBlindingFactorOprfRequestAuthV2,
         OprfModule,
     },
 };
@@ -125,8 +125,9 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
         );
         let oprf_entry_point = match self.components.oprf_query_mode {
             OprfQueryMode::V1 => oprf_entry_point,
-            OprfQueryMode::ProveKit => oprf_entry_point
-                .with_provekit_query_proof(self.components.artifacts.oprf_query_prover()?),
+            OprfQueryMode::V2 => {
+                oprf_entry_point.with_v2_query_proof(self.components.artifacts.oprf_query_prover()?)
+            }
         };
 
         let (_blinding_factor, share_epoch) = oprf_entry_point
@@ -287,15 +288,15 @@ fn generate_oprf_auth_request(
                 issuer_schema_id: setup.issuer_schema_id,
             }))
         }
-        QueryProof::ProveKit(proof) => CredentialBlindingFactorAuth::ProveKit(
-            CredentialBlindingFactorOprfRequestAuthProveKit {
+        QueryProof::ProveKit(proof) => {
+            CredentialBlindingFactorAuth::V2(CredentialBlindingFactorOprfRequestAuthV2 {
                 proof,
                 action: *action,
                 nonce: *nonce,
                 merkle_root,
                 issuer_schema_id: setup.issuer_schema_id,
-            },
-        ),
+            })
+        }
     };
 
     Ok(auth)

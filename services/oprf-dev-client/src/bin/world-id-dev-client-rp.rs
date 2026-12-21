@@ -25,8 +25,8 @@ use world_id_primitives::{
     RequestItem, RequestVersion, SessionId, SessionRef, TREE_DEPTH,
     merkle::MerkleInclusionProof,
     oprf::{
-        NullifierOprfRequestAuthProveKit, NullifierOprfRequestAuthV1, OprfModule, RpAuth,
-        SessionOprfRequestAuthProveKit,
+        NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2, OprfModule, RpAuth,
+        SessionOprfRequestAuthV2,
     },
     rp::RpId,
 };
@@ -406,7 +406,7 @@ fn nullifier_auth(
                 signature: proof_request.signature,
             };
             if proof_request.proof_type == ProofType::Session {
-                NullifierAuth::SessionProveKit(SessionOprfRequestAuthProveKit {
+                NullifierAuth::SessionV2(SessionOprfRequestAuthV2 {
                     proof,
                     action: *action,
                     nonce: *proof_request.nonce,
@@ -418,7 +418,7 @@ fn nullifier_auth(
                     signed_action: None,
                 })
             } else {
-                NullifierAuth::ProveKit(NullifierOprfRequestAuthProveKit {
+                NullifierAuth::V2(NullifierOprfRequestAuthV2 {
                     proof,
                     action: *action,
                     nonce: *proof_request.nonce,

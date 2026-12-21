@@ -611,11 +611,10 @@ mod tests {
             authenticator.oprf_query_mode,
             world_id_proof::OprfQueryMode::V1
         );
-        let authenticator =
-            authenticator.with_oprf_query_mode(world_id_proof::OprfQueryMode::ProveKit);
+        let authenticator = authenticator.with_oprf_query_mode(world_id_proof::OprfQueryMode::V2);
         assert_eq!(
             authenticator.oprf_query_mode,
-            world_id_proof::OprfQueryMode::ProveKit
+            world_id_proof::OprfQueryMode::V2
         );
     }
 

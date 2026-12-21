@@ -21,9 +21,8 @@ use world_id_primitives::{
     AuthenticatorPublicKeySet, TREE_DEPTH,
     merkle::MerkleInclusionProof,
     oprf::{
-        CredentialBlindingFactorOprfRequestAuthProveKit, CredentialBlindingFactorOprfRequestAuthV1,
-        NullifierOprfRequestAuthProveKit, NullifierOprfRequestAuthV1,
-        SessionOprfRequestAuthProveKit,
+        CredentialBlindingFactorOprfRequestAuthV1, CredentialBlindingFactorOprfRequestAuthV2,
+        NullifierOprfRequestAuthV1, NullifierOprfRequestAuthV2, SessionOprfRequestAuthV2,
     },
 };
 use world_id_proof::{
@@ -52,25 +51,25 @@ pub struct CreateQueryProofArgs<'a> {
 pub enum QueryProof {
     /// [`OprfQueryMode::V1`].
     Groth16(Proof<Bn254>),
-    /// [`OprfQueryMode::ProveKit`].
+    /// [`OprfQueryMode::V2`].
     ProveKit(WhirR1CSProof),
 }
 
-/// A nullifier or session request auth, V1 or ProveKit; serializes as the inner auth.
+/// A nullifier or session request auth, V1 or V2; serializes as the inner auth.
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub enum NullifierAuth {
     V1(Box<NullifierOprfRequestAuthV1>),
-    ProveKit(NullifierOprfRequestAuthProveKit),
-    SessionProveKit(SessionOprfRequestAuthProveKit),
+    V2(NullifierOprfRequestAuthV2),
+    SessionV2(SessionOprfRequestAuthV2),
 }
 
-/// A credential blinding factor request auth, V1 or ProveKit; serializes as the inner auth.
+/// A credential blinding factor request auth, V1 or V2; serializes as the inner auth.
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub enum CredentialBlindingFactorAuth {
     V1(Box<CredentialBlindingFactorOprfRequestAuthV1>),
-    ProveKit(CredentialBlindingFactorOprfRequestAuthProveKit),
+    V2(CredentialBlindingFactorOprfRequestAuthV2),
 }
 
 /// Proves and verifies `args.mode`'s query proof and checks it outputs the expected `q`.
@@ -120,7 +119,7 @@ pub fn create_query_proof(args: CreateQueryProofArgs<'_>) -> eyre::Result<QueryP
             );
             Ok(QueryProof::Groth16(proof))
         }
-        OprfQueryMode::ProveKit => {
+        OprfQueryMode::V2 => {
             let proof = generate_oprf_query_proof_with_prover(
                 query_proof_input.clone(),
                 artifacts.oprf_query_prover()?,
@@ -149,16 +148,15 @@ pub enum OprfQueryModeArg {
     /// The Groth16 query proof, to the V1 routes.
     #[default]
     V1,
-    /// The ProveKit query proof, to the ProveKit routes.
-    #[value(name = "provekit")]
-    ProveKit,
+    /// The ProveKit query proof, to the V2 routes.
+    V2,
 }
 
 impl From<OprfQueryModeArg> for OprfQueryMode {
     fn from(mode: OprfQueryModeArg) -> Self {
         match mode {
             OprfQueryModeArg::V1 => Self::V1,
-            OprfQueryModeArg::ProveKit => Self::ProveKit,
+            OprfQueryModeArg::V2 => Self::V2,
         }
     }
 }
@@ -194,7 +192,7 @@ pub struct WorldDevClientConfig {
     #[clap(long, env = "OPRF_DEV_CLIENT_USE_HARDCODED_RP_SIGNER")]
     pub use_hardcoded_rp_signer: bool,
 
-    /// OPRF routes to query: `v1` (Groth16) or `provekit` (ProveKit, release-built nodes).
+    /// OPRF routes to query: `v1` (Groth16 query proof) or `v2` (ProveKit query proof, release-built nodes).
     #[clap(
         long,
         env = "OPRF_DEV_CLIENT_OPRF_QUERY_MODE",
@@ -363,7 +361,7 @@ mod tests {
     /// The node decodes the inner auth, so the enums must add nothing on the wire.
     #[test]
     fn auth_enums_serialize_as_the_inner_auth() {
-        let provekit = CredentialBlindingFactorOprfRequestAuthProveKit {
+        let provekit = CredentialBlindingFactorOprfRequestAuthV2 {
             proof: serde_json::from_value(
                 serde_json::json!({ "narg_string": "0102", "hints": "03" }),
             )
@@ -381,7 +379,7 @@ mod tests {
             issuer_schema_id: provekit.issuer_schema_id,
         };
         assert_eq!(
-            cbor(&CredentialBlindingFactorAuth::ProveKit(provekit.clone())),
+            cbor(&CredentialBlindingFactorAuth::V2(provekit.clone())),
             cbor(&provekit)
         );
         assert_eq!(
@@ -389,7 +387,7 @@ mod tests {
             cbor(&v1)
         );
 
-        let provekit = NullifierOprfRequestAuthProveKit {
+        let provekit = NullifierOprfRequestAuthV2 {
             proof: provekit.proof,
             action: provekit.action,
             nonce: provekit.nonce,
@@ -414,25 +412,22 @@ mod tests {
             wip101_data: None,
             rp_signature_verification: None,
         };
-        assert_eq!(
-            cbor(&NullifierAuth::ProveKit(provekit.clone())),
-            cbor(&provekit)
-        );
+        assert_eq!(cbor(&NullifierAuth::V2(provekit.clone())), cbor(&provekit));
         assert_eq!(cbor(&NullifierAuth::V1(Box::new(v1.clone()))), cbor(&v1));
     }
 
     #[test]
-    fn provekit_mode_stress_tests_the_provekit_routes() {
+    fn v2_mode_stress_tests_the_v2_routes() {
         let routes = [
-            (OprfModule::Nullifier, "nullifier_provekit"),
-            (OprfModule::Session, "session_provekit"),
+            (OprfModule::Nullifier, "nullifier_v2"),
+            (OprfModule::Session, "session_v2"),
             (
                 OprfModule::CredentialBlindingFactor,
-                "credential_blinding_factor_provekit",
+                "credential_blinding_factor_v2",
             ),
         ];
         for (module, route) in routes {
-            assert_eq!(OprfQueryMode::ProveKit.module(module).to_string(), route);
+            assert_eq!(OprfQueryMode::V2.module(module).to_string(), route);
         }
     }
 
@@ -452,10 +447,7 @@ mod tests {
         };
         let mode = |mode: &[&str]| OprfQueryMode::from(parse(mode).unwrap().oprf_query_mode);
         assert_eq!(mode(&[]), OprfQueryMode::V1);
-        assert_eq!(
-            mode(&["--oprf-query-mode", "provekit"]),
-            OprfQueryMode::ProveKit
-        );
-        assert!(parse(&["--oprf-query-mode", "v2"]).is_err());
+        assert_eq!(mode(&["--oprf-query-mode", "v2"]), OprfQueryMode::V2);
+        assert!(parse(&["--oprf-query-mode", "provekit"]).is_err());
     }
 }
