@@ -52,6 +52,7 @@ mod tests {
     };
     use ark_serialize::CanonicalSerialize;
     use eddsa_babyjubjub::EdDSAPrivateKey;
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
     use rand::Rng;
     use secrecy::ExposeSecret as _;
     use taceo_nodes_common::web3::{self, HttpRpcProviderBuilder};
@@ -98,6 +99,44 @@ mod tests {
                     .expect("can load verifiers")
             })
             .clone()
+    }
+
+    /// Runs `authenticate` and returns what it added to the `taceo.oprf.node.auth` counter, as
+    /// `(auth_module, version, hits)`.
+    pub(crate) fn auth_hits(authenticate: impl Future<Output = ()>) -> Vec<(String, String, u64)> {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("can build a runtime");
+        metrics::with_local_recorder(&recorder, || runtime.block_on(authenticate));
+
+        let mut hits = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(key, _unit, _description, value)| {
+                let key = key.key();
+                let label = |name| {
+                    key.labels()
+                        .find(|label| label.key() == name)
+                        .map(|label| label.value().to_string())
+                };
+                match value {
+                    DebugValue::Counter(hits) if key.name() == "taceo.oprf.node.auth" => {
+                        Some((label("auth_module")?, label("version")?, hits))
+                    }
+                    _ => None,
+                }
+            })
+            .collect::<Vec<_>>();
+        hits.sort();
+        hits
+    }
+
+    pub(crate) fn hit(auth_module: &str, version: &str) -> (String, String, u64) {
+        (auth_module.to_string(), version.to_string(), 1)
     }
 
     /// The chain of the Billing Contract test nodes accept billing queries for.

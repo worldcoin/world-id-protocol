@@ -18,18 +18,48 @@ pub fn describe_metrics() {
 }
 
 pub(crate) mod auth_module {
-    use world_id_proof::OprfQueryMode;
-
     const METRICS_ID_AUTHENTICATION_COUNTER: &str = "taceo.oprf.node.auth";
     const METRICS_ATTRID_AUTH_MODULE: &str = "auth_module";
-    const METRICS_ATTR_NULLIFIER_MODULE: &str = "nullifier";
-    const METRICS_ATTR_SESSION_MODULE: &str = "session";
-    const METRICS_ATTR_CREDENTIAL_BLINDING: &str = "blinding";
-    const BILLING_LOOKUP: &str = "taceo.oprf.node.billing.period_lookup_seconds";
-    const METRICS_ATTR_BILLING: &str = "billing";
     const METRICS_ATTRID_VERSION: &str = "version";
-    const METRICS_ATTR_V1: &str = "v1";
-    const METRICS_ATTR_V2: &str = "v2";
+    const BILLING_LOOKUP: &str = "taceo.oprf.node.billing.period_lookup_seconds";
+
+    /// The module a request is counted as a hit of.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Module {
+        Nullifier,
+        Session,
+        CredentialBlinding,
+        /// A billing query (WIP-107). A V1 one is sent to the nullifier module, so it also counts
+        /// as a hit of [`Self::Nullifier`]; a V2 one does not.
+        Billing,
+    }
+
+    impl Module {
+        const fn label(self) -> &'static str {
+            match self {
+                Self::Nullifier => "nullifier",
+                Self::Session => "session",
+                Self::CredentialBlinding => "blinding",
+                Self::Billing => "billing",
+            }
+        }
+    }
+
+    /// The version of the route a request was sent to.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Version {
+        V1,
+        V2,
+    }
+
+    impl Version {
+        const fn label(self) -> &'static str {
+            match self {
+                Self::V1 => "v1",
+                Self::V2 => "v2",
+            }
+        }
+    }
 
     pub(super) fn describe_metrics() {
         metrics::describe_histogram!(
@@ -44,42 +74,18 @@ pub(crate) mod auth_module {
         );
     }
 
-    pub(crate) fn inc_nullifier(mode: OprfQueryMode) {
-        inc(METRICS_ATTR_NULLIFIER_MODULE, mode);
-    }
-
-    pub(crate) fn inc_session(mode: OprfQueryMode) {
-        inc(METRICS_ATTR_SESSION_MODULE, mode);
-    }
-
-    /// Counts a billing query (WIP-107). A V1 billing query, sent to the nullifier module, also
-    /// counts as a nullifier-module hit; a V2 one has its own route and does not.
-    pub(crate) fn inc_billing(mode: OprfQueryMode) {
-        inc(METRICS_ATTR_BILLING, mode);
-    }
-
     pub(crate) fn record_billing_lookup(elapsed: std::time::Duration) {
         metrics::histogram!(BILLING_LOOKUP).record(elapsed.as_secs_f64());
     }
 
-    pub(crate) fn inc_issuer_blinding(mode: OprfQueryMode) {
-        inc(METRICS_ATTR_CREDENTIAL_BLINDING, mode);
-    }
-
-    fn inc(module: &'static str, mode: OprfQueryMode) {
+    /// Counts a request that reached `module` on a route of `version`.
+    pub(crate) fn inc(module: Module, version: Version) {
         metrics::counter!(
             METRICS_ID_AUTHENTICATION_COUNTER,
-            METRICS_ATTRID_AUTH_MODULE => module,
-            METRICS_ATTRID_VERSION => version_attr(mode)
+            METRICS_ATTRID_AUTH_MODULE => module.label(),
+            METRICS_ATTRID_VERSION => version.label()
         )
         .increment(1);
-    }
-
-    const fn version_attr(mode: OprfQueryMode) -> &'static str {
-        match mode {
-            OprfQueryMode::V1 => METRICS_ATTR_V1,
-            OprfQueryMode::V2 => METRICS_ATTR_V2,
-        }
     }
 }
 

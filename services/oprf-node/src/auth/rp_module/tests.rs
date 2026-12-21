@@ -9,7 +9,6 @@ use alloy::{
     signers::{SignerSync as _, local::LocalSigner},
 };
 use ark_ff::PrimeField as _;
-use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use taceo_oprf::types::api::{OprfRequest, OprfRequestAuthenticator};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
@@ -34,7 +33,7 @@ use crate::{
         rp_registry_watcher::RpRegistryWatcher,
         tests::{
             AuthModulesTestSetup, OprfRequestAuthTestSetup, SetupKind, TEST_BILLING_CHAIN_ID,
-            TEST_BILLING_CONTRACT, query_proof_verifier,
+            TEST_BILLING_CONTRACT, auth_hits, hit, query_proof_verifier,
         },
     },
     config::{BillingContractConfig, WatcherCacheConfig},
@@ -1480,44 +1479,6 @@ async fn test_dispatch_incompatible_wip101_signer() {
 // ── Hit counter ──────────────────────────────────────────────────────────
 //
 // A request is counted when it reaches its module, whether or not it is then accepted.
-
-/// Runs `authenticate` and returns what it added to the `taceo.oprf.node.auth` counter, as
-/// `(auth_module, version, hits)`.
-fn auth_hits(authenticate: impl Future<Output = ()>) -> Vec<(String, String, u64)> {
-    let recorder = DebuggingRecorder::new();
-    let snapshotter = recorder.snapshotter();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("can build a runtime");
-    metrics::with_local_recorder(&recorder, || runtime.block_on(authenticate));
-
-    let mut hits = snapshotter
-        .snapshot()
-        .into_vec()
-        .into_iter()
-        .filter_map(|(key, _unit, _description, value)| {
-            let key = key.key();
-            let label = |name| {
-                key.labels()
-                    .find(|label| label.key() == name)
-                    .map(|label| label.value().to_string())
-            };
-            match value {
-                DebugValue::Counter(hits) if key.name() == "taceo.oprf.node.auth" => {
-                    Some((label("auth_module")?, label("version")?, hits))
-                }
-                _ => None,
-            }
-        })
-        .collect::<Vec<_>>();
-    hits.sort();
-    hits
-}
-
-fn hit(auth_module: &str, version: &str) -> (String, String, u64) {
-    (auth_module.to_string(), version.to_string(), 1)
-}
 
 #[test]
 fn test_session_hit_is_counted_before_validation() {

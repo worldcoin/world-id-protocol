@@ -13,7 +13,7 @@ use crate::{
             SchemaIssuerRegistryWatcher, SchemaIssuerRegistryWatcherError,
         },
     },
-    metrics,
+    metrics::auth_module,
 };
 use alloy::primitives::U160;
 use ark_ff::AdditiveGroup;
@@ -30,7 +30,6 @@ use world_id_primitives::{
         WorldIdRequestAuthError,
     },
 };
-use world_id_proof::OprfQueryMode;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CredentialBlindingFactorModuleError {
@@ -114,7 +113,10 @@ impl OprfRequestAuthenticator for CredentialBlindingFactorModuleAuth {
         &self,
         request: &OprfRequest<Self::RequestAuth>,
     ) -> Result<OprfKeyId, OprfRequestAuthenticatorError> {
-        metrics::auth_module::inc_issuer_blinding(OprfQueryMode::V1);
+        auth_module::inc(
+            auth_module::Module::CredentialBlinding,
+            auth_module::Version::V1,
+        );
         Ok(self
             .authenticate_query(&CredentialBlindingFactorQuery::from(request))
             .await
@@ -136,7 +138,10 @@ impl OprfRequestAuthenticator for CredentialBlindingFactorModuleAuthV2 {
         &self,
         request: &OprfRequest<Self::RequestAuth>,
     ) -> Result<OprfKeyId, OprfRequestAuthenticatorError> {
-        metrics::auth_module::inc_issuer_blinding(OprfQueryMode::V2);
+        auth_module::inc(
+            auth_module::Module::CredentialBlinding,
+            auth_module::Version::V2,
+        );
         Ok(self
             .0
             .authenticate_query(&CredentialBlindingFactorQuery::from(request))
@@ -206,7 +211,9 @@ mod tests {
 
     use std::sync::Arc;
 
+    use alloy::{primitives::Address, providers::mock::Asserter};
     use taceo_oprf::types::api::{OprfRequest, OprfRequestAuthenticator as _};
+    use tokio::sync::Semaphore;
     use uuid::Uuid;
     use world_id_primitives::{
         self as primitives, FieldElement,
@@ -215,11 +222,20 @@ mod tests {
         },
     };
 
-    use crate::auth::{
-        credential_blinding_factor::{
-            CredentialBlindingFactorModuleAuth, CredentialBlindingFactorModuleAuthV2,
+    use crate::{
+        auth::{
+            credential_blinding_factor::{
+                CredentialBlindingFactorModuleAuth, CredentialBlindingFactorModuleAuthV2,
+            },
+            merkle_watcher::MerkleWatcher,
+            rp_module,
+            schema_issuer_registry_watcher::SchemaIssuerRegistryWatcher,
+            tests::{
+                AuthModulesTestSetup, OprfRequestAuthTestSetup, SetupKind, auth_hits, hit,
+                query_proof_verifier,
+            },
         },
-        tests::{AuthModulesTestSetup, OprfRequestAuthTestSetup, SetupKind, query_proof_verifier},
+        config::WatcherCacheConfig,
     };
 
     pub(crate) struct CredentialBlindingFactorOprfRequestAuthTestSetup {
@@ -431,6 +447,65 @@ mod tests {
         Ok(())
     }
 
+    /// A request to either route is counted when it reaches the module, before it is validated.
+    #[test]
+    fn test_credential_blinding_factor_hit_is_counted_before_validation() {
+        let hits = auth_hits(async {
+            let rpc_provider: taceo_nodes_common::web3::HttpRpcProvider = Asserter::new().into();
+            let v1_route = CredentialBlindingFactorModuleAuth::init(
+                MerkleWatcher::init(Address::ZERO, &rpc_provider, WatcherCacheConfig::default()),
+                SchemaIssuerRegistryWatcher::init(
+                    Address::ZERO,
+                    &rpc_provider,
+                    WatcherCacheConfig::default(),
+                ),
+                query_proof_verifier(),
+            );
+            let nonzero_action = ark_babyjubjub::Fq::from(1u64);
+            let rp_request = rp_module::wip101::tests::dummy_auth();
+            let v1_request = OprfRequest {
+                request_id: Uuid::new_v4(),
+                blinded_query: ark_babyjubjub::EdwardsAffine::default(),
+                auth: CredentialBlindingFactorOprfRequestAuthV1 {
+                    proof: rp_request.proof,
+                    action: nonzero_action,
+                    nonce: rp_request.nonce,
+                    merkle_root: rp_request.merkle_root,
+                    issuer_schema_id: 1,
+                },
+            };
+            let v2_request = OprfRequest {
+                request_id: Uuid::new_v4(),
+                blinded_query: v1_request.blinded_query,
+                auth: CredentialBlindingFactorOprfRequestAuthV2 {
+                    proof: serde_json::from_value(serde_json::json!({
+                        "narg_string": "",
+                        "hints": "",
+                    }))
+                    .expect("valid dummy proof"),
+                    action: nonzero_action,
+                    nonce: v1_request.auth.nonce,
+                    merkle_root: v1_request.auth.merkle_root,
+                    issuer_schema_id: 1,
+                },
+            };
+
+            let auth_error = v1_route
+                .authenticate(&v1_request)
+                .await
+                .expect_err("Should fail");
+            assert_eq!(
+                auth_error.code(),
+                primitives::oprf::error_codes::INVALID_ACTION_SCHEMA_ISSUER
+            );
+            CredentialBlindingFactorModuleAuthV2(Arc::new(v1_route))
+                .authenticate(&v2_request)
+                .await
+                .expect_err("Should fail");
+        });
+        assert_eq!(hits, [hit("blinding", "v1"), hit("blinding", "v2")]);
+    }
+
     // ── V2 module (ProveKit query proof) ────────────────────────
 
     /// The query of a [`CredentialBlindingFactorOprfRequestAuthTestSetup`] with a `ProveKit` query proof,
@@ -490,6 +565,30 @@ mod tests {
     #[tokio::test]
     async fn test_credential_blinding_factor_oprf_req_auth_v2_success() -> eyre::Result<()> {
         let setup = CredentialBlindingFactorTestSetupV2::new().await?;
+        setup
+            .request_authenticator
+            .authenticate(&setup.request)
+            .await?;
+        Ok(())
+    }
+
+    /// A V2 request that arrives while every `ProveKit` verification slot is taken is
+    /// rejected, and succeeds once a slot is free.
+    #[tokio::test]
+    async fn test_credential_blinding_factor_oprf_req_auth_v2_overloaded() -> eyre::Result<()> {
+        let mut setup = CredentialBlindingFactorTestSetupV2::new().await?;
+        let slots = Arc::new(Semaphore::new(0));
+        Arc::get_mut(&mut setup.request_authenticator.0)
+            .expect("the test holds the only reference")
+            .query_proof_verifier
+            .provekit_slots = Arc::clone(&slots);
+        let auth_error = setup
+            .request_authenticator
+            .authenticate(&setup.request)
+            .await
+            .expect_err("Should fail");
+        assert_eq!(auth_error.code(), primitives::oprf::error_codes::OVERLOADED);
+        slots.add_permits(1);
         setup
             .request_authenticator
             .authenticate(&setup.request)

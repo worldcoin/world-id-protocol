@@ -48,6 +48,7 @@ world-id-registries = { workspace = true }
 
 [dev-dependencies]
 ark-serialize.workspace = true
+axum-test = { workspace = true }
 eddsa-babyjubjub = { workspace = true }
 metrics-util = { workspace = true }
 rand.workspace = true

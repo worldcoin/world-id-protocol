@@ -88,13 +88,34 @@ pub fn start(
     secret_manager: SecretManagerService,
     node_information: &NodeInformation,
 ) -> eyre::Result<axum::Router> {
-    let node_config = config.node_config;
-    let started_services = StartedServices::default();
+    let auth = init_auth(&config)?;
 
+    tracing::info!("init oprf service..");
+    let builder = OprfServiceBuilder::init(
+        config.node_config,
+        secret_manager,
+        StartedServices::default(),
+        node_information,
+        taceo_nodes_common::version_info!(),
+    );
+    Ok(register_routes(builder, &auth, config.v2_routes)?.build())
+}
+
+/// What the routes of the node authenticate their requests with.
+struct Auth {
+    rp: Arc<RpAuthenticator>,
+    credential_blinding_factor: Arc<CredentialBlindingFactorModuleAuth>,
+    /// The verifier both authenticators verify query proofs with.
+    query_proof_verifier: QueryProofVerifier,
+}
+
+/// Initializes the on-chain watchers, the query proof verifier, the nonce history and the
+/// authenticators over them.
+fn init_auth(config: &WorldOprfNodeConfig) -> eyre::Result<Auth> {
     tracing::info!("connecting to RPC..");
     let http_rpc_provider =
         taceo_nodes_common::web3::HttpRpcProviderBuilder::with_config(&config.rpc_provider_config)
-            .environment(node_config.environment)
+            .environment(config.node_config.environment)
             .build()
             .context("while init blockchain connection")?;
 
@@ -113,36 +134,6 @@ pub fn start(
         config.rp_cache_config,
     );
 
-    tracing::info!("loading query proof verifiers..");
-    let query_proof_verifier =
-        QueryProofVerifier::load_embedded(config.max_concurrent_provekit_verifications)?;
-
-    let nonce_history = NonceHistory::init(
-        // keep cache for 2x so that we catch all replays that would be valid and some that would be invalid anyways
-        config.created_at_max_difference * 2,
-    );
-
-    tracing::info!("init RP oprf request auth service..");
-    match config.billing {
-        None => tracing::warn!("no Billing Contract configured, billing queries are rejected"),
-        Some(billing) => billing.validate()?,
-    }
-    let rp_auth = Arc::new(RpAuthenticator {
-        merkle_watcher: merkle_watcher.clone(),
-        rp_registry_watcher,
-        nonce_history,
-        created_at_max_difference: chrono::Duration::from_std(config.created_at_max_difference)
-            .context("while building created_at_max_difference")?,
-        expires_at_max_difference: chrono::Duration::from_std(config.expires_at_max_difference)
-            .context("while building expires_at_max_difference")?,
-        timeout_external_eth_call: config.timeout_external_eth_call,
-        wip101_gas_limit: config.wip101_gas_limit,
-        rpc_provider: http_rpc_provider.clone(),
-        query_proof_verifier: query_proof_verifier.clone(),
-        billing: config.billing,
-        billing_periods: RpAuthenticator::billing_period_cache(),
-    });
-
     tracing::info!("init CredentialSchemaIssuerRegistry watcher..");
     let schema_issuer_registry_watcher = SchemaIssuerRegistryWatcher::init(
         config.credential_schema_issuer_registry_contract,
@@ -150,71 +141,221 @@ pub fn start(
         config.issuer_cache_config,
     );
 
-    tracing::info!("init credential blinding factor oprf request auth service..");
-    let credential_blinding_factor_oprf_req_auth_service =
-        Arc::new(CredentialBlindingFactorModuleAuth::init(
-            merkle_watcher,
-            schema_issuer_registry_watcher,
-            query_proof_verifier,
-        ));
+    tracing::info!("loading the Groth16 query proof verifier..");
+    let query_proof_verifier =
+        QueryProofVerifier::load_embedded(config.max_concurrent_provekit_verifications)?;
 
-    tracing::info!("init oprf service..");
-    let builder = OprfServiceBuilder::init(
-        node_config,
-        secret_manager,
-        started_services,
-        node_information,
-        taceo_nodes_common::version_info!(),
-    );
-    let builder = if config.v2_routes {
-        tracing::info!("serving the V2 routes..");
-        with_v2_modules(
-            builder,
-            &rp_auth,
-            &credential_blinding_factor_oprf_req_auth_service,
-        )
-    } else {
-        builder
+    tracing::info!("init RP oprf request auth service..");
+    match config.billing {
+        None => tracing::warn!("no Billing Contract configured, billing queries are rejected"),
+        Some(billing) => billing.validate()?,
+    }
+    let rp = RpAuthenticator {
+        merkle_watcher: merkle_watcher.clone(),
+        rp_registry_watcher,
+        // Kept for twice the accepted age, to catch all replays that would be valid and some that
+        // would be invalid anyway.
+        nonce_history: NonceHistory::init(config.created_at_max_difference * 2),
+        created_at_max_difference: chrono::Duration::from_std(config.created_at_max_difference)
+            .context("while building created_at_max_difference")?,
+        expires_at_max_difference: chrono::Duration::from_std(config.expires_at_max_difference)
+            .context("while building expires_at_max_difference")?,
+        timeout_external_eth_call: config.timeout_external_eth_call,
+        wip101_gas_limit: config.wip101_gas_limit,
+        rpc_provider: http_rpc_provider,
+        query_proof_verifier: query_proof_verifier.clone(),
+        billing: config.billing,
+        billing_periods: RpAuthenticator::billing_period_cache(),
     };
-    let router = builder
+
+    tracing::info!("init credential blinding factor oprf request auth service..");
+    let credential_blinding_factor = CredentialBlindingFactorModuleAuth::init(
+        merkle_watcher,
+        schema_issuer_registry_watcher,
+        query_proof_verifier.clone(),
+    );
+
+    Ok(Auth {
+        rp: Arc::new(rp),
+        credential_blinding_factor: Arc::new(credential_blinding_factor),
+        query_proof_verifier,
+    })
+}
+
+/// The route table of the node. The V2 routes are served, and their verifier loaded, only
+/// if `v2_routes` is set.
+fn register_routes(
+    builder: OprfServiceBuilder,
+    auth: &Auth,
+    v2_routes: bool,
+) -> eyre::Result<OprfServiceBuilder> {
+    let credential_blinding_factor = Arc::clone(&auth.credential_blinding_factor);
+    let builder = builder
         .module(
-            &format!("/{}", OprfModule::Nullifier),
+            &route(OprfModule::Nullifier),
             Arc::new(RpRouteV1 {
-                auth: Arc::clone(&rp_auth),
+                auth: Arc::clone(&auth.rp),
                 kind: RpModuleKind::Uniqueness,
             }),
         )
         .module(
-            &format!("/{}", OprfModule::CredentialBlindingFactor),
-            credential_blinding_factor_oprf_req_auth_service,
-        )
-        .module(
-            &format!("/{}", OprfModule::Session),
+            &route(OprfModule::Session),
             Arc::new(RpRouteV1 {
-                auth: rp_auth,
+                auth: Arc::clone(&auth.rp),
                 kind: RpModuleKind::Session,
             }),
         )
-        .build();
+        .module(
+            &route(OprfModule::CredentialBlindingFactor),
+            credential_blinding_factor,
+        );
+    if !v2_routes {
+        return Ok(builder);
+    }
 
-    Ok(router)
+    tracing::info!("serving the V2 routes..");
+    auth.query_proof_verifier.preload_provekit()?;
+    Ok(builder
+        .module(
+            &route(OprfModule::RpV2),
+            Arc::new(RpRouteV2(Arc::clone(&auth.rp))),
+        )
+        .module(
+            &route(OprfModule::CredentialBlindingFactorV2),
+            Arc::new(CredentialBlindingFactorModuleAuthV2(Arc::clone(
+                &auth.credential_blinding_factor,
+            ))),
+        ))
 }
 
-/// Adds the V2 modules to `builder`, each over the state its V1 modules use.
-fn with_v2_modules(
-    builder: OprfServiceBuilder,
-    rp_auth: &Arc<RpAuthenticator>,
-    credential_blinding_factor_auth: &Arc<CredentialBlindingFactorModuleAuth>,
-) -> OprfServiceBuilder {
-    builder
-        .module(
-            &format!("/{}", OprfModule::RpV2),
-            Arc::new(RpRouteV2(Arc::clone(rp_auth))),
+fn route(module: OprfModule) -> String {
+    format!("/{module}")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{num::NonZeroU16, sync::Arc};
+
+    use alloy::primitives::Address;
+    use async_trait::async_trait;
+    use axum::http::StatusCode;
+    use axum_test::TestServer;
+    use taceo_nodes_common::web3::HttpRpcProviderConfig;
+    use taceo_oprf::{
+        service::{
+            Environment, OprfServiceBuilder, StartedServices, VersionReq,
+            secret_manager::{SecretManager, SecretManagerError},
+        },
+        types::{
+            OprfKeyId,
+            crypto::{OprfKeyMaterial, PartyId},
+            service::NodeInformation,
+        },
+    };
+    use world_id_primitives::oprf::OprfModule;
+    use world_id_proof::artifacts::dummy::DummyZkArtifactSource;
+
+    use crate::{
+        Auth,
+        auth::query_proof::QueryProofVerifier,
+        config::{WorldIdNodeContracts, WorldOprfNodeConfig},
+    };
+
+    const V1_ROUTES: [OprfModule; 3] = [
+        OprfModule::Nullifier,
+        OprfModule::Session,
+        OprfModule::CredentialBlindingFactor,
+    ];
+    const V2_ROUTES: [OprfModule; 2] = [OprfModule::RpV2, OprfModule::CredentialBlindingFactorV2];
+
+    /// The secret manager of a node that holds no OPRF key.
+    struct NoOprfKeys;
+
+    #[async_trait]
+    impl SecretManager for NoOprfKeys {
+        async fn load_node_information(&self) -> eyre::Result<NodeInformation> {
+            Ok(node_information())
+        }
+
+        async fn get_oprf_key_material(
+            &self,
+            oprf_key_id: OprfKeyId,
+        ) -> Result<OprfKeyMaterial, SecretManagerError> {
+            Err(SecretManagerError::UnknownOprfKeyId(oprf_key_id))
+        }
+    }
+
+    fn node_information() -> NodeInformation {
+        NodeInformation::new(
+            PartyId(0),
+            Address::ZERO.to_string(),
+            NonZeroU16::new(2).expect("nonzero threshold"),
         )
-        .module(
-            &format!("/{}", OprfModule::CredentialBlindingFactorV2),
-            Arc::new(CredentialBlindingFactorModuleAuthV2(Arc::clone(
-                credential_blinding_factor_auth,
-            ))),
+    }
+
+    /// The configuration of a node whose chain is never reached.
+    fn config(v2_routes: bool) -> WorldOprfNodeConfig {
+        let contracts = WorldIdNodeContracts {
+            world_id_registry_contract: Address::ZERO,
+            rp_registry_contract: Address::ZERO,
+            credential_schema_issuer_registry_contract: Address::ZERO,
+        };
+        let mut config = WorldOprfNodeConfig::with_default_values(
+            Environment::Dev,
+            VersionReq::STAR,
+            contracts,
+            HttpRpcProviderConfig::with_default_values(["http://localhost:1"])
+                .expect("valid RPC URL"),
+        );
+        config.v2_routes = v2_routes;
+        config
+    }
+
+    fn builder() -> OprfServiceBuilder {
+        OprfServiceBuilder::init(
+            config(false).node_config,
+            Arc::new(NoOprfKeys),
+            StartedServices::default(),
+            &node_information(),
+            "test".to_string(),
         )
+    }
+
+    /// Whether `server` serves the OPRF route of `module`.
+    async fn serves(server: &TestServer, module: OprfModule) -> bool {
+        let response = server.get(&format!("/api/{module}/oprf")).await;
+        response.status_code() != StatusCode::NOT_FOUND
+    }
+
+    #[tokio::test]
+    async fn v2_routes_are_served_only_when_enabled() {
+        for v2_routes in [false, true] {
+            let router = super::start(config(v2_routes), Arc::new(NoOprfKeys), &node_information())
+                .expect("can start");
+            let server = TestServer::new(router);
+            for module in V1_ROUTES {
+                assert!(serves(&server, module).await, "{module} is always served");
+            }
+            for module in V2_ROUTES {
+                assert_eq!(
+                    serves(&server, module).await,
+                    v2_routes,
+                    "{module} with v2_routes = {v2_routes}"
+                );
+            }
+        }
+    }
+
+    /// A broken `ProveKit` verifier stops only a node that serves the V2 routes.
+    #[tokio::test]
+    async fn provekit_verifier_is_loaded_only_for_its_routes() {
+        let auth = Auth {
+            query_proof_verifier: QueryProofVerifier::load(DummyZkArtifactSource, None)
+                .expect("the Groth16 verifier loads on its own"),
+            ..super::init_auth(&config(false)).expect("can init auth")
+        };
+        super::register_routes(builder(), &auth, false)
+            .expect("the V1 routes do not need the ProveKit verifier");
+        assert!(super::register_routes(builder(), &auth, true).is_err());
+    }
 }

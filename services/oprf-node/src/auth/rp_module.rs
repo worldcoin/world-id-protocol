@@ -26,7 +26,7 @@ use crate::{
         rp_registry_watcher::{RpRegistryWatcher, RpRegistryWatcherError},
     },
     config::{BillingContractConfig, WatcherCacheConfig},
-    metrics,
+    metrics::auth_module,
 };
 use alloy::primitives::{Address, Signature, U256};
 use async_trait::async_trait;
@@ -48,7 +48,6 @@ use world_id_primitives::{
     },
     rp::RpId,
 };
-use world_id_proof::OprfQueryMode;
 use world_id_registries::world_id_billing::WorldIdBilling;
 
 mod query;
@@ -91,15 +90,15 @@ impl RpRouteV1 {
     /// Counts a request to this route's module. A billing query, which the uniqueness module
     /// serves, counts as a hit of both.
     fn count_hit(&self, auth: &NullifierOprfRequestAuthV1) {
-        let mode = OprfQueryMode::V1;
+        let version = auth_module::Version::V1;
         match self.kind {
-            RpModuleKind::Session => metrics::auth_module::inc_session(mode),
+            RpModuleKind::Session => auth_module::inc(auth_module::Module::Session, version),
             RpModuleKind::Uniqueness => {
-                metrics::auth_module::inc_nullifier(mode);
+                auth_module::inc(auth_module::Module::Nullifier, version);
                 if let Some(RpSignatureVerification::Billing { .. }) =
                     auth.rp_signature_verification
                 {
-                    metrics::auth_module::inc_billing(mode);
+                    auth_module::inc(auth_module::Module::Billing, version);
                 }
             }
         }
@@ -138,12 +137,12 @@ impl RpRouteV2 {
 
 /// Counts a request to the V2 route as a hit of the module that serves its V1 queries.
 fn count_v2_hit(query: &RpQuery) {
-    let mode = OprfQueryMode::V2;
-    match query {
-        RpQuery::Uniqueness => metrics::auth_module::inc_nullifier(mode),
-        RpQuery::Session { .. } => metrics::auth_module::inc_session(mode),
-        RpQuery::Billing { .. } => metrics::auth_module::inc_billing(mode),
-    }
+    let module = match query {
+        RpQuery::Uniqueness => auth_module::Module::Nullifier,
+        RpQuery::Session { .. } => auth_module::Module::Session,
+        RpQuery::Billing { .. } => auth_module::Module::Billing,
+    };
+    auth_module::inc(module, auth_module::Version::V2);
 }
 
 /// Distinguishes the two RP-authenticated OPRF modules of V1 requests.
@@ -412,7 +411,7 @@ impl RpAuthenticator {
         let call = contract.getBillingPeriods(scope.rp_id.into_inner());
         let started = std::time::Instant::now();
         let response = tokio::time::timeout(self.timeout_external_eth_call, call.call()).await;
-        metrics::auth_module::record_billing_lookup(started.elapsed());
+        auth_module::record_billing_lookup(started.elapsed());
         let schedule = response
             .map_err(|_| eyre::eyre!("billing period lookup timed out"))?
             .map_err(|error| eyre::eyre!("billing period lookup failed: {error}"))?;
