@@ -191,13 +191,18 @@ pub trait IntoRequestWithRateLimit: IntoRequest + HasLeafIndex {
         id: Uuid,
         ctx: &GatewayContext,
     ) -> Result<Request<Self>, GatewayErrorResponse> {
-        // Check rate limit first (before validation to save resources)
-        // We do also count rate limitted requests.
+        // Debit only after simulation: leaf indexes are public and only the contract checks that
+        // the signer owns the leaf, so an earlier debit lets anyone drain another leaf's quota.
+        let request = self.into_request(id, ctx).await?;
+
         ctx.tracker
-            .check_rate_limit(RateLimitBucket::Leaf(self.leaf_index()), &id.to_string())
+            .check_rate_limit(
+                RateLimitBucket::Leaf(request.payload.leaf_index()),
+                &id.to_string(),
+            )
             .await?;
 
-        self.into_request(id, ctx).await
+        Ok(request)
     }
 }
 
@@ -513,9 +518,9 @@ impl IntoRequestWithRateLimit for RecoverAccountRequest {}
 impl Request<RecoverAccountRequest> {
     /// Validates, simulates and rate-limits the recovery.
     ///
-    /// Before V3 the recovery shares its leaf's bucket and is counted before validation, like
-    /// management. From V3 it is counted after validation in a recovery bucket of its own, so a
-    /// compromised authenticator cannot exhaust the limit to hold off a signed recovery.
+    /// Before V3 the recovery shares its leaf's bucket with management. From V3 it is counted in a
+    /// recovery bucket of its own, so a compromised authenticator cannot exhaust the limit to hold
+    /// off a signed recovery.
     pub async fn validate_with_rate_limit(
         payload: RecoverAccountRequest,
         id: Uuid,
