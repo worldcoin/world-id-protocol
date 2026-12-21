@@ -14,13 +14,16 @@ pub const METRICS_BATCH_SIZE: &str = "batch.size";
 pub const METRICS_BATCH_LATENCY_MS: &str = "batch.latency_ms";
 /// Latency of the RPC `eth_sendRawTransaction` call only.
 pub const METRICS_BATCH_SEND_LATENCY_MS: &str = "batch.send_latency_ms";
+/// Latency of simulating a batch before sending it, while holding the send lock.
+pub const METRICS_BATCH_SIMULATION_LATENCY_MS: &str = "batch.simulation_latency_ms";
 /// Incremented when a batch transaction is confirmed on-chain without reverting.
 pub const METRICS_BATCH_SUCCESS: &str = "batch.success";
 /// Incremented when a batch transaction reverts on-chain OR fails to confirm.
 pub const METRICS_BATCH_FAILURE: &str = "batch.failure";
 /// Incremented when a batch transaction fails to submit to the RPC node.
 pub const METRICS_BATCH_SEND_FAILED: &str = "batch.send_failed";
-/// Requests dropped from a batch before sending, by reason (`not_queued`, `claim_error`).
+/// Requests dropped from a batch before sending, by reason (`not_queued`, `claim_error`,
+/// `simulation_reverted`, `simulation_undetermined`).
 pub const METRICS_BATCH_REQUESTS_SKIPPED: &str = "batch.requests_skipped";
 pub const METRICS_BATCH_POLICY_COST_SCORE: &str = "batch.policy.cost_score";
 pub const METRICS_BATCH_POLICY_URGENCY_SCORE: &str = "batch.policy.urgency_score";
@@ -55,6 +58,11 @@ pub fn describe_metrics() {
         METRICS_BATCH_SIZE,
         ::metrics::Unit::Count,
         "Number of requests per submitted batch."
+    );
+    ::metrics::describe_histogram!(
+        METRICS_BATCH_SIMULATION_LATENCY_MS,
+        ::metrics::Unit::Milliseconds,
+        "Time spent simulating a batch before sending it, while holding the send lock."
     );
     ::metrics::describe_histogram!(
         METRICS_BATCH_LATENCY_MS,
@@ -149,6 +157,12 @@ pub fn record_batch_send_failed(batch_type: &'static str, send_latency_ms: f64) 
     ::metrics::histogram!(METRICS_BATCH_SEND_LATENCY_MS, "type" => batch_type)
         .record(send_latency_ms);
     ::metrics::counter!(METRICS_BATCH_SEND_FAILED, "type" => batch_type).increment(1);
+}
+
+/// Records how long simulating a batch took before it was sent or dropped.
+pub fn record_batch_simulation_latency(batch_type: &'static str, latency_ms: f64) {
+    ::metrics::histogram!(METRICS_BATCH_SIMULATION_LATENCY_MS, "type" => batch_type)
+        .record(latency_ms);
 }
 
 /// Records the RPC send latency after a successful submission to the node.

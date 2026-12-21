@@ -101,6 +101,7 @@ const BILLING_SENDER_CHANNEL_CAPACITY: usize = 128;
 #[expect(clippy::too_many_arguments)]
 pub(crate) async fn build_app(
     registry: Arc<WorldIdRegistryInstance<Arc<DynProvider>>>,
+    sender: Address,
     registry_version: RegistryVersion,
     billing_addr: Option<Address>,
     batcher_config: BatcherConfig,
@@ -142,7 +143,7 @@ pub(crate) async fn build_app(
         batch_policy_config.clone(),
         base_fee_cache.clone(),
         tx_send_lock.clone(),
-        CreateStrategy,
+        CreateStrategy::new(sender),
     );
     tokio::spawn(runner.run());
 
@@ -158,7 +159,7 @@ pub(crate) async fn build_app(
         batch_policy_config.clone(),
         base_fee_cache.clone(),
         tx_send_lock.clone(),
-        OpsStrategy,
+        OpsStrategy::new(sender),
     );
     tokio::spawn(ops_runner.run());
 

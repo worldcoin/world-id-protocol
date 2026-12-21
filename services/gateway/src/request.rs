@@ -10,7 +10,7 @@ use crate::{
     routes::validation::RequestValidation,
 };
 use alloy::{
-    primitives::{Bytes, U256},
+    primitives::{Address, Bytes, U256},
     providers::DynProvider,
 };
 use moka::future::Cache;
@@ -76,10 +76,15 @@ impl SubmittedRequest {
     }
 }
 
-/// Trait for requests that have a leaf_index field (for rate limiting).
+/// Trait for requests that act on an existing account, identified by its leaf index.
 pub trait HasLeafIndex {
     /// Get the leaf_index for this request.
     fn leaf_index(&self) -> u64;
+
+    /// The authenticator address this request adds to the account, if any.
+    fn new_authenticator_address(&self) -> Option<Address> {
+        None
+    }
 }
 
 /// Trait for request types that acquire in-flight locks in Redis.
@@ -109,12 +114,16 @@ impl HasInflightKeys for CreateAccountRequest {
 ///
 /// Before V3 a recovery also holds the recovery lock, so pods on either version exclude each
 /// other's recoveries while `REGISTRY_VERSION` rolls out.
+///
+/// A request adding an authenticator address also holds that address's lock, shared with account
+/// creation, so no two in-flight requests claim one address. The zero address, which V2 allows
+/// when inserting an authenticator, is never locked.
 impl<T: HasLeafIndex + IntoRequest> HasInflightKeys for T {
     fn inflight_locks(&self, registry_version: RegistryVersion) -> InflightLocks {
         let leaf = self.leaf_index().to_string();
         let leaf_lock = inflight_key(InflightScope::Leaf, &leaf);
         let recovery_lock = inflight_key(InflightScope::Recovery, &leaf);
-        match (T::KIND, registry_version) {
+        let mut locks = match (T::KIND, registry_version) {
             (GatewayRequestKind::RecoverAccount, RegistryVersion::V3) => InflightLocks {
                 held: vec![recovery_lock],
                 blocked_by: Vec::new(),
@@ -127,7 +136,16 @@ impl<T: HasLeafIndex + IntoRequest> HasInflightKeys for T {
                 held: vec![leaf_lock],
                 blocked_by: vec![recovery_lock],
             },
+        };
+        if let Some(address) = self
+            .new_authenticator_address()
+            .filter(|address| !address.is_zero())
+        {
+            locks
+                .held
+                .push(inflight_key(InflightScope::Create, &address.to_string()));
         }
+        locks
     }
 }
 
@@ -220,6 +238,10 @@ impl HasLeafIndex for InsertAuthenticatorRequest {
     fn leaf_index(&self) -> u64 {
         self.leaf_index
     }
+
+    fn new_authenticator_address(&self) -> Option<Address> {
+        Some(self.new_authenticator_address)
+    }
 }
 
 impl IntoRequest for InsertAuthenticatorRequest {
@@ -250,6 +272,10 @@ impl Request<InsertAuthenticatorRequest> {
 impl HasLeafIndex for UpdateAuthenticatorRequest {
     fn leaf_index(&self) -> u64 {
         self.leaf_index
+    }
+
+    fn new_authenticator_address(&self) -> Option<Address> {
+        Some(self.new_authenticator_address)
     }
 }
 
@@ -471,6 +497,10 @@ impl HasLeafIndex for RecoverAccountRequest {
     fn leaf_index(&self) -> u64 {
         self.leaf_index
     }
+
+    fn new_authenticator_address(&self) -> Option<Address> {
+        Some(self.new_authenticator_address)
+    }
 }
 
 impl IntoRequest for RecoverAccountRequest {
@@ -612,9 +642,26 @@ where
 
 #[cfg(test)]
 mod tests {
-    use alloy::primitives::{Address, Signature};
+    use alloy::primitives::Signature;
 
     use super::*;
+
+    fn address_lock(address: Address) -> String {
+        inflight_key(InflightScope::Create, &address.to_string())
+    }
+
+    fn insert(new_authenticator_address: Address) -> InsertAuthenticatorRequest {
+        InsertAuthenticatorRequest {
+            leaf_index: 7,
+            new_authenticator_address,
+            old_offchain_signer_commitment: U256::from(1),
+            new_offchain_signer_commitment: U256::from(2),
+            signature: Signature::test_signature(),
+            nonce: U256::ZERO,
+            pubkey_id: 1,
+            new_authenticator_pubkey: U256::from(3),
+        }
+    }
 
     fn recovery() -> RecoverAccountRequest {
         RecoverAccountRequest {
@@ -649,6 +696,7 @@ mod tests {
                     held: vec![
                         "gateway:inflight:leaf:7".to_string(),
                         "gateway:inflight:recovery:7".to_string(),
+                        address_lock(Address::repeat_byte(1)),
                     ],
                     blocked_by: Vec::new(),
                 }
@@ -661,7 +709,10 @@ mod tests {
         assert_eq!(
             recovery().inflight_locks(RegistryVersion::V3),
             InflightLocks {
-                held: vec!["gateway:inflight:recovery:7".to_string()],
+                held: vec![
+                    "gateway:inflight:recovery:7".to_string(),
+                    address_lock(Address::repeat_byte(1)),
+                ],
                 blocked_by: Vec::new(),
             }
         );
@@ -682,5 +733,45 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn adding_an_authenticator_locks_its_address() {
+        let new = Address::repeat_byte(2);
+        assert_eq!(
+            insert(new).inflight_locks(RegistryVersion::V2),
+            InflightLocks {
+                held: vec!["gateway:inflight:leaf:7".to_string(), address_lock(new)],
+                blocked_by: vec!["gateway:inflight:recovery:7".to_string()],
+            }
+        );
+
+        let update = UpdateAuthenticatorRequest {
+            leaf_index: 7,
+            old_authenticator_address: Address::repeat_byte(3),
+            new_authenticator_address: new,
+            old_offchain_signer_commitment: U256::from(1),
+            new_offchain_signer_commitment: U256::from(2),
+            signature: Signature::test_signature(),
+            nonce: U256::ZERO,
+            pubkey_id: 1,
+            new_authenticator_pubkey: U256::from(3),
+        };
+        assert!(
+            update
+                .inflight_locks(RegistryVersion::V1)
+                .held
+                .contains(&address_lock(new))
+        );
+    }
+
+    #[test]
+    fn inserting_a_proving_authenticator_locks_only_the_leaf() {
+        assert_eq!(
+            insert(Address::ZERO)
+                .inflight_locks(RegistryVersion::V2)
+                .held,
+            ["gateway:inflight:leaf:7"]
+        );
     }
 }
