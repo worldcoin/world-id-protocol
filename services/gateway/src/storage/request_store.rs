@@ -170,9 +170,9 @@ pub struct InflightLocks {
 /// Sliding-window rate-limit bucket of one leaf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RateLimitBucket {
-    /// Authenticator management and Recovery Agent updates, counted before validation.
+    /// Authenticator management and Recovery Agent updates, counted after validation.
     Leaf(u64),
-    /// `recoverAccount`, counted only after validation so unsigned requests cannot exhaust it.
+    /// `recoverAccount` from V3, so a compromised authenticator cannot exhaust it.
     Recovery(u64),
 }
 
