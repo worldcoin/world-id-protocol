@@ -83,10 +83,10 @@ interface IWorldIDBilling {
     //                        ERRORS                          //
     ////////////////////////////////////////////////////////////
 
+    error InvalidAnniversary();
     error InvalidChainId();
     error InvalidBillingContract();
     error NotRpManager();
-    error InvalidAnniversary();
     error AnniversaryNotSet();
     error PeriodChanged();
     error PeriodOutsidePurchaseWindow();
