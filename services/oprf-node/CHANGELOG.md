@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.4.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-oprf-node-v1.3.0...world-id-oprf-node-v1.4.0) (2026-12-21)
+
+### Features
+
+- Validate WIP-107 billing queries against the RP’s current on-chain period, cache validated intervals for up to 30 seconds and report lookup latency ([#1383](https://github.com/worldcoin/world-id-protocol/pull/1383)). Operators using billing must configure a proxy that exposes `getBillingPeriods(uint64)`. Unconfigured nodes continue to reject billing queries.
+
+### Bug Fixes
+
+- Cap successful RP lookups at ten minutes without extending the lifetime on cache hits ([#1374](https://github.com/worldcoin/world-id-protocol/pull/1374)).
+- Limit WIP-101 signer calls to 250,000 gas by default ([#1375](https://github.com/worldcoin/world-id-protocol/pull/1375)).
+
+### Build
+
+- Refresh the registry ABIs for explicit initial ownership ([#1371](https://github.com/worldcoin/world-id-protocol/pull/1371)).
+
 ## [1.3.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-oprf-node-v1.2.5...world-id-oprf-node-v1.3.0) (2026-11-24)
 
 ### Features
