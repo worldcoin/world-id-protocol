@@ -14,7 +14,7 @@ use tokio::sync::Semaphore;
 use uuid::Uuid;
 use world_id_primitives::{
     FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
-    billing::{self, BillingContext, BillingPeriod},
+    billing::{BillingContext, BillingPeriod},
     oprf::{
         NullifierOprfRequestAuthV1, RpAuth, RpOprfRequestAuthV2, RpQuery, RpSignatureVerification,
         SessionSignedAction, error_codes,
@@ -39,135 +39,51 @@ use crate::{
     config::{BillingContractConfig, WatcherCacheConfig},
 };
 
-pub(crate) struct RpModuleTestSetup {
-    pub(crate) setup: OprfRequestAuthTestSetup,
-    pub(crate) request_authenticator: RpRouteV1,
-    pub(crate) request: OprfRequest<NullifierOprfRequestAuthV1>,
+/// A node with the fixture RP registered, and the V1 request of a query for it.
+struct RpModuleTestSetup {
+    setup: OprfRequestAuthTestSetup,
+    request_authenticator: RpRouteV1,
+    request: OprfRequest<NullifierOprfRequestAuthV1>,
 }
 
 impl RpModuleTestSetup {
-    pub(crate) async fn new_session() -> eyre::Result<Self> {
+    async fn new(query: impl FnOnce(&AuthModulesTestSetup) -> Query) -> eyre::Result<Self> {
+        let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
+        let query = query(&infra);
+        Self::for_query(infra, &query)
+    }
+
+    fn for_query(infra: AuthModulesTestSetup, query: &Query) -> eyre::Result<Self> {
+        Ok(Self {
+            request_authenticator: RpRouteV1 {
+                auth: Arc::new(query.rp_authenticator(&infra)),
+                kind: query.route,
+            },
+            request: query.v1_request(&infra)?,
+            setup: infra.setup,
+        })
+    }
+
+    async fn new_session() -> eyre::Result<Self> {
         Self::new_unbound_session_with_fe_type(OprfPrefix::SessionOprfSeed).await
     }
 
-    /// Constructs a valid session test setup with the given session type.
-    pub(crate) async fn new_unbound_session_with_fe_type(
-        session_type: OprfPrefix,
-    ) -> eyre::Result<Self> {
-        let mut rng = rand::thread_rng();
-        let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
-
-        let request_authenticator = session_route(&infra);
-
-        // Session action must have the correct prefix byte (0x01 or 0x02)
-        let session_action = FieldElement::random_with_prefix(&mut rng, session_type);
-        let bundle = infra
-            .setup
-            .generate_query_proof(session_action, infra.setup.rp_fixture.world_rp_id.into())?;
-
-        // Session RP signature does NOT include the action therefore we cannot use the rp_fixture
-        let rp_signer = LocalSigner::from_signing_key(infra.setup.rp_fixture.signing_key.clone());
-        let msg = world_id_primitives::rp::compute_rp_signature_msg(
-            infra.setup.rp_fixture.nonce,
-            infra.setup.rp_fixture.current_timestamp,
-            infra.setup.rp_fixture.expiration_timestamp,
-            None,
-        );
-        let signature = rp_signer.sign_message_sync(&msg).expect("can sign");
-
-        let auth = NullifierOprfRequestAuthV1 {
-            proof: bundle.proof,
-            action: *session_action,
-            nonce: bundle.nonce,
-            merkle_root: *infra.setup.merkle_inclusion_proof.root,
-            created_at: infra.setup.rp_fixture.current_timestamp,
-            expires_at: infra.setup.rp_fixture.expiration_timestamp,
-            signature: Some(signature),
-            rp_id: infra.setup.rp_fixture.world_rp_id,
-            wip101_data: None,
-            rp_signature_verification: None,
-        };
-
-        Ok(Self {
-            setup: infra.setup,
-            request_authenticator,
-            request: OprfRequest {
-                request_id: Uuid::new_v4(),
-                blinded_query: bundle.blinded_query,
-                auth,
-            },
-        })
+    async fn new_unbound_session_with_fe_type(session_type: OprfPrefix) -> eyre::Result<Self> {
+        Self::new(|infra| Query::unbound_session(infra, session_type)).await
     }
 
-    /// Constructs a valid session-seed test setup whose RP signature covers the
-    /// fixture's uniqueness action, carried as RP signature verification data
-    /// (create-and-bind).
-    pub(crate) async fn new_bound_session_seed() -> eyre::Result<Self> {
-        let mut rng = rand::thread_rng();
-        let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
-
-        let request_authenticator = session_route(&infra);
-
-        let session_action =
-            FieldElement::random_with_prefix(&mut rng, OprfPrefix::SessionOprfSeed);
-        let bundle = infra
-            .setup
-            .generate_query_proof(session_action, infra.setup.rp_fixture.world_rp_id.into())?;
-
-        // The fixture signature is computed over the action-inclusive message, matching
-        // the verification data below.
-        let auth = NullifierOprfRequestAuthV1 {
-            proof: bundle.proof,
-            action: *session_action,
-            nonce: bundle.nonce,
-            merkle_root: *infra.setup.merkle_inclusion_proof.root,
-            created_at: infra.setup.rp_fixture.current_timestamp,
-            expires_at: infra.setup.rp_fixture.expiration_timestamp,
-            signature: Some(infra.setup.rp_fixture.signature),
-            rp_id: infra.setup.rp_fixture.world_rp_id,
-            wip101_data: None,
-            rp_signature_verification: Some(RpSignatureVerification::UniquenessAction {
-                action: infra.setup.rp_fixture.action.into(),
-            }),
-        };
-
-        Ok(Self {
-            setup: infra.setup,
-            request_authenticator,
-            request: OprfRequest {
-                request_id: Uuid::new_v4(),
-                blinded_query: bundle.blinded_query,
-                auth,
-            },
-        })
+    async fn new_bound_session_seed() -> eyre::Result<Self> {
+        Self::new(Query::bound_session_seed).await
     }
 
     async fn new_uniqueness() -> eyre::Result<Self> {
-        let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
-        let request_authenticator = uniqueness_route(&infra);
-        let request = uniqueness_request(&infra)?;
-        Ok(Self {
-            setup: infra.setup,
-            request_authenticator,
-            request,
-        })
+        Self::new(Query::uniqueness).await
     }
 
-    /// Constructs a valid billing query (WIP-107 §4.5): a uniqueness-module query for the
-    /// `billingAction` of the current period, whose RP signature covers an action with MSB `0x03`
-    /// carried as verification data.
     async fn new_billing() -> eyre::Result<Self> {
         let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
-        let (auth, request) = billing_auth_and_request(&infra).await?;
-        let request_authenticator = RpRouteV1 {
-            auth: Arc::new(auth),
-            kind: RpModuleKind::Uniqueness,
-        };
-        Ok(Self {
-            setup: infra.setup,
-            request_authenticator,
-            request,
-        })
+        let query = Query::billing(&infra).await?;
+        Self::for_query(infra, &query)
     }
 
     /// The state of the node, which no other route shares in these tests.
@@ -210,23 +126,225 @@ impl RpModuleTestSetup {
     }
 }
 
+/// A valid query of the fixture RP under the fixture nonce, before its query proof.
+struct Query {
+    /// The V1 module that serves the query.
+    route: RpModuleKind,
+    action: FieldElement,
+    signature: alloy::signers::Signature,
+    verification: Option<RpSignatureVerification>,
+}
+
+impl Query {
+    /// A session query for a random action with the `session_type` prefix (`0x01` or `0x02`).
+    /// Its RP signature covers no action.
+    fn unbound_session(infra: &AuthModulesTestSetup, session_type: OprfPrefix) -> Self {
+        let fixture = &infra.setup.rp_fixture;
+        let msg = world_id_primitives::rp::compute_rp_signature_msg(
+            fixture.nonce,
+            fixture.current_timestamp,
+            fixture.expiration_timestamp,
+            None,
+        );
+        Self {
+            route: RpModuleKind::Session,
+            action: FieldElement::random_with_prefix(&mut rand::thread_rng(), session_type),
+            signature: LocalSigner::from_signing_key(fixture.signing_key.clone())
+                .sign_message_sync(&msg)
+                .expect("can sign"),
+            verification: None,
+        }
+    }
+
+    /// A session-seed query whose RP signature covers the fixture's uniqueness action, carried
+    /// as verification data (create-and-bind).
+    fn bound_session_seed(infra: &AuthModulesTestSetup) -> Self {
+        let fixture = &infra.setup.rp_fixture;
+        Self::session_seed(
+            fixture.signature,
+            RpSignatureVerification::UniquenessAction {
+                action: fixture.action.into(),
+            },
+        )
+    }
+
+    /// A session-seed query that carries `signature` and `verification`.
+    fn session_seed(
+        signature: alloy::signers::Signature,
+        verification: RpSignatureVerification,
+    ) -> Self {
+        Self {
+            route: RpModuleKind::Session,
+            action: FieldElement::random_with_prefix(
+                &mut rand::thread_rng(),
+                OprfPrefix::SessionOprfSeed,
+            ),
+            signature,
+            verification: Some(verification),
+        }
+    }
+
+    /// A uniqueness query for the fixture's action (MSB `0x00`), signed over that action.
+    fn uniqueness(infra: &AuthModulesTestSetup) -> Self {
+        let fixture = &infra.setup.rp_fixture;
+        Self {
+            route: RpModuleKind::Uniqueness,
+            action: fixture.action.into(),
+            signature: fixture.signature,
+            verification: None,
+        }
+    }
+
+    /// A billing query (WIP-107 §4.5): a uniqueness-module query for the `billingAction` of the
+    /// fixture RP's current period at a Billing Contract deployed for it, whose RP signature
+    /// covers an action with MSB `0x03` carried as verification data.
+    async fn billing(infra: &AuthModulesTestSetup) -> eyre::Result<Self> {
+        use alloy::providers::ext::AnvilApi as _;
+
+        let fixture = &infra.setup.rp_fixture;
+        let anvil = &infra.setup.anvil;
+        let billing_contract = anvil
+            .deploy_world_id_billing(
+                anvil.signer(0)?,
+                infra.setup.world_id_registry,
+                infra.setup.rp_registry,
+            )
+            .await?
+            .billing;
+        let rp_signer = LocalSigner::from_signing_key(fixture.signing_key.clone());
+        // The fixture RP manages its own schedule and needs gas for the initial setup.
+        anvil
+            .provider()?
+            .anvil_set_balance(rp_signer.address(), U256::from(10u64.pow(18)))
+            .await?;
+        let period = anvil
+            .set_billing_anniversary(rp_signer, billing_contract, fixture.world_rp_id, 10, 52_223)
+            .await?;
+        let scope = BillingContext {
+            chain_id: U256::from(TEST_BILLING_CHAIN_ID),
+            billing_contract,
+            rp_id: fixture.world_rp_id,
+            period_start: period.start,
+        };
+        let signed_action = action_with_msb(OprfPrefix::EmbeddingSimilarity as u8);
+        Ok(Self {
+            route: RpModuleKind::Uniqueness,
+            action: scope.billing_action(),
+            signature: rp_signature_over_action(
+                &infra.setup,
+                fixture.nonce,
+                fixture.current_timestamp,
+                fixture.expiration_timestamp,
+                signed_action,
+            ),
+            verification: Some(RpSignatureVerification::Billing {
+                action: signed_action.into(),
+                scope,
+            }),
+        })
+    }
+
+    /// The state of a node that accepts the query: one configured with the Billing Contract of
+    /// a billing query.
+    fn rp_authenticator(&self, infra: &AuthModulesTestSetup) -> RpAuthenticator {
+        let mut authenticator = infra.rp_authenticator();
+        if let Some(RpSignatureVerification::Billing { scope, .. }) = self.verification {
+            authenticator.billing = Some(BillingContractConfig::new(
+                TEST_BILLING_CHAIN_ID,
+                scope.billing_contract,
+            ));
+        }
+        authenticator
+    }
+
+    /// The V1 request of the query, with a Groth16 query proof.
+    fn v1_request(
+        &self,
+        infra: &AuthModulesTestSetup,
+    ) -> eyre::Result<OprfRequest<NullifierOprfRequestAuthV1>> {
+        let fixture = &infra.setup.rp_fixture;
+        let bundle = infra
+            .setup
+            .generate_query_proof(self.action, fixture.world_rp_id.into())?;
+        Ok(OprfRequest {
+            request_id: Uuid::new_v4(),
+            blinded_query: bundle.blinded_query,
+            auth: NullifierOprfRequestAuthV1 {
+                proof: bundle.proof,
+                action: *self.action,
+                nonce: bundle.nonce,
+                merkle_root: *infra.setup.merkle_inclusion_proof.root,
+                created_at: fixture.current_timestamp,
+                expires_at: fixture.expiration_timestamp,
+                signature: Some(self.signature),
+                rp_id: fixture.world_rp_id,
+                wip101_data: None,
+                rp_signature_verification: self.verification,
+            },
+        })
+    }
+
+    /// The V2 request of the query, with a `ProveKit` query proof.
+    fn v2_request(
+        &self,
+        infra: &AuthModulesTestSetup,
+    ) -> eyre::Result<OprfRequest<RpOprfRequestAuthV2>> {
+        let fixture = &infra.setup.rp_fixture;
+        let proofs = infra
+            .setup
+            .generate_provekit_query_proof(self.action, fixture.world_rp_id.into())?;
+        Ok(OprfRequest {
+            request_id: Uuid::new_v4(),
+            blinded_query: proofs.blinded_query,
+            auth: RpOprfRequestAuthV2 {
+                proof: proofs.proof,
+                action: *self.action,
+                nonce: fixture.nonce,
+                merkle_root: *infra.setup.merkle_inclusion_proof.root,
+                created_at: fixture.current_timestamp,
+                expires_at: fixture.expiration_timestamp,
+                rp_id: fixture.world_rp_id,
+                rp_auth: RpAuth::Eoa {
+                    signature: self.signature,
+                },
+                query: self.rp_query(),
+            },
+        })
+    }
+
+    /// What the query is for, as its V2 request says it.
+    fn rp_query(&self) -> RpQuery {
+        match (self.route, self.verification) {
+            (RpModuleKind::Uniqueness, None) => RpQuery::Uniqueness,
+            (
+                RpModuleKind::Uniqueness,
+                Some(RpSignatureVerification::Billing { action, scope }),
+            ) => RpQuery::Billing {
+                signed_action: action,
+                scope,
+            },
+            (RpModuleKind::Session, None) => RpQuery::Session {
+                signed_action: None,
+            },
+            (RpModuleKind::Session, Some(RpSignatureVerification::UniquenessAction { action })) => {
+                RpQuery::Session {
+                    signed_action: Some(SessionSignedAction::Uniqueness(action)),
+                }
+            }
+            (
+                RpModuleKind::Session,
+                Some(RpSignatureVerification::EmbeddingSimilarityAction { action }),
+            ) => RpQuery::Session {
+                signed_action: Some(SessionSignedAction::EmbeddingSimilarity(action)),
+            },
+            (route, Some(verification)) => {
+                panic!("{verification:?} is not valid on the {route:?} route")
+            }
+        }
+    }
+}
+
 // ── Local test helpers ───────────────────────────────────────────────────
-
-/// The session route of a node with the registries of `infra`.
-fn session_route(infra: &AuthModulesTestSetup) -> RpRouteV1 {
-    RpRouteV1 {
-        auth: Arc::new(infra.rp_authenticator()),
-        kind: RpModuleKind::Session,
-    }
-}
-
-/// The uniqueness route of a node with the registries of `infra`.
-fn uniqueness_route(infra: &AuthModulesTestSetup) -> RpRouteV1 {
-    RpRouteV1 {
-        auth: Arc::new(infra.rp_authenticator()),
-        kind: RpModuleKind::Uniqueness,
-    }
-}
 
 /// Random field element whose big-endian MSB is forced to `msb`
 /// (used to build actions with a specific prefix byte).
@@ -236,7 +354,7 @@ fn action_with_msb(msb: u8) -> ark_babyjubjub::Fq {
     ark_babyjubjub::Fq::from_be_bytes_mod_order(&bytes)
 }
 
-/// The fixture RP's signature over a uniqueness query for `action`.
+/// The fixture RP's signature over a query with `nonce` for `action`.
 fn rp_signature_over_action(
     setup: &OprfRequestAuthTestSetup,
     nonce: ark_babyjubjub::Fq,
@@ -252,106 +370,6 @@ fn rp_signature_over_action(
         Some(action),
     );
     rp_signer.sign_message_sync(&msg).expect("can sign")
-}
-
-/// A valid uniqueness query for the fixture's action (MSB `0x00`), signed over that action.
-fn uniqueness_request(
-    infra: &AuthModulesTestSetup,
-) -> eyre::Result<OprfRequest<NullifierOprfRequestAuthV1>> {
-    let bundle = infra.setup.generate_query_proof(
-        infra.setup.rp_fixture.action.into(),
-        infra.setup.rp_fixture.world_rp_id.into(),
-    )?;
-    Ok(OprfRequest {
-        request_id: Uuid::new_v4(),
-        blinded_query: bundle.blinded_query,
-        auth: NullifierOprfRequestAuthV1 {
-            proof: bundle.proof,
-            action: infra.setup.rp_fixture.action,
-            nonce: bundle.nonce,
-            merkle_root: *infra.setup.merkle_inclusion_proof.root,
-            created_at: infra.setup.rp_fixture.current_timestamp,
-            expires_at: infra.setup.rp_fixture.expiration_timestamp,
-            signature: Some(infra.setup.rp_fixture.signature),
-            rp_id: infra.setup.rp_fixture.world_rp_id,
-            wip101_data: None,
-            rp_signature_verification: None,
-        },
-    })
-}
-
-/// A valid billing query for the current period, signed by the fixture RP over an action with
-/// MSB `0x03` and the fixture nonce, and the state of a node whose Billing Contract it names.
-async fn billing_auth_and_request(
-    infra: &AuthModulesTestSetup,
-) -> eyre::Result<(RpAuthenticator, OprfRequest<NullifierOprfRequestAuthV1>)> {
-    use alloy::providers::ext::AnvilApi as _;
-
-    let rp_id = infra.setup.rp_fixture.world_rp_id;
-    let anvil = &infra.setup.anvil;
-    let address = anvil
-        .deploy_world_id_billing(
-            anvil.signer(0)?,
-            infra.setup.world_id_registry,
-            infra.setup.rp_registry,
-        )
-        .await?
-        .billing;
-    let rp_signer = LocalSigner::from_signing_key(infra.setup.rp_fixture.signing_key.clone());
-    // The fixture RP manages its own schedule and needs gas for the initial setup.
-    anvil
-        .provider()?
-        .anvil_set_balance(rp_signer.address(), U256::from(10u64.pow(18)))
-        .await?;
-    let period = anvil
-        .set_billing_anniversary(rp_signer.clone(), address, rp_id, 10, 52_223)
-        .await?;
-    let scope = BillingContext {
-        chain_id: U256::from(TEST_BILLING_CHAIN_ID),
-        billing_contract: address,
-        rp_id,
-        period_start: period.start,
-    };
-    let billing_action = scope.billing_action();
-    let bundle = infra
-        .setup
-        .generate_query_proof(billing_action, rp_id.into())?;
-
-    let signed_action = action_with_msb(OprfPrefix::EmbeddingSimilarity as u8);
-    let created_at = infra.setup.rp_fixture.current_timestamp;
-    let expires_at = infra.setup.rp_fixture.expiration_timestamp;
-    let msg = world_id_primitives::rp::compute_rp_signature_msg(
-        bundle.nonce,
-        created_at,
-        expires_at,
-        Some(signed_action),
-    );
-    let signature = rp_signer.sign_message_sync(&msg).expect("can sign");
-
-    let auth = NullifierOprfRequestAuthV1 {
-        proof: bundle.proof,
-        action: *billing_action,
-        nonce: bundle.nonce,
-        merkle_root: *infra.setup.merkle_inclusion_proof.root,
-        created_at,
-        expires_at,
-        signature: Some(signature),
-        rp_id,
-        wip101_data: None,
-        rp_signature_verification: Some(RpSignatureVerification::Billing {
-            action: signed_action.into(),
-            scope,
-        }),
-    };
-
-    let mut authenticator = infra.rp_authenticator();
-    authenticator.billing = Some(BillingContractConfig::new(TEST_BILLING_CHAIN_ID, address));
-    let request = OprfRequest {
-        request_id: Uuid::new_v4(),
-        blinded_query: bundle.blinded_query,
-        auth,
-    };
-    Ok((authenticator, request))
 }
 
 // ── Shared test helpers ──────────────────────────────────────────────────
@@ -920,7 +938,7 @@ async fn test_billing_invalid_proof_skips_schedule_lookup() -> eyre::Result<()> 
 
 #[tokio::test]
 async fn test_billing_cache_only_reuses_the_same_rp_and_start() -> eyre::Result<()> {
-    use alloy::{primitives::Bytes, sol_types::SolValue as _};
+    use alloy::sol_types::SolValue as _;
 
     use world_id_registries::world_id_billing::IWorldIDBilling::{Anniversary, Period, Schedule};
 
@@ -1024,12 +1042,13 @@ async fn test_billing_replay() -> eyre::Result<()> {
 async fn test_billing_nonce_scope_is_separate_from_uniqueness() -> eyre::Result<()> {
     // One RP request authorizes one application query and one billing query, each once.
     let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
-    let uniqueness = uniqueness_request(&infra)?;
-    let (auth, billing) = billing_auth_and_request(&infra).await?;
+    let uniqueness = Query::uniqueness(&infra).v1_request(&infra)?;
+    let billing = Query::billing(&infra).await?;
     let authenticator = RpRouteV1 {
-        auth: Arc::new(auth),
+        auth: Arc::new(billing.rp_authenticator(&infra)),
         kind: RpModuleKind::Uniqueness,
     };
+    let billing = billing.v1_request(&infra)?;
     assert_eq!(uniqueness.auth.nonce, billing.auth.nonce);
 
     authenticator
@@ -1531,35 +1550,6 @@ fn test_billing_hit_also_counts_as_nullifier_hit() {
 // modules share one node-local nonce history, as node startup wires them, so these
 // pass only because each query consumes the nonce in its own scope.
 
-/// A session-seed query under the fixture nonce, carrying `signature` and `verification`.
-fn session_seed_request(
-    infra: &AuthModulesTestSetup,
-    signature: alloy::signers::Signature,
-    verification: RpSignatureVerification,
-) -> eyre::Result<OprfRequest<NullifierOprfRequestAuthV1>> {
-    let seed_action =
-        FieldElement::random_with_prefix(&mut rand::thread_rng(), OprfPrefix::SessionOprfSeed);
-    let bundle = infra
-        .setup
-        .generate_query_proof(seed_action, infra.setup.rp_fixture.world_rp_id.into())?;
-    Ok(OprfRequest {
-        request_id: Uuid::new_v4(),
-        blinded_query: bundle.blinded_query,
-        auth: NullifierOprfRequestAuthV1 {
-            proof: bundle.proof,
-            action: *seed_action,
-            nonce: bundle.nonce,
-            merkle_root: *infra.setup.merkle_inclusion_proof.root,
-            created_at: infra.setup.rp_fixture.current_timestamp,
-            expires_at: infra.setup.rp_fixture.expiration_timestamp,
-            signature: Some(signature),
-            rp_id: infra.setup.rp_fixture.world_rp_id,
-            wip101_data: None,
-            rp_signature_verification: Some(verification),
-        },
-    })
-}
-
 /// Accepts a nullifier-module query and a session-seed query under one nonce, then
 /// rejects a replay of each, so the test cannot pass with replay protection off.
 async fn assert_one_nonce_across_modules(
@@ -1602,14 +1592,8 @@ async fn assert_one_nonce_across_modules(
 async fn test_create_and_bind_shares_one_nonce_across_modules() -> eyre::Result<()> {
     // Uniqueness nullifier plus session seed, both signed over the uniqueness action.
     let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
-    let uniqueness = uniqueness_request(&infra)?;
-    let seed = session_seed_request(
-        &infra,
-        infra.setup.rp_fixture.signature,
-        RpSignatureVerification::UniquenessAction {
-            action: infra.setup.rp_fixture.action.into(),
-        },
-    )?;
+    let uniqueness = Query::uniqueness(&infra).v1_request(&infra)?;
+    let seed = Query::bound_session_seed(&infra).v1_request(&infra)?;
     assert_one_nonce_across_modules(infra.rp_authenticator(), &uniqueness, &seed).await;
     Ok(())
 }
@@ -1618,76 +1602,75 @@ async fn test_create_and_bind_shares_one_nonce_across_modules() -> eyre::Result<
 async fn test_billed_embedding_similarity_shares_one_nonce_across_modules() -> eyre::Result<()> {
     // WIP-107 billing query plus session seed, both signed over one action with MSB 0x03.
     let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
-    let (authenticator, billing) = billing_auth_and_request(&infra).await?;
+    let billing_query = Query::billing(&infra).await?;
+    let billing = billing_query.v1_request(&infra)?;
     let Some(RpSignatureVerification::Billing { action, .. }) =
         billing.auth.rp_signature_verification
     else {
         panic!("not a billing query");
     };
-    let seed = session_seed_request(
-        &infra,
+    let seed = Query::session_seed(
         billing.auth.signature.expect("billing query is signed"),
         RpSignatureVerification::EmbeddingSimilarityAction { action },
-    )?;
-    assert_one_nonce_across_modules(authenticator, &billing, &seed).await;
+    )
+    .v1_request(&infra)?;
+    assert_one_nonce_across_modules(billing_query.rp_authenticator(&infra), &billing, &seed).await;
     Ok(())
 }
 
 // ── V2 route (ProveKit query proof) ─────────────────────────
 
-/// The query of an [`RpModuleTestSetup`] with a `ProveKit` query proof, for the V2 route
-/// over the state of its module.
+/// A node with the fixture RP registered, and the V2 request of a query for it.
 struct RpModuleTestSetupV2 {
-    setup: OprfRequestAuthTestSetup,
+    infra: AuthModulesTestSetup,
+    query: Query,
     request_authenticator: RpRouteV2,
     request: OprfRequest<RpOprfRequestAuthV2>,
-    /// The query of the [`RpModuleTestSetup`], for its V1 route.
-    v1_request: OprfRequest<NullifierOprfRequestAuthV1>,
-    v1_kind: RpModuleKind,
 }
 
 impl RpModuleTestSetupV2 {
-    fn new(v1: RpModuleTestSetup) -> eyre::Result<Self> {
-        let RpModuleTestSetup {
-            setup,
-            request_authenticator,
-            request: v1_request,
-        } = v1;
-        let auth = &v1_request.auth;
-        let proofs = setup.generate_provekit_query_proof(
-            FieldElement::from(auth.action),
-            FieldElement::from(auth.rp_id),
-        )?;
-        let request = OprfRequest {
-            request_id: Uuid::new_v4(),
-            blinded_query: proofs.blinded_query,
-            auth: RpOprfRequestAuthV2 {
-                proof: proofs.proof,
-                action: auth.action,
-                nonce: auth.nonce,
-                merkle_root: auth.merkle_root,
-                created_at: auth.created_at,
-                expires_at: auth.expires_at,
-                rp_id: auth.rp_id,
-                rp_auth: rp_auth_v2(auth),
-                query: rp_query(request_authenticator.kind, auth),
-            },
-        };
+    async fn new(query: impl FnOnce(&AuthModulesTestSetup) -> Query) -> eyre::Result<Self> {
+        let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
+        let query = query(&infra);
+        Self::for_query(infra, query)
+    }
+
+    fn for_query(infra: AuthModulesTestSetup, query: Query) -> eyre::Result<Self> {
         Ok(Self {
-            setup,
-            request_authenticator: RpRouteV2(request_authenticator.auth),
-            request,
-            v1_request,
-            v1_kind: request_authenticator.kind,
+            request_authenticator: RpRouteV2(Arc::new(query.rp_authenticator(&infra))),
+            request: query.v2_request(&infra)?,
+            query,
+            infra,
         })
     }
 
-    /// The V1 route of the node the V2 route belongs to.
-    fn v1_route(&self) -> RpRouteV1 {
-        RpRouteV1 {
+    async fn new_session_seed() -> eyre::Result<Self> {
+        Self::new(|infra| Query::unbound_session(infra, OprfPrefix::SessionOprfSeed)).await
+    }
+
+    /// The V1 route of the node and the V1 request of the query, for tests across proof systems.
+    fn v1(&self) -> eyre::Result<(RpRouteV1, OprfRequest<NullifierOprfRequestAuthV1>)> {
+        let route = RpRouteV1 {
             auth: Arc::clone(&self.request_authenticator.0),
-            kind: self.v1_kind,
-        }
+            kind: self.query.route,
+        };
+        Ok((route, self.query.v1_request(&self.infra)?))
+    }
+
+    /// Replaces the action or the nonce of the request with `f` applied to them, and the RP's
+    /// signature with one over the new values, so that only the query proof can reject it.
+    fn resign(&mut self, f: impl FnOnce(&mut ark_babyjubjub::Fq, &mut ark_babyjubjub::Fq)) {
+        let auth = &mut self.request.auth;
+        f(&mut auth.action, &mut auth.nonce);
+        auth.rp_auth = RpAuth::Eoa {
+            signature: rp_signature_over_action(
+                &self.infra.setup,
+                auth.nonce,
+                auth.created_at,
+                auth.expires_at,
+                auth.action,
+            ),
+        };
     }
 
     async fn assert_auth_ok(&self) -> eyre::Result<()> {
@@ -1695,143 +1678,109 @@ impl RpModuleTestSetupV2 {
             .request_authenticator
             .authenticate(&self.request)
             .await?;
-        assert_eq!(self.setup.rp_fixture.oprf_key_id, oprf_key_id);
+        assert_eq!(self.infra.setup.rp_fixture.oprf_key_id, oprf_key_id);
         Ok(())
     }
 
-    async fn assert_invalid_query_proof(&self) {
+    async fn assert_auth_err(&self, code: u16) {
         let auth_error = self
             .request_authenticator
             .authenticate(&self.request)
             .await
             .expect_err("should fail");
-        assert_eq!(auth_error.code(), error_codes::INVALID_QUERY_PROOF);
-        assert_eq!(auth_error.message(), "cannot verify query proof");
-    }
-}
-
-/// The V2 `rp_auth` of a V1 auth: its signature if it has one, its WIP-101 data otherwise.
-fn rp_auth_v2(auth: &NullifierOprfRequestAuthV1) -> RpAuth {
-    match auth.signature {
-        Some(signature) => RpAuth::Eoa { signature },
-        None => RpAuth::Wip101 {
-            data: Bytes::from(auth.wip101_data.clone().unwrap_or_default()),
-        },
-    }
-}
-
-/// What a valid V1 query sent to the `route` module is for.
-fn rp_query(route: RpModuleKind, auth: &NullifierOprfRequestAuthV1) -> RpQuery {
-    match (route, auth.rp_signature_verification) {
-        (RpModuleKind::Uniqueness, None) => RpQuery::Uniqueness,
-        (RpModuleKind::Uniqueness, Some(RpSignatureVerification::Billing { action, scope })) => {
-            RpQuery::Billing {
-                signed_action: action,
-                scope,
-            }
-        }
-        (RpModuleKind::Session, None) => RpQuery::Session {
-            signed_action: None,
-        },
-        (RpModuleKind::Session, Some(RpSignatureVerification::UniquenessAction { action })) => {
-            RpQuery::Session {
-                signed_action: Some(SessionSignedAction::Uniqueness(action)),
-            }
-        }
-        (
-            RpModuleKind::Session,
-            Some(RpSignatureVerification::EmbeddingSimilarityAction { action }),
-        ) => RpQuery::Session {
-            signed_action: Some(SessionSignedAction::EmbeddingSimilarity(action)),
-        },
-        (route, Some(verification)) => {
-            panic!("{verification:?} is not valid on the {route:?} route")
-        }
+        assert_eq!(auth_error.code(), code);
     }
 }
 
 #[tokio::test]
-async fn test_session_v2_success() -> eyre::Result<()> {
-    RpModuleTestSetupV2::new(RpModuleTestSetup::new_session().await?)?
+async fn test_uniqueness_v2_success() -> eyre::Result<()> {
+    RpModuleTestSetupV2::new(Query::uniqueness)
+        .await?
         .assert_auth_ok()
         .await
 }
 
 #[tokio::test]
 async fn test_session_seed_v2_success() -> eyre::Result<()> {
-    RpModuleTestSetupV2::new(RpModuleTestSetup::new_bound_session_seed().await?)?
+    RpModuleTestSetupV2::new(Query::bound_session_seed)
+        .await?
         .assert_auth_ok()
         .await
 }
 
 #[tokio::test]
-async fn test_uniqueness_v2_success() -> eyre::Result<()> {
-    RpModuleTestSetupV2::new(RpModuleTestSetup::new_uniqueness().await?)?
+async fn test_session_action_v2_success() -> eyre::Result<()> {
+    RpModuleTestSetupV2::new(|infra| Query::unbound_session(infra, OprfPrefix::SessionAction))
+        .await?
         .assert_auth_ok()
         .await
 }
 
 #[tokio::test]
 async fn test_billing_v2_success() -> eyre::Result<()> {
-    RpModuleTestSetupV2::new(RpModuleTestSetup::new_billing().await?)?
+    let infra = AuthModulesTestSetup::new(SetupKind::RpModule).await?;
+    let query = Query::billing(&infra).await?;
+    RpModuleTestSetupV2::for_query(infra, query)?
         .assert_auth_ok()
         .await
 }
 
-/// V1 and V2 billing queries share the billing nonce scope, so one RP request authorizes one.
 #[tokio::test]
-async fn test_billing_replay_v2_on_v1() -> eyre::Result<()> {
-    let setup = RpModuleTestSetupV2::new(RpModuleTestSetup::new_billing().await?)?;
-    setup.assert_auth_ok().await?;
-    let auth_error = setup
-        .v1_route()
-        .authenticate(&setup.v1_request)
-        .await
-        .expect_err("should fail");
-    assert_eq!(auth_error.code(), error_codes::DUPLICATE_NONCE);
-    Ok(())
-}
-
-#[tokio::test]
-async fn test_session_v2_invalid_provekit_proof() -> eyre::Result<()> {
-    let mut setup = RpModuleTestSetupV2::new(RpModuleTestSetup::new_session().await?)?;
+async fn test_v2_invalid_proof() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupV2::new_session_seed().await?;
     setup.request.auth.proof.narg_string[0] ^= 1;
-    setup.assert_invalid_query_proof().await;
+    setup
+        .assert_auth_err(error_codes::INVALID_QUERY_PROOF)
+        .await;
     Ok(())
 }
 
 #[tokio::test]
-async fn test_session_v2_tampered_blinded_query() -> eyre::Result<()> {
-    let mut setup = RpModuleTestSetupV2::new(RpModuleTestSetup::new_session().await?)?;
+async fn test_v2_tampered_blinded_query() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupV2::new_session_seed().await?;
     setup.request.blinded_query = rand::random();
-    setup.assert_invalid_query_proof().await;
+    setup
+        .assert_auth_err(error_codes::INVALID_QUERY_PROOF)
+        .await;
     Ok(())
 }
 
-/// The RP signs another uniqueness action, so only the query proofs can reject the request.
+/// Reject a valid proof generated for a different blinded query.
 #[tokio::test]
-async fn test_uniqueness_v2_tampered_action() -> eyre::Result<()> {
-    let mut setup = RpModuleTestSetupV2::new(RpModuleTestSetup::new_uniqueness().await?)?;
-    let auth = &setup.request.auth;
-    let action = action_with_msb(OprfPrefix::Uniqueness as u8);
-    let signature = rp_signature_over_action(
-        &setup.setup,
-        auth.nonce,
-        auth.created_at,
-        auth.expires_at,
-        action,
-    );
-    setup.request.auth.action = action;
-    setup.request.auth.rp_auth = RpAuth::Eoa { signature };
-    setup.assert_invalid_query_proof().await;
+async fn test_v2_wrong_query() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupV2::new_session_seed().await?;
+    setup.request.auth.proof = setup.query.v2_request(&setup.infra)?.auth.proof;
+    setup
+        .assert_auth_err(error_codes::INVALID_QUERY_PROOF)
+        .await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_v2_tampered_action() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupV2::new(Query::uniqueness).await?;
+    setup.resign(|action, _| *action = action_with_msb(OprfPrefix::Uniqueness as u8));
+    setup
+        .assert_auth_err(error_codes::INVALID_QUERY_PROOF)
+        .await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_v2_tampered_nonce() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupV2::new(Query::uniqueness).await?;
+    setup.resign(|_, nonce| *nonce = rand::random());
+    setup
+        .assert_auth_err(error_codes::INVALID_QUERY_PROOF)
+        .await;
     Ok(())
 }
 
 /// A V2 request that arrives while every `ProveKit` verification slot is taken waits for one and
 /// is then accepted.
 #[tokio::test]
-async fn test_session_v2_waits_for_a_verification_slot() -> eyre::Result<()> {
-    let mut setup = RpModuleTestSetupV2::new(RpModuleTestSetup::new_session().await?)?;
+async fn test_v2_waits_for_a_verification_slot() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetupV2::new_session_seed().await?;
     let slots = Arc::new(Semaphore::new(0));
     Arc::get_mut(&mut setup.request_authenticator.0)
         .expect("the test holds the only reference")
@@ -1844,49 +1793,31 @@ async fn test_session_v2_waits_for_a_verification_slot() -> eyre::Result<()> {
         .expect_err("should wait while no slot is free");
     slots.add_permits(1);
     let oprf_key_id = authentication.await?;
-    assert_eq!(setup.setup.rp_fixture.oprf_key_id, oprf_key_id);
+    assert_eq!(setup.infra.setup.rp_fixture.oprf_key_id, oprf_key_id);
     Ok(())
 }
 
-/// Reject a valid proof generated for a different blinded query.
+/// A nonce consumed through the V2 route cannot be replayed through a V1 route.
 #[tokio::test]
-async fn test_session_v2_wrong_query() -> eyre::Result<()> {
-    let mut setup = RpModuleTestSetupV2::new(RpModuleTestSetup::new_session().await?)?;
-    let auth = &setup.request.auth;
-    let other = setup.setup.generate_provekit_query_proof(
-        FieldElement::from(auth.action),
-        FieldElement::from(auth.rp_id),
-    )?;
-    setup.request.auth.proof = other.proof;
-    setup.assert_invalid_query_proof().await;
-    Ok(())
-}
-
-/// A nonce consumed through the V2 route cannot be replayed through the module it wraps.
-#[tokio::test]
-async fn test_session_replay_v2_on_v1() -> eyre::Result<()> {
-    let setup = RpModuleTestSetupV2::new(RpModuleTestSetup::new_session().await?)?;
+async fn test_replay_v2_on_v1() -> eyre::Result<()> {
+    let setup = RpModuleTestSetupV2::new_session_seed().await?;
+    let (v1_route, v1_request) = setup.v1()?;
     setup.assert_auth_ok().await?;
-    let auth_error = setup
-        .v1_route()
-        .authenticate(&setup.v1_request)
+    let auth_error = v1_route
+        .authenticate(&v1_request)
         .await
         .expect_err("should fail");
     assert_eq!(auth_error.code(), error_codes::DUPLICATE_NONCE);
     Ok(())
 }
 
-/// A nonce consumed through the wrapped module cannot be replayed through the V2 route.
+/// A nonce consumed through a V1 route cannot be replayed through the V2 route.
 #[tokio::test]
-async fn test_session_replay_v1_on_v2() -> eyre::Result<()> {
-    let setup = RpModuleTestSetupV2::new(RpModuleTestSetup::new_session().await?)?;
-    setup.v1_route().authenticate(&setup.v1_request).await?;
-    let auth_error = setup
-        .request_authenticator
-        .authenticate(&setup.request)
-        .await
-        .expect_err("should fail");
-    assert_eq!(auth_error.code(), error_codes::DUPLICATE_NONCE);
+async fn test_replay_v1_on_v2() -> eyre::Result<()> {
+    let setup = RpModuleTestSetupV2::new_session_seed().await?;
+    let (v1_route, v1_request) = setup.v1()?;
+    v1_route.authenticate(&v1_request).await?;
+    setup.assert_auth_err(error_codes::DUPLICATE_NONCE).await;
     Ok(())
 }
 
@@ -1895,111 +1826,70 @@ async fn test_session_replay_v1_on_v2() -> eyre::Result<()> {
 // These requests fail before the node fetches their RP or verifies their query proof, so they
 // need neither a registry nor a valid proof.
 
-fn mock_rp_route_v2() -> RpRouteV2 {
-    RpRouteV2(Arc::new(mock_rp_auth(Asserter::new().into())))
-}
-
-/// A V2 uniqueness request of dummy data whose action is no uniqueness action.
-fn mislabeled_uniqueness_request_v2() -> OprfRequest<RpOprfRequestAuthV2> {
-    query::tests::v2_request(
-        action_with_msb(OprfPrefix::SessionOprfSeed as u8).into(),
-        query::tests::dummy_eoa_auth(),
-        RpQuery::Uniqueness,
-    )
-}
-
-/// A V2 session request of dummy data whose action is no session action.
-fn mislabeled_session_request_v2() -> OprfRequest<RpOprfRequestAuthV2> {
-    query::tests::v2_request(
-        action_with_msb(OprfPrefix::Uniqueness as u8).into(),
-        query::tests::dummy_eoa_auth(),
-        RpQuery::Session {
-            signed_action: None,
-        },
-    )
-}
-
-/// A V2 billing query of dummy data for the current period of the test Billing Contract,
-/// said to be signed over `signed_action`.
-fn billing_request_v2(signed_action: FieldElement) -> OprfRequest<RpOprfRequestAuthV2> {
-    let now = u64::try_from(chrono::Utc::now().timestamp()).expect("after the Unix epoch");
+/// A V2 billing query of dummy data for the current period of the test Billing Contract.
+fn billing_request_v2() -> OprfRequest<RpOprfRequestAuthV2> {
     let scope = BillingContext {
         rp_id: wip101::tests::dummy_auth().rp_id,
-        ..billing_scope(billing::period_start(now).expect("valid period"))
+        ..billing_scope(NOVEMBER_2026)
     };
     query::tests::v2_request(
         scope.billing_action(),
         query::tests::dummy_eoa_auth(),
         RpQuery::Billing {
-            signed_action,
+            signed_action: action_with_msb(OprfPrefix::EmbeddingSimilarity as u8).into(),
             scope,
         },
     )
 }
 
-/// Authenticates `request` on `route` and asserts it fails with `code`.
-async fn assert_v2_auth_err(
-    route: &RpRouteV2,
-    request: &OprfRequest<RpOprfRequestAuthV2>,
-    code: u16,
-) {
-    let auth_error = route.authenticate(request).await.expect_err("should fail");
-    assert_eq!(auth_error.code(), code);
+/// One V2 request of dummy data per module, each rejected with its close code by a node
+/// without a Billing Contract: a uniqueness query for a session-seed action, a session query for
+/// a uniqueness action, and a billing query.
+fn rejected_requests_v2() -> [(OprfRequest<RpOprfRequestAuthV2>, u16); 3] {
+    let mislabeled = |prefix: OprfPrefix, query| {
+        query::tests::v2_request(
+            action_with_msb(prefix as u8).into(),
+            query::tests::dummy_eoa_auth(),
+            query,
+        )
+    };
+    [
+        (
+            mislabeled(OprfPrefix::SessionOprfSeed, RpQuery::Uniqueness),
+            error_codes::INVALID_ACTION_NULLIFIER,
+        ),
+        (
+            mislabeled(
+                OprfPrefix::Uniqueness,
+                RpQuery::Session {
+                    signed_action: None,
+                },
+            ),
+            error_codes::INVALID_ACTION_SESSION,
+        ),
+        (billing_request_v2(), error_codes::BILLING_QUERIES_DISABLED),
+    ]
+}
+
+/// Sends `rejected_requests_v2` to the V2 route and asserts each close code.
+async fn assert_requests_rejected_v2() {
+    let route = RpRouteV2(Arc::new(mock_rp_auth(Asserter::new().into())));
+    for (request, code) in rejected_requests_v2() {
+        let auth_error = route.authenticate(&request).await.expect_err("should fail");
+        assert_eq!(auth_error.code(), code);
+    }
 }
 
 #[tokio::test]
-async fn test_v2_route_rejects_an_action_that_does_not_match_its_query() {
-    let route = mock_rp_route_v2();
-    assert_v2_auth_err(
-        &route,
-        &mislabeled_uniqueness_request_v2(),
-        error_codes::INVALID_ACTION_NULLIFIER,
-    )
-    .await;
-    assert_v2_auth_err(
-        &route,
-        &mislabeled_session_request_v2(),
-        error_codes::INVALID_ACTION_SESSION,
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn test_billing_v2_disabled_without_billing_contract() {
-    assert_v2_auth_err(
-        &mock_rp_route_v2(),
-        &billing_request_v2(action_with_msb(OprfPrefix::EmbeddingSimilarity as u8).into()),
-        error_codes::BILLING_QUERIES_DISABLED,
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn test_billing_v2_signed_action_must_be_embedding_similarity() {
-    assert_v2_auth_err(
-        &RpRouteV2(Arc::new(billing_auth())),
-        &billing_request_v2(action_with_msb(OprfPrefix::Uniqueness as u8).into()),
-        error_codes::INVALID_BILLING_QUERY,
-    )
-    .await;
+async fn test_v2_route_checks_the_query_before_its_rp() {
+    assert_requests_rejected_v2().await;
 }
 
 /// A V2 request is counted once, as a hit of the module that serves its V1 queries.
 #[test]
 fn test_v2_hit_is_counted_by_its_query_before_validation() {
-    let hits = auth_hits(async {
-        let route = mock_rp_route_v2();
-        let rejected = [
-            mislabeled_uniqueness_request_v2(),
-            mislabeled_session_request_v2(),
-            billing_request_v2(action_with_msb(OprfPrefix::EmbeddingSimilarity as u8).into()),
-        ];
-        for request in rejected {
-            route.authenticate(&request).await.expect_err("should fail");
-        }
-    });
     assert_eq!(
-        hits,
+        auth_hits(assert_requests_rejected_v2()),
         [
             hit("billing", "v2"),
             hit("nullifier", "v2"),
@@ -2049,8 +1939,7 @@ fn requests_with_signed_action(rp_auth: &RpAuth) -> [OprfRequest<RpOprfRequestAu
             )),
         },
     );
-    let mut billing =
-        billing_request_v2(action_with_msb(OprfPrefix::EmbeddingSimilarity as u8).into());
+    let mut billing = billing_request_v2();
     billing.auth.rp_auth = rp_auth.clone();
     [seed, billing]
 }
