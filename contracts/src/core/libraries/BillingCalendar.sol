@@ -18,6 +18,8 @@ library BillingCalendar {
         if (initial) {
             schedule.active = requested;
             schedule.current = containing(requested, timestamp);
+        } else if (day == schedule.active.day && secondsUTC == schedule.active.secondsUTC) {
+            delete schedule.pending;
         } else {
             schedule.pending = requested;
         }
