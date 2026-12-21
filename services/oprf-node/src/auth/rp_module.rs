@@ -22,7 +22,7 @@ use crate::{
         nonce_history::{DuplicateNonce, NonceHistory, NonceScope},
         rp_registry_watcher::{RpRegistryWatcher, RpRegistryWatcherError},
     },
-    config::BillingContractConfig,
+    config::{BillingContractConfig, WatcherCacheConfig},
     metrics,
 };
 use alloy::primitives::{Address, U256};
@@ -30,6 +30,7 @@ use ark_bn254::Bn254;
 use ark_groth16::PreparedVerifyingKey;
 use async_trait::async_trait;
 use chrono::Utc;
+use moka::future::Cache;
 use std::{fmt, num::NonZeroU64, sync::Arc, time::Duration};
 use taceo_nodes_common::web3;
 use taceo_oprf::types::{
@@ -194,6 +195,8 @@ pub(crate) struct RpModuleAuth {
     rpc_provider: web3::HttpRpcProvider,
     query_vk: Arc<PreparedVerifyingKey<Bn254>>,
     billing: Option<BillingContractConfig>,
+    // Each authenticator is bound to one chain and proxy. A new start always misses at rollover.
+    billing_periods: Cache<(RpId, u64), BillingPeriod>,
 }
 
 impl RelyingParty {
@@ -277,6 +280,11 @@ impl RpModuleAuth {
             rpc_provider,
             query_vk,
             billing,
+            billing_periods: WatcherCacheConfig {
+                time_to_live: Duration::from_secs(30),
+                ..Default::default()
+            }
+            .build_cache(),
         }
     }
 
@@ -503,12 +511,6 @@ impl RpModuleAuth {
 
         let oprf_key_id = verify_rp_signature_check?;
         merkle_check?;
-        if let Some(RpSignatureVerification::Billing { scope, .. }) =
-            request.auth.rp_signature_verification
-        {
-            self.check_current_period(&scope).await?;
-        }
-
         let valid = super::verify_query_proof(
             &self.query_vk,
             &request.auth.proof.clone().into(),
@@ -518,22 +520,45 @@ impl RpModuleAuth {
             request.auth.action,
             request.auth.nonce,
         );
-        if valid {
-            tracing::trace!("add nonce to store...");
-            // Add nonce to history to check if the nonce was only used once in this scope.
-            // Only add if everything else was successful
-            self.nonce_history
-                .add_nonce(FieldElement::from(request.auth.nonce), nonce_scope)
-                .await?;
-            tracing::trace!("authentication successful!");
-            Ok(oprf_key_id)
-        } else {
-            Err(RpModuleError::InvalidQueryProof)
+        if !valid {
+            return Err(RpModuleError::InvalidQueryProof);
         }
+
+        if let Some(RpSignatureVerification::Billing { scope, .. }) =
+            request.auth.rp_signature_verification
+        {
+            self.check_current_period(&scope).await?;
+        }
+
+        self.nonce_history
+            .add_nonce(FieldElement::from(request.auth.nonce), nonce_scope)
+            .await?;
+        tracing::trace!("authentication successful!");
+        Ok(oprf_key_id)
     }
 
-    /// Check the contract after the signature and Merkle root, before spending the nonce.
+    /// Share a lookup only for the same RP and start. Even a fresh cache entry can cross renewal.
     async fn check_current_period(&self, scope: &BillingContext) -> Result<(), RpModuleError> {
+        let period = self
+            .billing_periods
+            .try_get_with(
+                (scope.rp_id, scope.period_start),
+                self.fetch_current_period(scope),
+            )
+            .await
+            .map_err(|error| match error.as_ref() {
+                RpModuleError::InvalidBillingQuery { context } => {
+                    RpModuleError::InvalidBillingQuery { context }
+                }
+                other => RpModuleError::Internal(eyre::eyre!("{other}")),
+            })?;
+        Self::validate_period(scope, period, Self::now_secs()?)
+    }
+
+    async fn fetch_current_period(
+        &self,
+        scope: &BillingContext,
+    ) -> Result<BillingPeriod, RpModuleError> {
         let contract = WorldIdBilling::new(scope.billing_contract, self.rpc_provider.inner());
         let call = contract.getBillingPeriods(scope.rp_id.into_inner());
         let started = std::time::Instant::now();
@@ -542,16 +567,17 @@ impl RpModuleAuth {
         let schedule = response
             .map_err(|_| eyre::eyre!("billing period lookup timed out"))?
             .map_err(|error| eyre::eyre!("billing period lookup failed: {error}"))?;
-        let now = u64::try_from(Utc::now().timestamp())
-            .map_err(|_| eyre::eyre!("system clock is before the Unix epoch"))?;
-        Self::validate_period(
-            scope,
-            BillingPeriod {
-                start: schedule.current.start,
-                end: schedule.current.end,
-            },
-            now,
-        )
+        let period = BillingPeriod {
+            start: schedule.current.start,
+            end: schedule.current.end,
+        };
+        Self::validate_period(scope, period, Self::now_secs()?)?;
+        Ok(period)
+    }
+
+    fn now_secs() -> eyre::Result<u64> {
+        u64::try_from(Utc::now().timestamp())
+            .map_err(|_| eyre::eyre!("system clock is before the Unix epoch"))
     }
 
     fn validate_period(
