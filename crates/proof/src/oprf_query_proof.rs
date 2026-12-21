@@ -36,7 +36,7 @@ use crate::{
     AuthenticatorProofInput, OprfQueryProver, ProofError, ProofInputError,
     artifacts::{ZkArtifactError, ZkArtifactSource},
     groth16::groth16_material_builder,
-    noir_oprf_query_proof::generate_oprf_query_proof_with_prover,
+    provekit_oprf_query_proof::generate_oprf_query_proof_with_prover,
 };
 use world_id_primitives::poseidon::ds;
 

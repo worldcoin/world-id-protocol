@@ -60,9 +60,9 @@ pub mod embedding_similarity_proof;
 
 pub mod face_binding;
 
-pub mod noir_oprf_query_proof;
+pub mod provekit_oprf_query_proof;
 
-pub mod noir_oprf_nullifier_proof;
+pub mod provekit_oprf_nullifier_proof;
 
 mod noir_components;
 

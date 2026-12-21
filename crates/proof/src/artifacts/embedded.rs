@@ -468,7 +468,7 @@ pub mod noir {
     /// Returns an error if embedded Noir artifacts are missing or invalid.
     #[cfg(feature = "embed-oprf-query-prover")]
     pub fn load_embedded_oprf_query_prover() -> eyre::Result<crate::OprfQueryProver> {
-        crate::noir_oprf_query_proof::load_oprf_query_prover_from_reader(OPRF_QUERY_PKP_BYTES)
+        crate::provekit_oprf_query_proof::load_oprf_query_prover_from_reader(OPRF_QUERY_PKP_BYTES)
     }
 
     #[cfg(all(
@@ -492,7 +492,7 @@ pub mod noir {
     /// Returns an error if embedded Noir artifacts are missing or invalid.
     #[cfg(all(not(target_arch = "wasm32"), feature = "embed-oprf-query-verifier"))]
     pub fn load_embedded_oprf_query_verifier() -> eyre::Result<crate::OprfQueryVerifier> {
-        crate::noir_oprf_query_proof::load_oprf_query_verifier_from_reader(OPRF_QUERY_PKV_BYTES)
+        crate::provekit_oprf_query_proof::load_oprf_query_verifier_from_reader(OPRF_QUERY_PKV_BYTES)
     }
 
     #[cfg(all(feature = "embed-oprf-nullifier-prover", not(docsrs)))]
@@ -508,7 +508,7 @@ pub mod noir {
     /// Returns an error if embedded Noir artifacts are missing or invalid.
     #[cfg(feature = "embed-oprf-nullifier-prover")]
     pub fn load_embedded_oprf_nullifier_prover() -> eyre::Result<crate::OprfNullifierProver> {
-        crate::noir_oprf_nullifier_proof::load_oprf_nullifier_prover_from_reader(
+        crate::provekit_oprf_nullifier_proof::load_oprf_nullifier_prover_from_reader(
             OPRF_NULLIFIER_PKP_BYTES,
         )
     }
@@ -534,7 +534,7 @@ pub mod noir {
     /// Returns an error if embedded Noir artifacts are missing or invalid.
     #[cfg(all(not(target_arch = "wasm32"), feature = "embed-oprf-nullifier-verifier"))]
     pub fn load_embedded_oprf_nullifier_verifier() -> eyre::Result<crate::OprfNullifierVerifier> {
-        crate::noir_oprf_nullifier_proof::load_oprf_nullifier_verifier_from_reader(
+        crate::provekit_oprf_nullifier_proof::load_oprf_nullifier_verifier_from_reader(
             OPRF_NULLIFIER_PKV_BYTES,
         )
     }

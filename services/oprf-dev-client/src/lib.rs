@@ -28,7 +28,7 @@ use world_id_primitives::{
 use world_id_proof::{
     WhirR1CSProof,
     circuit_inputs::QueryProofCircuitInput,
-    noir_oprf_query_proof::{generate_oprf_query_proof, verify_oprf_query_proof},
+    provekit_oprf_query_proof::{generate_oprf_query_proof, verify_oprf_query_proof},
 };
 
 const HARDCODED_RP_SIGNER: &str =
