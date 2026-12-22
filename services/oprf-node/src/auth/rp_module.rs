@@ -13,19 +13,19 @@
 //! of a billing context, which the RP does not sign. Such a query carries the signed `0x03` action
 //! and the context as [`RpSignatureVerification::Billing`], and consumes its own nonce scope.
 //!
-//! [`RpModuleKind`] captures these differences; [`RpModuleAuth`] holds the shared
-//! state and branches on the kind at runtime.
+//! A request is decoded into an [`RpRequest`] by the [`RpModuleKind`] of its route and then
+//! authenticated by [`RpModuleAuth::authenticate_request`].
 
 use crate::{
     auth::{
         merkle_watcher::{MerkleWatcher, MerkleWatcherError},
-        nonce_history::{DuplicateNonce, NonceHistory, NonceScope},
+        nonce_history::{DuplicateNonce, NonceHistory},
         rp_registry_watcher::{RpRegistryWatcher, RpRegistryWatcherError},
     },
     config::{BillingContractConfig, WatcherCacheConfig},
     metrics,
 };
-use alloy::primitives::{Address, U256};
+use alloy::primitives::{Address, Signature, U256};
 use ark_bn254::Bn254;
 use ark_groth16::PreparedVerifyingKey;
 use async_trait::async_trait;
@@ -39,14 +39,17 @@ use taceo_oprf::types::{
 };
 use tracing::instrument;
 use world_id_primitives::{
-    FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
+    FieldElement, OprfPrefixedFieldElement as _,
     billing::{BILLED_ACTION_PREFIX, BillingContext, BillingPeriod},
     oprf::{NullifierOprfRequestAuthV1, RpSignatureVerification, WorldIdRequestAuthError},
     rp::RpId,
 };
 use world_id_registries::world_id_billing::WorldIdBilling;
 
+mod query;
 pub(crate) mod wip101;
+
+use query::{RpQueryKind, RpRequest};
 
 /// Distinguishes the two RP-authenticated OPRF modules.
 #[derive(Debug, Clone, Copy)]
@@ -60,15 +63,6 @@ pub(crate) enum RpModuleKind {
     /// carries the signed `0x03` action as verification data, and its action is the recomputed
     /// `billingAction`.
     Uniqueness,
-}
-
-impl fmt::Display for RpModuleKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            RpModuleKind::Session => write!(f, "session (action MSB must be 0x01 or 0x02)"),
-            RpModuleKind::Uniqueness => write!(f, "uniqueness (action MSB must be 0x00)"),
-        }
-    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -200,24 +194,18 @@ pub(crate) struct RpModuleAuth {
 }
 
 impl RelyingParty {
-    fn verify_eoa(
+    /// Checks that the RP signed the request with `nonce`, `created_at`, `expires_at` and, if
+    /// its signature covers one, `action`.
+    fn verify_eoa_signature(
         &self,
+        signature: &Signature,
+        nonce: ark_babyjubjub::Fq,
+        created_at: u64,
+        expires_at: u64,
         action: Option<ark_babyjubjub::Fq>,
-        request: &OprfRequest<NullifierOprfRequestAuthV1>,
     ) -> Result<(), RpModuleError> {
-        let signature = request
-            .auth
-            .signature
-            .ok_or_else(|| RpModuleError::RpSignatureMissing)?;
-        if request.auth.wip101_data.is_some() {
-            return Err(RpModuleError::Wip101(wip101::Wip101Error::AuxDataOnEoa));
-        }
-        // check the RP nonce signature
         let msg = world_id_primitives::rp::compute_rp_signature_msg(
-            request.auth.nonce,
-            request.auth.created_at,
-            request.auth.expires_at,
-            action,
+            nonce, created_at, expires_at, action,
         );
 
         tracing::trace!("check RP signature...");
@@ -290,11 +278,11 @@ impl RpModuleAuth {
 
     /// Checks that the signature has not expired and that the request timestamp
     /// is within the configured window around the node's system time.
-    fn validate_timestamps(&self, auth: &NullifierOprfRequestAuthV1) -> Result<(), RpModuleError> {
+    fn validate_timestamps(&self, created_at: u64, expires_at: u64) -> Result<(), RpModuleError> {
         let current_time = Utc::now();
 
         tracing::trace!("checking expiration timestamp on signature...");
-        let expires_at = parse_timestamp(auth.expires_at)?;
+        let expires_at = parse_timestamp(expires_at)?;
         if expires_at <= current_time {
             return Err(RpModuleError::RpSignatureExpired {
                 current: current_time,
@@ -303,7 +291,7 @@ impl RpModuleAuth {
         }
 
         tracing::trace!("checking timestamp on signature...");
-        let created_at = parse_timestamp(auth.created_at)?;
+        let created_at = parse_timestamp(created_at)?;
         if created_at > current_time + self.created_at_max_difference {
             return Err(RpModuleError::TimestampTooFarInFuture {
                 created_at,
@@ -328,81 +316,129 @@ impl RpModuleAuth {
         Ok(())
     }
 
-    async fn ensure_signature_valid(
+    /// Authenticates a query of any RP route and returns the OPRF key of its RP. The nonce is
+    /// consumed only if every other check passed.
+    async fn authenticate_request(
+        &self,
+        request: &RpRequest<'_>,
+    ) -> Result<OprfKeyId, RpModuleError> {
+        self.check_billing(request)?;
+        self.validate_timestamps(request.created_at, request.expires_at)?;
+        let (rp_check, merkle_check) = tokio::join!(
+            self.check_rp_authorization(request),
+            self.merkle_watcher.ensure_root_valid(request.merkle_root),
+        );
+        // An RP error is reported over a Merkle root error.
+        let oprf_key_id = rp_check?;
+        merkle_check?;
+        let valid = super::verify_query_proof(
+            &self.query_vk,
+            &request.proof.clone().into(),
+            request.blinded_query,
+            *request.merkle_root,
+            oprf_key_id,
+            *request.action,
+            *request.nonce,
+        );
+        if !valid {
+            return Err(RpModuleError::InvalidQueryProof);
+        }
+        if let RpQueryKind::Billing { scope, .. } = &request.kind {
+            self.check_current_period(scope).await?;
+        }
+        self.nonce_history
+            .add_nonce(request.nonce, request.kind.nonce_scope())
+            .await?;
+        Ok(oprf_key_id)
+    }
+
+    /// Checks the billing data of a billing query that needs no lookup; no other kind has any.
+    fn check_billing(&self, request: &RpRequest<'_>) -> Result<(), RpModuleError> {
+        let RpQueryKind::Billing {
+            signed_action,
+            scope,
+        } = &request.kind
+        else {
+            return Ok(());
+        };
+        self.check_billing_query(request.action, *signed_action, scope, request.rp_id)
+    }
+
+    /// Checks that the RP of `request` authorized it, and returns the RP's OPRF key.
+    async fn check_rp_authorization(
+        &self,
+        request: &RpRequest<'_>,
+    ) -> Result<OprfKeyId, RpModuleError> {
+        tracing::trace!("fetching RP info...");
+        let rp = self.rp_registry_watcher.get_rp(request.rp_id).await?;
+        self.check_signer(&rp, request).await?;
+        tracing::trace!("RP signature authentication successful");
+        Ok(rp.oprf_key_id)
+    }
+
+    /// Checks that `rp` authorized `request`: by its signature if its signer is an EOA, by its
+    /// WIP-101 contract if its signer is one.
+    async fn check_signer(
         &self,
         rp: &RelyingParty,
-        action: ark_babyjubjub::Fq,
-        request: &OprfRequest<NullifierOprfRequestAuthV1>,
+        request: &RpRequest<'_>,
     ) -> Result<(), RpModuleError> {
         match rp.account_type {
-            RpAccountType::Eoa => {
-                tracing::trace!("RP signer is EOA");
-                let action = match self.kind {
-                    // A billing query's action is the unsigned `billingAction`; the RP signed the
-                    // action it carries as verification data.
-                    RpModuleKind::Uniqueness => match request.auth.rp_signature_verification {
-                        None => Some(action),
-                        Some(RpSignatureVerification::Billing {
-                            action: signed_action,
-                            ..
-                        }) => Some(*signed_action),
-                        Some(_) => {
-                            return Err(RpModuleError::InvalidRpSignatureVerification {
-                                context: "only billing verification data is allowed on the uniqueness module",
-                            });
-                        }
-                    },
-                    // Session RP signatures do not include the action, unless the request
-                    // carries the signed action as verification data (create-and-bind, or an
-                    // embedding similarity request).
-                    RpModuleKind::Session => request
-                        .auth
-                        .rp_signature_verification
-                        .map(|verification| *verification.action()),
-                };
-                rp.verify_eoa(action, request)
-            }
-            RpAccountType::Contract => {
-                // TODO(session-proofs): WIP-101 does not currently support session proofs.
-                if request.auth.rp_signature_verification.is_some() {
-                    return Err(RpModuleError::InvalidRpSignatureVerification {
-                        context: "not supported for WIP101 contract-backed RPs",
-                    });
-                }
-                Ok(rp
-                    .verify_wip101(
-                        action,
-                        &request.auth,
-                        &self.rpc_provider,
-                        self.timeout_external_eth_call,
-                        self.wip101_gas_limit,
-                    )
-                    .await?)
-            }
-            RpAccountType::IncompatibleWip101 => {
-                tracing::trace!("RP signer is incompatible WIP101");
-                Err(RpModuleError::Wip101(
-                    wip101::Wip101Error::IncompatibleRpSigner,
-                ))
-            }
+            RpAccountType::Eoa => Self::check_eoa_signature(rp, request),
+            RpAccountType::Contract => self.check_wip101_contract(rp, request).await,
+            RpAccountType::IncompatibleWip101 => Err(RpModuleError::Wip101(
+                wip101::Wip101Error::IncompatibleRpSigner,
+            )),
         }
     }
 
-    async fn verify_rp_signature(
+    fn check_eoa_signature(
+        rp: &RelyingParty,
+        request: &RpRequest<'_>,
+    ) -> Result<(), RpModuleError> {
+        let signature = request
+            .credentials
+            .signature
+            .ok_or(RpModuleError::RpSignatureMissing)?;
+        if request.credentials.wip101_data.is_some() {
+            return Err(RpModuleError::Wip101(wip101::Wip101Error::AuxDataOnEoa));
+        }
+        rp.verify_eoa_signature(
+            &signature,
+            *request.nonce,
+            request.created_at,
+            request.expires_at,
+            request.eoa_signed_action().map(|action| *action),
+        )
+    }
+
+    async fn check_wip101_contract(
         &self,
-        action: ark_babyjubjub::Fq,
-        request: &OprfRequest<NullifierOprfRequestAuthV1>,
-    ) -> Result<OprfKeyId, RpModuleError> {
-        self.validate_timestamps(&request.auth)?;
-
-        tracing::trace!("fetching RP info...");
-        // fetch the RP info
-        let rp = self.rp_registry_watcher.get_rp(request.auth.rp_id).await?;
-
-        self.ensure_signature_valid(&rp, action, request).await?;
-
-        tracing::trace!("RP signature authentication successful");
-        Ok(rp.oprf_key_id)
+        rp: &RelyingParty,
+        request: &RpRequest<'_>,
+    ) -> Result<(), RpModuleError> {
+        // TODO(session-proofs): WIP-101 does not currently support session proofs, and WIP-107
+        // excludes WIP-101 contract-backed RPs from billing for now.
+        if request.kind.signed_action().is_some() {
+            return Err(RpModuleError::InvalidRpSignatureVerification {
+                context: "not supported for WIP101 contract-backed RPs",
+            });
+        }
+        let call = wip101::verify_rp_request_call(
+            *request.nonce,
+            request.created_at,
+            request.expires_at,
+            *request.action,
+            request.credentials.wip101_data.unwrap_or_default(),
+        )?;
+        Ok(rp
+            .verify_wip101_call(
+                call,
+                &self.rpc_provider,
+                self.timeout_external_eth_call,
+                self.wip101_gas_limit,
+            )
+            .await?)
     }
 
     /// Checks local scope and action bindings before authenticating the request.
@@ -432,109 +468,30 @@ impl RpModuleAuth {
         Ok(())
     }
 
-    async fn authenticate_inner(
+    /// Authenticates a V1 request sent to the route of this module's kind.
+    async fn authenticate_v1(
         &self,
         request: &OprfRequest<NullifierOprfRequestAuthV1>,
     ) -> Result<OprfKeyId, RpModuleError> {
-        tracing::trace!("Validating action for {}", self.kind);
-        let action = FieldElement::from(request.auth.action);
+        self.count_v1_hit(&request.auth);
+        let request = query::decode_v1(self.kind, request)?;
+        Box::pin(self.authenticate_request(&request)).await
+    }
 
-        // Validate the action per kind and derive the nonce scope it consumes.
-        // RP signature verification data is only valid on session-seed queries
-        let nonce_scope = match self.kind {
-            RpModuleKind::Session => {
-                metrics::auth_module::inc_session();
-                if action.has_prefix(OprfPrefix::SessionOprfSeed) {
-                    match request.auth.rp_signature_verification {
-                        Some(RpSignatureVerification::Billing { .. }) => {
-                            return Err(RpModuleError::InvalidRpSignatureVerification {
-                                context: "billing verification data is only allowed on billing queries",
-                            });
-                        }
-                        Some(verification)
-                            if !verification.action().has_prefix(verification.prefix()) =>
-                        {
-                            return Err(RpModuleError::InvalidRpSignatureVerification {
-                                context: "signed action MSB does not match its kind (0x00 uniqueness, 0x03 embedding similarity)",
-                            });
-                        }
-                        _ => {}
-                    }
-                    NonceScope::SessionOprfSeed
-                } else if action.has_prefix(OprfPrefix::SessionAction) {
-                    if request.auth.rp_signature_verification.is_some() {
-                        return Err(RpModuleError::InvalidRpSignatureVerification {
-                            context: "only allowed on session-seed queries",
-                        });
-                    }
-                    NonceScope::SessionAction
-                } else {
-                    return Err(RpModuleError::InvalidActionSession { action });
-                }
-            }
+    /// Counts a request to this module. A billing query, which the uniqueness module serves,
+    /// counts as a hit of both.
+    fn count_v1_hit(&self, auth: &NullifierOprfRequestAuthV1) {
+        match self.kind {
+            RpModuleKind::Session => metrics::auth_module::inc_session(),
             RpModuleKind::Uniqueness => {
                 metrics::auth_module::inc_nullifier();
-                match request.auth.rp_signature_verification {
-                    None => {
-                        if !action.has_prefix(OprfPrefix::Uniqueness) {
-                            return Err(RpModuleError::InvalidActionUniqueness { action });
-                        }
-                        NonceScope::Uniqueness
-                    }
-                    Some(RpSignatureVerification::Billing {
-                        action: signed_action,
-                        scope,
-                    }) => {
-                        metrics::auth_module::inc_billing();
-                        self.check_billing_query(
-                            action,
-                            signed_action,
-                            &scope,
-                            request.auth.rp_id,
-                        )?;
-                        NonceScope::Billing
-                    }
-                    Some(_) => {
-                        return Err(RpModuleError::InvalidRpSignatureVerification {
-                            context: "only billing verification data is allowed on the uniqueness module",
-                        });
-                    }
+                if let Some(RpSignatureVerification::Billing { .. }) =
+                    auth.rp_signature_verification
+                {
+                    metrics::auth_module::inc_billing();
                 }
             }
-        };
-
-        let (verify_rp_signature_check, merkle_check) = tokio::join!(
-            self.verify_rp_signature(request.auth.action, request),
-            self.merkle_watcher
-                .ensure_root_valid(FieldElement::from(request.auth.merkle_root))
-        );
-
-        let oprf_key_id = verify_rp_signature_check?;
-        merkle_check?;
-        let valid = super::verify_query_proof(
-            &self.query_vk,
-            &request.auth.proof.clone().into(),
-            request.blinded_query,
-            request.auth.merkle_root,
-            oprf_key_id,
-            request.auth.action,
-            request.auth.nonce,
-        );
-        if !valid {
-            return Err(RpModuleError::InvalidQueryProof);
         }
-
-        if let Some(RpSignatureVerification::Billing { scope, .. }) =
-            request.auth.rp_signature_verification
-        {
-            self.check_current_period(&scope).await?;
-        }
-
-        self.nonce_history
-            .add_nonce(FieldElement::from(request.auth.nonce), nonce_scope)
-            .await?;
-        tracing::trace!("authentication successful!");
-        Ok(oprf_key_id)
     }
 
     /// Share a lookup only for the same RP and start. Even a fresh cache entry can cross renewal.
@@ -610,7 +567,8 @@ impl OprfRequestAuthenticator for RpModuleAuth {
         &self,
         request: &OprfRequest<Self::RequestAuth>,
     ) -> Result<OprfKeyId, OprfRequestAuthenticatorError> {
-        Ok(Box::pin(self.authenticate_inner(request))
+        Ok(self
+            .authenticate_v1(request)
             .await
             .map_err(|err| super::auth_module_error(err, "RP-module"))?)
     }
