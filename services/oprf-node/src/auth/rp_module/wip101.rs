@@ -79,22 +79,25 @@ alloy::sol!(
 );
 
 /// The `verifyRpRequest` call for a request with `nonce`, `created_at`, `expires_at`, `action` and
-/// auxiliary `data`.
+/// auxiliary `data`. Fails without copying `data` if it exceeds [`MAX_AUX_DATA_SIZE`].
 pub(crate) fn verify_rp_request_call(
     nonce: ark_babyjubjub::Fq,
     created_at: u64,
     expires_at: u64,
     action: ark_babyjubjub::Fq,
-    data: Bytes,
-) -> IWIP101::verifyRpRequestCall {
-    IWIP101::verifyRpRequestCall {
+    data: &[u8],
+) -> Result<IWIP101::verifyRpRequestCall, Wip101Error> {
+    if data.len() > MAX_AUX_DATA_SIZE {
+        return Err(Wip101Error::AuxDataTooLarge);
+    }
+    Ok(IWIP101::verifyRpRequestCall {
         version: RequestVersion::V1 as u8,
         nonce: nonce.into(),
         createdAt: created_at,
         expiresAt: expires_at,
         action: action.into(),
-        data,
-    }
+        data: Bytes::copy_from_slice(data),
+    })
 }
 
 impl RelyingParty {
@@ -107,9 +110,6 @@ impl RelyingParty {
         gas_limit: NonZeroU64,
     ) -> Result<(), Wip101Error> {
         tracing::trace!("RP signer is WIP101");
-        if request.data.len() > MAX_AUX_DATA_SIZE {
-            return Err(Wip101Error::AuxDataTooLarge);
-        }
         let iwip101 = IWIP101Instance::new(self.signer, rpc_provider.inner());
         let wip101_call = iwip101.call_builder(&request).gas(gas_limit.get());
 

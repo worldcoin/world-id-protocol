@@ -25,7 +25,7 @@ use crate::{
     config::{BillingContractConfig, WatcherCacheConfig},
     metrics,
 };
-use alloy::primitives::{Address, Bytes, Signature, U256};
+use alloy::primitives::{Address, Signature, U256};
 use ark_bn254::Bn254;
 use ark_groth16::PreparedVerifyingKey;
 use async_trait::async_trait;
@@ -430,8 +430,8 @@ impl RpModuleAuth {
             request.created_at,
             request.expires_at,
             *request.action,
-            Bytes::copy_from_slice(request.credentials.wip101_data.unwrap_or_default()),
-        );
+            request.credentials.wip101_data.unwrap_or_default(),
+        )?;
         Ok(rp
             .verify_wip101_call(
                 call,

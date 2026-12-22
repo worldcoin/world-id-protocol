@@ -62,8 +62,12 @@ pub(crate) fn dummy_auth() -> NullifierOprfRequestAuthV1 {
     }
 }
 
-/// The `verifyRpRequest` call for [`dummy_auth`] with auxiliary `data`.
-fn dummy_call(data: Bytes) -> IWIP101::verifyRpRequestCall {
+/// The `verifyRpRequest` call for [`dummy_auth`] with auxiliary `data` within the size limit.
+fn dummy_call(data: &[u8]) -> IWIP101::verifyRpRequestCall {
+    try_dummy_call(data).expect("auxiliary data within the limit")
+}
+
+fn try_dummy_call(data: &[u8]) -> Result<IWIP101::verifyRpRequestCall, Wip101Error> {
     let auth = dummy_auth();
     super::verify_rp_request_call(
         auth.nonce,
@@ -82,7 +86,7 @@ pub(crate) fn success_magic_response() -> Bytes {
 async fn verify_success() {
     relying_party(RpAccountType::Contract)
         .verify_wip101_call(
-            dummy_call(Bytes::new()),
+            dummy_call(&[]),
             &provider_with_success(&success_magic_response()),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -96,7 +100,7 @@ async fn verify_wrong_magic() {
     let response = FixedBytes::<4>::from([0xde, 0xad, 0xbe, 0xef]).abi_encode();
     let error = relying_party(RpAccountType::Contract)
         .verify_wip101_call(
-            dummy_call(Bytes::new()),
+            dummy_call(&[]),
             &provider_with_success(&Bytes::from(response)),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -114,7 +118,7 @@ async fn verify_custom_error() {
     .abi_encode();
     let error = relying_party(RpAccountType::Contract)
         .verify_wip101_call(
-            dummy_call(Bytes::new()),
+            dummy_call(&[]),
             &provider_with_revert(&revert.into()),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -128,7 +132,7 @@ async fn verify_custom_error() {
 async fn verify_plain_revert() {
     let error = relying_party(RpAccountType::Contract)
         .verify_wip101_call(
-            dummy_call(Bytes::new()),
+            dummy_call(&[]),
             &provider_with_revert(&Bytes::from_static(b"reason")),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -142,7 +146,7 @@ async fn verify_plain_revert() {
 async fn verify_empty_revert_is_incompatible() {
     let error = relying_party(RpAccountType::Contract)
         .verify_wip101_call(
-            dummy_call(Bytes::new()),
+            dummy_call(&[]),
             &provider_with_revert(&Bytes::new()),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -156,7 +160,7 @@ async fn verify_empty_revert_is_incompatible() {
 async fn verify_auxiliary_data_limits() {
     relying_party(RpAccountType::Contract)
         .verify_wip101_call(
-            dummy_call(Bytes::from(vec![0xab; super::MAX_AUX_DATA_SIZE])),
+            dummy_call(&[0xab; super::MAX_AUX_DATA_SIZE]),
             &provider_with_success(&success_magic_response()),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -164,16 +168,8 @@ async fn verify_auxiliary_data_limits() {
         .await
         .expect("maximum auxiliary data size should succeed");
 
-    let error = relying_party(RpAccountType::Contract)
-        .verify_wip101_call(
-            dummy_call(Bytes::from(vec![0xab; super::MAX_AUX_DATA_SIZE + 1])),
-            &Asserter::new().into(),
-            TEST_TIMEOUT,
-            TEST_GAS_LIMIT,
-        )
-        .await
-        .expect_err("oversized auxiliary data must fail");
-    assert!(matches!(error, Wip101Error::AuxDataTooLarge));
+    let oversized = try_dummy_call(&[0xab; super::MAX_AUX_DATA_SIZE + 1]);
+    assert!(matches!(oversized, Err(Wip101Error::AuxDataTooLarge)));
 }
 
 #[tokio::test]
@@ -190,7 +186,7 @@ async fn verify_timeout() {
 
     let error = relying_party(RpAccountType::Contract)
         .verify_wip101_call(
-            dummy_call(Bytes::new()),
+            dummy_call(&[]),
             &provider,
             Duration::from_millis(100),
             TEST_GAS_LIMIT,
