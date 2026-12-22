@@ -4,21 +4,11 @@ use alloy_primitives::Bytes;
 use serde::{Deserialize, Serialize};
 use taceo_oprf::types::OprfKeyId;
 
-use super::{ActivePeriods, BILLED_ACTION_PREFIX, BillingContext};
+use super::{BILLED_ACTION_PREFIX, BillingContext};
 use crate::{
     FieldElement, OprfPrefixedFieldElement as _, PrimitiveError, ProofRequest, ProofType,
     ZeroKnowledgeProof, request::RequestVersion,
 };
-
-/// Selects a registration month for the legacy overlapping calendar when there is no
-/// cached registration. Anniversary schedules only allow the RP's current period.
-#[must_use]
-pub const fn registration_period_start(active: ActivePeriods, next_has_capacity: bool) -> u64 {
-    match active.next {
-        Some(next) if next_has_capacity => next,
-        _ => active.current,
-    }
-}
 
 /// What a Proof of Embedding Similarity needs from a billing query, which the Authenticator caches
 /// per account, [`BillingContext`] and OPRF key (WIP-107 §4.6).
@@ -156,21 +146,6 @@ mod tests {
             }],
             constraints: None,
         }
-    }
-
-    #[test]
-    fn registration_period_start_prefers_the_next_period_with_capacity() {
-        let overlap = ActivePeriods {
-            current: 100,
-            next: Some(200),
-        };
-        assert_eq!(registration_period_start(overlap, true), 200);
-        assert_eq!(registration_period_start(overlap, false), 100);
-        let mid_month = ActivePeriods {
-            current: 100,
-            next: None,
-        };
-        assert_eq!(registration_period_start(mid_month, true), 100);
     }
 
     #[test]

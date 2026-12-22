@@ -20,7 +20,7 @@ use taceo_oprf::{
 use world_id_primitives::{
     AuthenticatorPublicKeySet, FieldElement, MAX_AUTHENTICATOR_KEYS, OprfPrefix,
     OprfPrefixedFieldElement, ProofRequest, ProofType, TREE_DEPTH,
-    billing::{BILLED_ACTION_PREFIX, BillingContext, BillingWitness},
+    billing::{BILLED_ACTION_PREFIX, BillingContext, BillingPeriod, BillingWitness},
     merkle::MerkleInclusionProof,
     oprf::{
         BillingVerification, CredentialBlindingFactorOprfRequestAuthV1,
@@ -318,6 +318,9 @@ impl<'a> OprfEntrypoint<'a> {
     /// Generates the billing nullifier of `scope` for a Proof of Embedding Similarity request
     /// through the OPRF nodes (WIP-107 §4.5).
     ///
+    /// Pass the current `period` from the RP's billing schedule. Each node checks the start and
+    /// the current time against the configured contract independently.
+    ///
     /// The query's action is the `billingAction` of `scope`. It carries the request's signed action
     /// and `scope` so that the nodes can check the RP authorized it. The output's
     /// [`FullOprfOutput::oprf_output`] is the `billingNullifier`; the output also feeds the
@@ -333,9 +336,10 @@ impl<'a> OprfEntrypoint<'a> {
         rng: &mut R,
         proof_request: &ProofRequest,
         scope: &BillingContext,
+        period: BillingPeriod,
         now: u64,
     ) -> Result<FullOprfOutput, ProofError> {
-        let signed_action = validate_billing_query(proof_request, scope, now)?;
+        let signed_action = validate_billing_query(proof_request, scope, period, now)?;
         let billing_action = scope.billing_action();
 
         let result = self.generate_query_proofs(
@@ -579,6 +583,7 @@ impl NullifierAuthFields<'_> {
 fn validate_billing_query(
     proof_request: &ProofRequest,
     scope: &BillingContext,
+    period: BillingPeriod,
     now: u64,
 ) -> Result<FieldElement, ProofError> {
     proof_request
@@ -600,9 +605,9 @@ fn validate_billing_query(
             "the billing context is for another RP".to_string(),
         ));
     }
-    if !scope.is_active_at(now) {
+    if scope.period_start != period.start || !period.contains(now) {
         return Err(ProofError::GenerationError(
-            "the billing context is not a canonical period active now".to_string(),
+            "the billing context is not the current RP period".to_string(),
         ));
     }
     validate_proof_request_timestamps(proof_request.created_at, proof_request.expires_at, now)?;
@@ -622,7 +627,7 @@ fn validate_proof_request_timestamps(
             },
         ));
     }
-    if now > expires_at {
+    if now >= expires_at {
         return Err(ProofError::ProofInputError(
             ProofInputError::ProofRequestExpired {
                 current_timestamp: now,
@@ -1062,6 +1067,9 @@ mod tests {
     #[test_case(201, 200, 150 => matches Err(ProofError::ProofInputError(
         ProofInputError::InvalidExpiresAt { created_at: 201, expires_at: 200 }
     )); "created after expiration")]
+    #[test_case(100, 200, 200 => matches Err(ProofError::ProofInputError(
+        ProofInputError::ProofRequestExpired { current_timestamp: 200, expires_at: 200 }
+    )); "expired at the exact boundary")]
     #[test_case(100, 200, 201 => matches Err(ProofError::ProofInputError(
         ProofInputError::ProofRequestExpired { current_timestamp: 201, expires_at: 200 }
     )); "expired at caller time")]
@@ -1080,9 +1088,12 @@ mod tests {
             EmbeddingSimilarityParams, RequestItem, SessionRef, request::RequestVersion, rp::RpId,
         };
 
-        /// Midnight Anywhere on Earth on 1 November 2026, a canonical period start.
-        const NOVEMBER_2026: u64 = 1_793_534_400;
-        const NOW: u64 = NOVEMBER_2026 + 600;
+        /// The RP renews on the 10th at 14:00 UTC, starting in December 2026.
+        const PERIOD: BillingPeriod = BillingPeriod {
+            start: 1_796_911_200,
+            end: 1_799_589_600,
+        };
+        const NOW: u64 = PERIOD.start + 600;
 
         fn prefixed(prefix: OprfPrefix) -> FieldElement {
             let mut bytes = [0x22u8; 32];
@@ -1135,7 +1146,7 @@ mod tests {
 
         #[test]
         fn accepts_an_embedding_similarity_request_for_an_active_period() {
-            let signed = validate_billing_query(&request(), &scope(NOVEMBER_2026), NOW)
+            let signed = validate_billing_query(&request(), &scope(PERIOD.start), PERIOD, NOW)
                 .expect("valid billing query");
             assert_eq!(signed, prefixed(OprfPrefix::EmbeddingSimilarity));
         }
@@ -1147,30 +1158,75 @@ mod tests {
                 action: prefixed(OprfPrefix::Uniqueness),
             };
             assert!(
-                rejection(validate_billing_query(&request, &scope(NOVEMBER_2026), NOW))
-                    .contains("embedding similarity")
+                rejection(validate_billing_query(
+                    &request,
+                    &scope(PERIOD.start),
+                    PERIOD,
+                    NOW
+                ))
+                .contains("embedding similarity")
             );
         }
 
         #[test]
         fn rejects_another_rp() {
-            let mut scope = scope(NOVEMBER_2026);
+            let mut scope = scope(PERIOD.start);
             scope.rp_id = RpId::new(43);
             assert!(
-                rejection(validate_billing_query(&request(), &scope, NOW)).contains("another RP")
+                rejection(validate_billing_query(&request(), &scope, PERIOD, NOW))
+                    .contains("another RP")
             );
         }
 
         #[test]
-        fn rejects_an_inactive_or_noncanonical_period() {
-            for period_start in [NOVEMBER_2026 + 1, NOVEMBER_2026 + 31 * 24 * 60 * 60] {
+        fn only_the_current_period_is_usable_across_a_short_transition() {
+            let short = BillingPeriod {
+                start: NOW,
+                end: NOW + 1,
+            };
+            let previous = BillingPeriod {
+                end: short.start,
+                ..PERIOD
+            };
+            let next = BillingPeriod {
+                start: short.end,
+                end: PERIOD.end,
+            };
+            for (period, now, valid) in [
+                (previous, NOW - 1, true),
+                (short, NOW - 1, false),
+                (previous, NOW, false),
+                (short, NOW, true),
+                (next, NOW, false),
+                (short, NOW + 1, false),
+                (next, NOW + 1, true),
+            ] {
+                let result = validate_billing_query(&request(), &scope(period.start), period, now);
+                assert_eq!(result.is_ok(), valid, "{period:?} at {now}");
+            }
+        }
+
+        #[test]
+        fn rejects_a_mismatched_start_or_inactive_period() {
+            for period in [
+                BillingPeriod {
+                    start: PERIOD.start + 1,
+                    ..PERIOD
+                },
+                BillingPeriod { end: NOW, ..PERIOD },
+                BillingPeriod {
+                    end: PERIOD.start,
+                    ..PERIOD
+                },
+            ] {
                 assert!(
                     rejection(validate_billing_query(
                         &request(),
-                        &scope(period_start),
+                        &scope(PERIOD.start),
+                        period,
                         NOW
                     ))
-                    .contains("not a canonical period active now")
+                    .contains("not the current RP period")
                 );
             }
         }
@@ -1179,7 +1235,7 @@ mod tests {
         fn rejects_an_expired_request() {
             let request = request();
             assert!(matches!(
-                validate_billing_query(&request, &scope(NOVEMBER_2026), request.expires_at + 1),
+                validate_billing_query(&request, &scope(PERIOD.start), PERIOD, request.expires_at),
                 Err(ProofError::ProofInputError(
                     ProofInputError::ProofRequestExpired { .. }
                 ))

@@ -218,8 +218,8 @@ async fn e2e_billing_registration() -> Result<()> {
             anvil.signer(3)?,
             billing.billing,
             rp_fixture.world_rp_id,
-            1,
-            12 * 60 * 60,
+            10,
+            14 * 60 * 60,
         )
         .await?;
     let scope = BillingContext {
@@ -309,7 +309,7 @@ async fn e2e_billing_registration() -> Result<()> {
 
     // Billing query, registration proof, and relay.
     let billing_query = authenticator
-        .generate_billing_nullifier(&proof_request, &scope, now_secs(), None)
+        .generate_billing_nullifier(&proof_request, &scope, period, now_secs(), None)
         .await?;
     let witness = billing_query.billing_witness();
     let registration = authenticator.generate_billing_registration(
@@ -334,20 +334,37 @@ async fn e2e_billing_registration() -> Result<()> {
         "{body}"
     );
 
-    // The RP buys capacity for the period, and the same registration goes through.
+    // Prepay the next period, then shorten it by moving renewal to the 20th at 01:00 UTC.
+    let purchase_scope = |start| IWorldIDBilling::BillingContext {
+        chainId: scope.chain_id,
+        billingContract: scope.billing_contract,
+        rpId: scope.rp_id.into_inner(),
+        periodStart: start,
+    };
     anvil
-        .purchase_billing_capacity(
-            deployer.clone(),
-            billing,
-            IWorldIDBilling::BillingContext {
-                chainId: scope.chain_id,
-                billingContract: scope.billing_contract,
-                rpId: scope.rp_id.into_inner(),
-                periodStart: scope.period_start,
-            },
-            1,
-        )
+        .purchase_billing_capacity(deployer.clone(), billing, purchase_scope(period.end), 2)
         .await?;
+    let unchanged = anvil
+        .set_billing_anniversary(anvil.signer(3)?, billing.billing, scope.rp_id, 20, 3600)
+        .await?;
+    assert_eq!(unchanged, period);
+    let contract = WorldIdBilling::new(billing.billing, anvil.provider()?);
+    let next = contract
+        .getBillingPeriods(scope.rp_id.into_inner())
+        .call()
+        .await?
+        .next;
+    assert_eq!(next.start, period.end);
+    assert_eq!(next.end - next.start, 9 * 86_400 + 11 * 3600);
+
+    // Top up the short period at its new end and pay for the current registration.
+    anvil
+        .purchase_billing_capacity(deployer.clone(), billing, purchase_scope(next.start), 1)
+        .await?;
+    anvil
+        .purchase_billing_capacity(deployer.clone(), billing, purchase_scope(period.start), 1)
+        .await?;
+
     // The same proof cannot be retargeted to a new period between generation and relay.
     // Rewind the local chain to test successful submission without spending a second query.
     let provider = anvil.provider()?;
@@ -356,6 +373,19 @@ async fn e2e_billing_registration() -> Result<()> {
         .raw_request("evm_setNextBlockTimestamp".into(), (period.end,))
         .await?;
     let _: () = provider.raw_request("anvil_mine".into(), (1u64,)).await?;
+    let current = contract
+        .getBillingPeriods(scope.rp_id.into_inner())
+        .call()
+        .await?
+        .current;
+    assert_eq!((current.start, current.end), (next.start, next.end));
+    let prepaid = contract
+        .getPeriodCapacity(scope.rp_id.into_inner(), current.start)
+        .call()
+        .await?;
+    assert_eq!(prepaid.capacity, U256::from(3));
+    assert_eq!(prepaid.registeredCount, U256::ZERO);
+
     let err = authenticator
         .submit_billing_registration(&registration)
         .await
@@ -394,7 +424,6 @@ async fn e2e_billing_registration() -> Result<()> {
     }
 
     // The nullifier is registered and consumes one unit of period capacity.
-    let contract = WorldIdBilling::new(billing.billing, anvil.provider()?);
     assert!(
         contract
             .isRegistered(registration.billing_nullifier.into())

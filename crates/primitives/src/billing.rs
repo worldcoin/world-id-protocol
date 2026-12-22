@@ -5,10 +5,9 @@
 //! [Finalizing the query](crate::billing::billing_nullifier) produces the `billingNullifier`
 //! registered on chain.
 //!
-//! For an anniversary schedule, read the [current period](crate::billing::BillingPeriod)
-//! from `getBillingPeriods(rpId)` on the billing contract (WIP-107 §4.3).
-//! The fixed-calendar helpers below are for clients of the legacy deployment only. Their
-//! overlap and first-of-month rules cannot validate an RP's anniversary.
+//! Read the RP's [current period](crate::billing::BillingPeriod) from
+//! `getBillingPeriods(rpId)` on the billing contract (WIP-107 §4.3).
+//! Only the current period accepts registrations, even when the next is prepaid.
 //!
 //! A TEE verifier can check the billing state without the `protocol` feature. Registration
 //! types and `BILLED_ACTION_PREFIX` require that feature.
@@ -20,7 +19,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "protocol")]
 use crate::OprfPrefix;
 use crate::{
-    FieldElement, Nullifier, PrimitiveError,
+    FieldElement, Nullifier,
     authenticator::oprf_query_digest,
     poseidon::{self, ds},
     rp::RpId,
@@ -29,9 +28,7 @@ use crate::{
 #[cfg(feature = "protocol")]
 mod registration;
 #[cfg(feature = "protocol")]
-pub use registration::{
-    BillingRegistration, BillingWitness, RegistrationAuthorization, registration_period_start,
-};
+pub use registration::{BillingRegistration, BillingWitness, RegistrationAuthorization};
 
 /// The most significant byte an RP-signed action MUST carry to authorize a billing registration
 /// (WIP-107 §4.1). Reserved for Proofs of Embedding Similarity.
@@ -41,16 +38,7 @@ pub const BILLED_ACTION_PREFIX: OprfPrefix = OprfPrefix::EmbeddingSimilarity;
 /// Domain of the billing action, `BILLING_ACTION_DOMAIN` in the Billing Contract (WIP-107 §4.3).
 pub const BILLING_ACTION_DOMAIN: &str = "world-id-billing-v1";
 
-// TODO: Remove the fixed-calendar helpers with the last legacy indexer and proof client callers.
-/// Overlap in seconds between months on the legacy billing deployment.
-pub const PERIOD_OVERLAP: u64 = 93_600;
-
-/// Offset of 00:00:00 AoE (UTC−12:00) from 00:00:00 UTC, in seconds.
-const AOE_OFFSET: u64 = 12 * 60 * 60;
-
-const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
-
-/// Immutable bounds of one current billing period. Both timestamps are UTC seconds.
+/// Bounds of one billing period. Both timestamps are UTC seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct BillingPeriod {
@@ -62,7 +50,7 @@ pub struct BillingPeriod {
 
 impl BillingPeriod {
     /// Longest interval between consecutive monthly occurrences.
-    pub const MAX_DURATION: u64 = 31 * 86400;
+    pub const MAX_DURATION: u64 = 31 * 86_400;
 
     /// Rejects unset, reversed and out-of-range intervals.
     #[must_use]
@@ -109,77 +97,6 @@ impl BillingContext {
         FieldElement::from_be_bytes(&action.to_be_bytes::<32>())
             .expect("a 248-bit value is always below the field modulus")
     }
-
-    /// Whether this start is midnight AoE on the first of a legacy billing month.
-    #[must_use]
-    pub fn is_canonical(&self) -> bool {
-        is_canonical_period_start(self.period_start)
-    }
-
-    /// Whether this context is active under the legacy overlapping calendar.
-    #[must_use]
-    pub fn is_active_at(&self, timestamp: u64) -> bool {
-        is_period_active(self.period_start, timestamp)
-    }
-}
-
-/// Legacy billing months active at a timestamp, including the overlap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ActivePeriods {
-    /// The start of the AoE month containing the timestamp.
-    pub current: u64,
-    /// The next month's start, while the timestamp is within [`PERIOD_OVERLAP`] of it.
-    pub next: Option<u64>,
-}
-
-/// The start of the legacy AoE month containing `timestamp`.
-///
-/// # Errors
-/// Fails for a timestamp in a month that starts before the Unix epoch.
-pub fn period_start(timestamp: u64) -> Result<u64, PrimitiveError> {
-    let aoe = timestamp
-        .checked_sub(AOE_OFFSET)
-        .ok_or_else(|| before_epoch(timestamp))?;
-    let (year, month, _) = civil_from_days(aoe / SECONDS_PER_DAY);
-    Ok(days_from_civil(year, month, 1) * SECONDS_PER_DAY + AOE_OFFSET)
-}
-
-/// The start and exclusive end of the legacy AoE month containing `timestamp`.
-///
-/// # Errors
-/// Fails as [`period_start`] does, or if the end does not fit in a `u64`.
-pub fn billing_period(timestamp: u64) -> Result<(u64, u64), PrimitiveError> {
-    let start = period_start(timestamp)?;
-    Ok((start, next_period_start(start)?))
-}
-
-/// Legacy billing months active at `timestamp`.
-///
-/// # Errors
-/// Fails as [`billing_period`] does.
-pub fn active_periods(timestamp: u64) -> Result<ActivePeriods, PrimitiveError> {
-    let (current, following) = billing_period(timestamp)?;
-    let next = (timestamp.saturating_add(PERIOD_OVERLAP) >= following).then_some(following);
-    Ok(ActivePeriods { current, next })
-}
-
-/// Whether `period_start` is the start of a legacy AoE month.
-#[must_use]
-pub fn is_canonical_period_start(period_start: u64) -> bool {
-    self::period_start(period_start).is_ok_and(|start| start == period_start)
-}
-
-/// Whether the legacy billing month starting at `period_start` is active at `timestamp` within
-/// `[period_start - PERIOD_OVERLAP, period_end)`. A noncanonical `period_start` is never active.
-#[must_use]
-pub fn is_period_active(period_start: u64, timestamp: u64) -> bool {
-    if !is_canonical_period_start(period_start) {
-        return false;
-    }
-    let Ok(period_end) = next_period_start(period_start) else {
-        return false;
-    };
-    timestamp >= period_start.saturating_sub(PERIOD_OVERLAP) && timestamp < period_end
 }
 
 /// The billing OPRF query digest `H_4(DS_QUERY; leaf_index, rp_id, billing_action)`
@@ -204,77 +121,14 @@ pub fn billing_nullifier(
     ))
 }
 
-/// The start of the AoE month after the one starting at `period_start`.
-fn next_period_start(period_start: u64) -> Result<u64, PrimitiveError> {
-    let (year, month, _) = civil_from_days((period_start - AOE_OFFSET) / SECONDS_PER_DAY);
-    let (year, month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    days_from_civil(year, month, 1)
-        .checked_mul(SECONDS_PER_DAY)
-        .and_then(|seconds| seconds.checked_add(AOE_OFFSET))
-        .ok_or_else(|| PrimitiveError::InvalidInput {
-            attribute: "period_start".to_string(),
-            reason: "the next period does not fit in a u64".to_string(),
-        })
-}
-
-fn before_epoch(timestamp: u64) -> PrimitiveError {
-    PrimitiveError::InvalidInput {
-        attribute: "timestamp".to_string(),
-        reason: format!("{timestamp} is in a billing period that starts before the Unix epoch"),
-    }
-}
-
-/// Days since 1970-01-01 of a proleptic Gregorian date, for dates from 1970 on.
-///
-/// Howard Hinnant's `days_from_civil`, the algorithm Solady's `DateTimeLib` uses.
-const fn days_from_civil(year: u64, month: u64, day: u64) -> u64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year / 400;
-    let year_of_era = year - era * 400;
-    let shifted_month = if month > 2 { month - 3 } else { month + 9 };
-    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
-
-/// The proleptic Gregorian date of a day count since 1970-01-01, as `(year, month, day)`.
-///
-/// Howard Hinnant's `civil_from_days`, the inverse of [`days_from_civil`].
-const fn civil_from_days(days: u64) -> (u64, u64, u64) {
-    let days = days + 719_468;
-    let era = days / 146_097;
-    let day_of_era = days - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
-    (year, month, day)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloy_primitives::address;
     use ark_ec::AffineRepr;
 
-    // 1 Nov 2026 to 1 Mar 2028, 12:00:00 UTC (00:00:00 AoE).
-    const OCT_2026: u64 = 1_790_856_000;
     const NOV_2026: u64 = 1_793_534_400;
     const DEC_2026: u64 = 1_796_126_400;
-    const JAN_2027: u64 = 1_798_804_800;
-    const FEB_2028: u64 = 1_833_019_200;
-    const MAR_2028: u64 = 1_835_524_800;
 
     fn context(
         chain_id: u64,
@@ -356,90 +210,14 @@ mod tests {
     }
 
     #[test]
-    fn period_start_follows_aoe_months() {
-        assert_eq!(period_start(NOV_2026).unwrap(), NOV_2026);
-        // 11:59:59 UTC on 1 Nov is still 31 Oct AoE.
-        assert_eq!(period_start(NOV_2026 - 1).unwrap(), OCT_2026);
-        // 10 Nov 2026, 14:00 UTC.
-        assert_eq!(period_start(1_794_319_200).unwrap(), NOV_2026);
-        assert_eq!(period_start(43_200).unwrap(), 43_200);
-    }
-
-    #[test]
-    fn period_start_rejects_months_before_the_epoch() {
-        assert!(period_start(0).is_err());
-        assert!(period_start(AOE_OFFSET - 1).is_err());
-    }
-
-    #[test]
-    fn billing_period_rolls_over_years_and_leap_days() {
-        assert_eq!(billing_period(NOV_2026).unwrap(), (NOV_2026, DEC_2026));
-        assert_eq!(billing_period(DEC_2026 + 1).unwrap(), (DEC_2026, JAN_2027));
-        assert_eq!(billing_period(FEB_2028).unwrap(), (FEB_2028, MAR_2028));
-        assert_eq!(MAR_2028 - FEB_2028, 29 * SECONDS_PER_DAY);
-    }
-
-    #[test]
-    fn active_periods_include_the_next_month_within_the_overlap() {
-        assert_eq!(
-            active_periods(DEC_2026 - PERIOD_OVERLAP - 1).unwrap(),
-            ActivePeriods {
-                current: NOV_2026,
-                next: None
-            }
-        );
-        assert_eq!(
-            active_periods(DEC_2026 - PERIOD_OVERLAP).unwrap(),
-            ActivePeriods {
-                current: NOV_2026,
-                next: Some(DEC_2026)
-            }
-        );
-        assert_eq!(
-            active_periods(DEC_2026).unwrap(),
-            ActivePeriods {
-                current: DEC_2026,
-                next: None
-            }
-        );
-    }
-
-    #[test]
-    fn period_activity_spans_the_overlap_until_the_exclusive_end() {
-        assert!(!is_period_active(DEC_2026, DEC_2026 - PERIOD_OVERLAP - 1));
-        assert!(is_period_active(DEC_2026, DEC_2026 - PERIOD_OVERLAP));
-        assert!(is_period_active(NOV_2026, DEC_2026 - 1));
-        assert!(!is_period_active(NOV_2026, DEC_2026));
-    }
-
-    #[test]
-    fn noncanonical_period_starts_are_rejected() {
-        assert!(is_canonical_period_start(NOV_2026));
-        assert!(!is_canonical_period_start(NOV_2026 + 1));
-        assert!(!is_canonical_period_start(NOV_2026 - AOE_OFFSET));
-        assert!(!is_period_active(NOV_2026 + 1, NOV_2026 + 2));
-        assert!(!context(480, Address::ZERO, 1, NOV_2026 + 1).is_canonical());
-    }
-
-    #[test]
-    fn civil_date_conversion_round_trips() {
-        for days in [0, 59, 60, 365, 10_957, 11_016, 20_759, 2_932_896] {
-            let (year, month, day) = civil_from_days(days);
-            assert_eq!(days_from_civil(year, month, day), days);
-        }
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        // 29 Feb 2000 and 1 Mar 2000.
-        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
-        assert_eq!(civil_from_days(11_017), (2000, 3, 1));
-    }
-
-    #[test]
     fn periods_are_half_open_and_bounded() {
         let period = BillingPeriod { start: 17, end: 18 };
         assert!(period.contains(17));
         assert!(!period.contains(18));
         assert!(!period.contains(16));
-        for (start, end) in [(0, 1), (3, 3), (6, 2), (1, u64::MAX)] {
+        let end = 1 + BillingPeriod::MAX_DURATION;
+        assert!(BillingPeriod { start: 1, end }.is_valid());
+        for (start, end) in [(1, end + 1), (0, 1), (3, 3), (6, 2), (1, u64::MAX)] {
             assert!(!BillingPeriod { start, end }.is_valid());
         }
     }
