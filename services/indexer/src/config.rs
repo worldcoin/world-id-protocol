@@ -24,7 +24,7 @@ pub struct AppState {
     pub registry: Arc<WorldIdRegistryInstance<DynProvider>>,
     pub tree_state: TreeState,
     pub verifier: Arc<WorldIdVerifierInstance<DynProvider>>,
-    /// The Billing Contract `GET /billing/billed-rps` serves, if billing is indexed.
+    /// The Billing Contract used by the billing endpoints, if configured.
     pub billing: Option<BillingConfig>,
 }
 
@@ -113,8 +113,8 @@ pub struct GlobalConfig {
     pub billing: Option<BillingConfig>,
 }
 
-/// The WIP-107 Billing Contract whose `BilledRpUpdated` events the indexer syncs and serves at
-/// `GET /billing/billed-rps`.
+/// The WIP-107 Billing Contract used for live schedule and capacity reads and for syncing
+/// `BilledRpUpdated` events at `GET /billing/billed-rps`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BillingConfig {
     /// The Billing Contract's proxy address.
