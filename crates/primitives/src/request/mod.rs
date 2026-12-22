@@ -2,6 +2,8 @@
 //!
 //! Enables an RP to create a Proof request or a Session Proof request, and provides base functionality
 //! for Authenticators to handle such requests.
+mod attestation;
+pub use attestation::Attestation;
 mod constraints;
 pub use constraints::{ConstraintExpr, ConstraintKind, ConstraintNode, MAX_CONSTRAINT_NODES};
 mod embedding_similarity;
@@ -494,6 +496,10 @@ pub struct ResponseItem {
     ///
     /// This precise value must be used when verifying the proof on-chain.
     pub expires_at_min: u64,
+
+    /// Attestations of the statement `proof` makes. Not serialized when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attestations: Vec<Attestation>,
 }
 
 impl ProofResponse {
@@ -513,7 +519,7 @@ impl ProofResponse {
 }
 
 impl ResponseItem {
-    /// Create a new response item for a Uniqueness proof.
+    /// Create a new response item for a Uniqueness proof, without attestations.
     #[must_use]
     pub const fn new_uniqueness(
         identifier: String,
@@ -529,10 +535,11 @@ impl ResponseItem {
             nullifier: Some(nullifier),
             session_nullifier: None,
             expires_at_min,
+            attestations: Vec::new(),
         }
     }
 
-    /// Create a new response item for a Session proof.
+    /// Create a new response item for a Session proof, without attestations.
     #[must_use]
     pub const fn new_session(
         identifier: String,
@@ -548,6 +555,7 @@ impl ResponseItem {
             nullifier: None,
             session_nullifier: Some(session_nullifier),
             expires_at_min,
+            attestations: Vec::new(),
         }
     }
 
@@ -3354,5 +3362,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod attestation_tests;
 #[cfg(test)]
 mod embedding_similarity_tests;
