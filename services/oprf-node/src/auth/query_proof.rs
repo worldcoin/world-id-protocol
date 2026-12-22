@@ -12,7 +12,7 @@ use world_id_primitives::{FieldElement, TREE_DEPTH, oprf::WorldIdRequestAuthErro
 use world_id_proof::{
     ProofError, WhirR1CSProof,
     artifacts::{
-        ZkArtifactSource as _, ZkArtifactSourceExt as _, cached::CachedZkArtifactSource,
+        ZkArtifactSource, ZkArtifactSourceExt as _, cached::CachedZkArtifactSource,
         embedded::EmbeddedZkArtifacts,
     },
     noir_oprf_query_proof::{OprfQueryProof, verify_oprf_query_proof},
@@ -34,10 +34,18 @@ pub(crate) struct QueryProofVerifier {
 }
 
 impl QueryProofVerifier {
-    /// Loads the embedded verifiers, so a broken artifact fails startup rather than the first
-    /// verification, and allows `max_concurrent_provekit_verifications` `ProveKit` verifications
-    /// at once, by default as many as there are CPUs.
+    /// Loads the embedded Groth16 verifier and allows `max_concurrent_provekit_verifications`
+    /// `ProveKit` verifications at once, by default as many as there are CPUs. The embedded
+    /// `ProveKit` verifier is loaded by its first use, or by [`Self::preload_provekit`].
     pub(crate) fn load_embedded(
+        max_concurrent_provekit_verifications: Option<NonZeroUsize>,
+    ) -> eyre::Result<Self> {
+        Self::load(EmbeddedZkArtifacts, max_concurrent_provekit_verifications)
+    }
+
+    /// [`Self::load_embedded`], with the `ProveKit` verifier of `provekit_artifacts`.
+    pub(crate) fn load(
+        provekit_artifacts: impl ZkArtifactSource + 'static,
         max_concurrent_provekit_verifications: Option<NonZeroUsize>,
     ) -> eyre::Result<Self> {
         let max_concurrent_provekit_verifications = max_concurrent_provekit_verifications
@@ -52,17 +60,22 @@ impl QueryProofVerifier {
             });
         let groth16_vk = serde_json::from_str::<VerificationKey<Bn254>>(QUERY_VERIFICATION_KEY)
             .context("while parsing the embedded Groth16 query verification key")?;
-        let provekit_artifacts = EmbeddedZkArtifacts.cached();
-        provekit_artifacts
-            .oprf_query_verifier()
-            .context("while loading the embedded ProveKit query verifier")?;
         Ok(Self {
             groth16_vk: Arc::new(ark_groth16::prepare_verifying_key(
                 &ark_groth16::VerifyingKey::from(groth16_vk),
             )),
-            provekit_artifacts: Arc::new(provekit_artifacts),
+            provekit_artifacts: Arc::new(provekit_artifacts.cached()),
             provekit_slots: Arc::new(Semaphore::new(max_concurrent_provekit_verifications.get())),
         })
+    }
+
+    /// Loads the `ProveKit` verifier, so that a broken artifact fails startup rather than the
+    /// first verification.
+    pub(crate) fn preload_provekit(&self) -> eyre::Result<()> {
+        self.provekit_artifacts
+            .oprf_query_verifier()
+            .context("while loading the ProveKit query verifier")?;
+        Ok(())
     }
 
     /// Checks that `proof` holds for `public_inputs`.
@@ -187,9 +200,15 @@ impl From<&QueryProofError> for WorldIdRequestAuthError {
 
 #[cfg(test)]
 mod tests {
-    use world_id_primitives::oprf::{WorldIdRequestAuthError, error_codes};
+    use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
-    use super::QueryProofError;
+    use alloy::primitives::U160;
+    use taceo_oprf::types::OprfKeyId;
+    use world_id_primitives::oprf::{WorldIdRequestAuthError, error_codes};
+    use world_id_proof::{WhirR1CSProof, artifacts::dummy::DummyZkArtifactSource};
+
+    use super::{QueryProof, QueryProofError, QueryProofVerifier, QueryPublicInputs};
+    use crate::auth::rp_module::wip101;
 
     #[test]
     fn errors_map_to_their_close_codes() {
@@ -203,5 +222,62 @@ mod tests {
         for (error, close_code) in close_codes {
             assert_eq!(u16::from(WorldIdRequestAuthError::from(&error)), close_code);
         }
+    }
+
+    /// A node that does not serve the V2 routes starts whatever state the `ProveKit`
+    /// verifier is in; a node that serves them finds out at startup.
+    #[test]
+    fn only_preloading_needs_the_provekit_verifier() {
+        let without_provekit = QueryProofVerifier::load(DummyZkArtifactSource, None)
+            .expect("the Groth16 verifier loads on its own");
+        let error = without_provekit
+            .preload_provekit()
+            .expect_err("no ProveKit verifier to load");
+        assert!(format!("{error:#}").contains("ProveKit query verifier"));
+
+        QueryProofVerifier::load_embedded(None)
+            .expect("can load verifiers")
+            .preload_provekit()
+            .expect("the embedded ProveKit verifier loads");
+    }
+
+    fn public_inputs() -> QueryPublicInputs {
+        QueryPublicInputs {
+            blinded_query: ark_babyjubjub::EdwardsAffine::default(),
+            merkle_root: ark_babyjubjub::Fq::from(1u64),
+            oprf_key_id: OprfKeyId::new(U160::ZERO),
+            action: ark_babyjubjub::Fq::from(2u64),
+            nonce: ark_babyjubjub::Fq::from(3u64),
+        }
+    }
+
+    /// Every route verifies with a clone of one verifier, so they share its `ProveKit` slots.
+    /// Groth16 verifications take none.
+    #[tokio::test]
+    async fn clones_share_the_provekit_slots_and_groth16_takes_none() {
+        let verifier =
+            QueryProofVerifier::load_embedded(NonZeroUsize::new(1)).expect("can load verifiers");
+        let other_route = verifier.clone();
+        let _held = Arc::clone(&verifier.provekit_slots)
+            .try_acquire_owned()
+            .expect("the only slot is free");
+
+        let provekit_proof: WhirR1CSProof =
+            serde_json::from_value(serde_json::json!({ "narg_string": "", "hints": "" }))
+                .expect("valid dummy proof");
+        for verifier in [&verifier, &other_route] {
+            let verification =
+                verifier.verify(QueryProof::ProveKit(&provekit_proof), public_inputs());
+            tokio::time::timeout(Duration::from_millis(200), verification)
+                .await
+                .expect_err("should wait while no slot is free");
+        }
+
+        let groth16_proof = wip101::tests::dummy_auth().proof;
+        let error = other_route
+            .verify(QueryProof::Groth16(&groth16_proof), public_inputs())
+            .await
+            .expect_err("the dummy proof does not verify");
+        assert!(matches!(error, QueryProofError::Invalid));
     }
 }

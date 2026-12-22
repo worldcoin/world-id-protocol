@@ -117,6 +117,7 @@ webpki-roots = "1.0"
 zeroize = "1"
 zstd = "0.14.3"
 axum = { version = "0.8", features = ["macros", "json"] }
+axum-test = "20"
 moka = { version = "0.12.13", features = ["future"] }
 dashmap = { version = "6.1.0" }
 parking_lot = { version = "0.13.0"}

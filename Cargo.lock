@@ -12605,6 +12605,7 @@ dependencies = [
  "ark-serialize 0.6.0",
  "async-trait",
  "axum",
+ "axum-test",
  "chrono",
  "config",
  "eyre",

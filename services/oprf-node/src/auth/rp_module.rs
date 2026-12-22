@@ -15,8 +15,8 @@
 //! with [`RpSignatureVerification::Billing`]; a V2 one carries [`RpQuery::Billing`].
 //!
 //! Every request is decoded into an [`RpRequest`] and authenticated by
-//! [`RpModuleAuth::authenticate_request`]: a V1 request by the [`RpModuleKind`] of its route, a
-//! V2 request, which all share the route of [`RpRouteV2`], by its [`RpQuery`].
+//! [`RpAuthenticator::authenticate`]: a V1 request by the [`RpRouteV1`] of its route, a V2
+//! request, which all share one route, by [`RpRouteV2`] and its [`RpQuery`].
 
 use crate::{
     auth::{
@@ -26,7 +26,7 @@ use crate::{
         rp_registry_watcher::{RpRegistryWatcher, RpRegistryWatcherError},
     },
     config::{BillingContractConfig, WatcherCacheConfig},
-    metrics,
+    metrics::auth_module,
 };
 use alloy::primitives::{Address, Signature, U256};
 use async_trait::async_trait;
@@ -48,13 +48,102 @@ use world_id_primitives::{
     },
     rp::RpId,
 };
-use world_id_proof::OprfQueryMode;
 use world_id_registries::world_id_billing::WorldIdBilling;
 
 mod query;
 pub(crate) mod wip101;
 
 use query::{RpQueryKind, RpRequest};
+
+/// Authenticates the V1 requests of the `kind` route.
+pub(crate) struct RpRouteV1 {
+    pub(crate) auth: Arc<RpAuthenticator>,
+    pub(crate) kind: RpModuleKind,
+}
+
+#[async_trait]
+impl OprfRequestAuthenticator for RpRouteV1 {
+    type RequestAuth = NullifierOprfRequestAuthV1;
+
+    #[instrument(level = "debug", skip_all)]
+    async fn authenticate(
+        &self,
+        request: &OprfRequest<Self::RequestAuth>,
+    ) -> Result<OprfKeyId, OprfRequestAuthenticatorError> {
+        Ok(self
+            .authenticate_v1(request)
+            .await
+            .map_err(|err| super::auth_module_error(err, "RP-module"))?)
+    }
+}
+
+impl RpRouteV1 {
+    async fn authenticate_v1(
+        &self,
+        request: &OprfRequest<NullifierOprfRequestAuthV1>,
+    ) -> Result<OprfKeyId, RpModuleError> {
+        self.count_hit(&request.auth);
+        let request = query::decode_v1(self.kind, request)?;
+        Box::pin(self.auth.authenticate(&request)).await
+    }
+
+    /// Counts a request to this route's module. A billing query, which the uniqueness module
+    /// serves, counts as a hit of both.
+    fn count_hit(&self, auth: &NullifierOprfRequestAuthV1) {
+        let version = auth_module::Version::V1;
+        match self.kind {
+            RpModuleKind::Session => auth_module::inc(auth_module::Module::Session, version),
+            RpModuleKind::Uniqueness => {
+                auth_module::inc(auth_module::Module::Nullifier, version);
+                if let Some(RpSignatureVerification::Billing { .. }) =
+                    auth.rp_signature_verification
+                {
+                    auth_module::inc(auth_module::Module::Billing, version);
+                }
+            }
+        }
+    }
+}
+
+/// Authenticates the RP-authorized queries of the V2 route.
+pub(crate) struct RpRouteV2(pub(crate) Arc<RpAuthenticator>);
+
+#[async_trait]
+impl OprfRequestAuthenticator for RpRouteV2 {
+    type RequestAuth = RpOprfRequestAuthV2;
+
+    #[instrument(level = "debug", skip_all)]
+    async fn authenticate(
+        &self,
+        request: &OprfRequest<Self::RequestAuth>,
+    ) -> Result<OprfKeyId, OprfRequestAuthenticatorError> {
+        Ok(self
+            .authenticate_v2(request)
+            .await
+            .map_err(|err| super::auth_module_error(err, "RP-module"))?)
+    }
+}
+
+impl RpRouteV2 {
+    async fn authenticate_v2(
+        &self,
+        request: &OprfRequest<RpOprfRequestAuthV2>,
+    ) -> Result<OprfKeyId, RpModuleError> {
+        count_v2_hit(&request.auth.query);
+        let request = query::decode_v2(request)?;
+        Box::pin(self.0.authenticate(&request)).await
+    }
+}
+
+/// Counts a request to the V2 route as a hit of the module that serves its V1 queries.
+fn count_v2_hit(query: &RpQuery) {
+    let module = match query {
+        RpQuery::Uniqueness => auth_module::Module::Nullifier,
+        RpQuery::Session { .. } => auth_module::Module::Session,
+        RpQuery::Billing { .. } => auth_module::Module::Billing,
+    };
+    auth_module::inc(module, auth_module::Version::V2);
+}
 
 /// Distinguishes the two RP-authenticated OPRF modules of V1 requests.
 #[derive(Debug, Clone, Copy)]
@@ -182,20 +271,21 @@ pub(crate) struct RelyingParty {
     pub(crate) account_type: RpAccountType,
 }
 
-pub(crate) struct RpModuleAuth {
-    kind: RpModuleKind,
-    rp_registry_watcher: RpRegistryWatcher,
-    nonce_history: NonceHistory,
-    created_at_max_difference: chrono::Duration,
-    expires_at_max_difference: chrono::Duration,
-    timeout_external_eth_call: Duration,
-    wip101_gas_limit: NonZeroU64,
-    merkle_watcher: MerkleWatcher,
-    rpc_provider: web3::HttpRpcProvider,
-    query_proof_verifier: QueryProofVerifier,
-    billing: Option<BillingContractConfig>,
+/// The state every RP route authenticates its queries with.
+pub(crate) struct RpAuthenticator {
+    pub(crate) rp_registry_watcher: RpRegistryWatcher,
+    pub(crate) nonce_history: NonceHistory,
+    pub(crate) created_at_max_difference: chrono::Duration,
+    pub(crate) expires_at_max_difference: chrono::Duration,
+    pub(crate) timeout_external_eth_call: Duration,
+    pub(crate) wip101_gas_limit: NonZeroU64,
+    pub(crate) merkle_watcher: MerkleWatcher,
+    pub(crate) rpc_provider: web3::HttpRpcProvider,
+    pub(crate) query_proof_verifier: QueryProofVerifier,
+    /// The Billing Contract billing queries must be for; `None` rejects every billing query.
+    pub(crate) billing: Option<BillingContractConfig>,
     // Each authenticator is bound to one chain and proxy. A new start always misses at rollover.
-    billing_periods: Cache<(RpId, u64), BillingPeriod>,
+    pub(crate) billing_periods: Cache<(RpId, u64), BillingPeriod>,
 }
 
 impl RelyingParty {
@@ -222,63 +312,140 @@ impl RelyingParty {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct RpModuleAuthArgs {
-    pub(crate) merkle_watcher: MerkleWatcher,
-    pub(crate) rp_registry_watcher: RpRegistryWatcher,
-    pub(crate) nonce_history: NonceHistory,
-    pub(crate) created_at_max_difference: chrono::Duration,
-    pub(crate) expires_at_max_difference: chrono::Duration,
-    pub(crate) timeout_external_eth_call: Duration,
-    pub(crate) wip101_gas_limit: NonZeroU64,
-    pub(crate) rpc_provider: web3::HttpRpcProvider,
-    pub(crate) query_proof_verifier: QueryProofVerifier,
-    /// The Billing Contract billing queries must be for; `None` rejects every billing query.
-    pub(crate) billing: Option<BillingContractConfig>,
-}
-
-impl RpModuleAuth {
-    /// Initializes a session-module authenticator.
-    pub(crate) fn new_session(args: RpModuleAuthArgs) -> Self {
-        Self::new(RpModuleKind::Session, args)
-    }
-
-    /// Initializes a uniqueness-module authenticator.
-    pub(crate) fn new_uniqueness(args: RpModuleAuthArgs) -> Self {
-        Self::new(RpModuleKind::Uniqueness, args)
-    }
-
-    fn new(kind: RpModuleKind, args: RpModuleAuthArgs) -> Self {
-        let RpModuleAuthArgs {
-            merkle_watcher,
-            rp_registry_watcher,
-            nonce_history,
-            created_at_max_difference,
-            expires_at_max_difference,
-            timeout_external_eth_call,
-            wip101_gas_limit,
-            rpc_provider,
-            query_proof_verifier,
-            billing,
-        } = args;
-        Self {
-            kind,
-            rp_registry_watcher,
-            nonce_history,
-            created_at_max_difference,
-            expires_at_max_difference,
-            timeout_external_eth_call,
-            wip101_gas_limit,
-            merkle_watcher,
-            rpc_provider,
-            query_proof_verifier,
-            billing,
-            billing_periods: WatcherCacheConfig {
-                time_to_live: Duration::from_secs(30),
-                ..Default::default()
-            }
-            .build_cache(),
+impl RpAuthenticator {
+    /// A cache for [`Self::billing_periods`], which shares a validated period for 30 seconds.
+    pub(crate) fn billing_period_cache() -> Cache<(RpId, u64), BillingPeriod> {
+        WatcherCacheConfig {
+            time_to_live: Duration::from_secs(30),
+            ..Default::default()
         }
+        .build_cache()
+    }
+
+    /// Authenticates a query of any RP route and returns the OPRF key of its RP. The nonce is
+    /// consumed only if every other check passed.
+    async fn authenticate(&self, request: &RpRequest<'_>) -> Result<OprfKeyId, RpModuleError> {
+        self.check_billing(request)?;
+        self.validate_timestamps(request.created_at, request.expires_at)?;
+        let (rp_check, merkle_check) = tokio::join!(
+            self.check_rp_authorization(request),
+            self.merkle_watcher.ensure_root_valid(request.merkle_root),
+        );
+        // An RP error is reported over a Merkle root error.
+        let oprf_key_id = rp_check?;
+        merkle_check?;
+        self.query_proof_verifier
+            .verify(request.proof, request.public_inputs(oprf_key_id))
+            .await?;
+        if let RpQueryKind::Billing { scope, .. } = &request.kind {
+            self.check_current_period(scope).await?;
+        }
+        self.nonce_history
+            .add_nonce(request.nonce, request.kind.nonce_scope())
+            .await?;
+        Ok(oprf_key_id)
+    }
+
+    /// Checks the billing data of a billing query that needs no lookup; no other kind has any.
+    fn check_billing(&self, request: &RpRequest<'_>) -> Result<(), RpModuleError> {
+        let RpQueryKind::Billing {
+            signed_action,
+            scope,
+        } = &request.kind
+        else {
+            return Ok(());
+        };
+        self.check_billing_query(request.action, *signed_action, scope, request.rp_id)
+    }
+
+    /// Checks local scope and action bindings before authenticating the request.
+    fn check_billing_query(
+        &self,
+        action: FieldElement,
+        signed_action: FieldElement,
+        scope: &BillingContext,
+        rp_id: RpId,
+    ) -> Result<(), RpModuleError> {
+        let billing = self.billing.ok_or(RpModuleError::BillingQueriesDisabled)?;
+        let invalid = |context| Err(RpModuleError::InvalidBillingQuery { context });
+        if !signed_action.has_prefix(BILLED_ACTION_PREFIX) {
+            return invalid("signed action MSB must be 0x03");
+        }
+        if scope.chain_id != U256::from(billing.chain_id)
+            || scope.billing_contract != billing.contract
+        {
+            return invalid("scope names another Billing Contract");
+        }
+        if scope.rp_id != rp_id {
+            return invalid("scope names another RP");
+        }
+        if action != scope.billing_action() {
+            return invalid("action is not the billing action of scope");
+        }
+        Ok(())
+    }
+
+    /// Share a lookup only for the same RP and start. Even a fresh cache entry can cross renewal.
+    async fn check_current_period(&self, scope: &BillingContext) -> Result<(), RpModuleError> {
+        let period = self
+            .billing_periods
+            .try_get_with(
+                (scope.rp_id, scope.period_start),
+                self.fetch_current_period(scope),
+            )
+            .await
+            .map_err(|error| match error.as_ref() {
+                RpModuleError::InvalidBillingQuery { context } => {
+                    RpModuleError::InvalidBillingQuery { context }
+                }
+                other => RpModuleError::Internal(eyre::eyre!("{other}")),
+            })?;
+        Self::validate_period(scope, period, unix_now()?)
+    }
+
+    async fn fetch_current_period(
+        &self,
+        scope: &BillingContext,
+    ) -> Result<BillingPeriod, RpModuleError> {
+        let contract = WorldIdBilling::new(scope.billing_contract, self.rpc_provider.inner());
+        let call = contract.getBillingPeriods(scope.rp_id.into_inner());
+        let started = std::time::Instant::now();
+        let response = tokio::time::timeout(self.timeout_external_eth_call, call.call()).await;
+        auth_module::record_billing_lookup(started.elapsed());
+        let schedule = response
+            .map_err(|_| eyre::eyre!("billing period lookup timed out"))?
+            .map_err(|error| eyre::eyre!("billing period lookup failed: {error}"))?;
+        let period = BillingPeriod {
+            start: schedule.current.start,
+            end: schedule.current.end,
+        };
+        Self::validate_period(scope, period, unix_now()?)?;
+        Ok(period)
+    }
+
+    fn validate_period(
+        scope: &BillingContext,
+        period: BillingPeriod,
+        now: u64,
+    ) -> Result<(), RpModuleError> {
+        if scope.period_start != period.start || !period.contains(now) {
+            return Err(RpModuleError::InvalidBillingQuery {
+                context: "period_start is not the current RP period",
+            });
+        }
+        Ok(())
+    }
+
+    /// Checks that the RP of `request` authorized it, and returns the RP's OPRF key.
+    async fn check_rp_authorization(
+        &self,
+        request: &RpRequest<'_>,
+    ) -> Result<OprfKeyId, RpModuleError> {
+        tracing::trace!("fetching RP info...");
+        let rp = self.rp_registry_watcher.get_rp(request.rp_id).await?;
+        self.check_signer(&rp, request).await?;
+        tracing::trace!("RP signature authentication successful");
+        Ok(rp.oprf_key_id)
     }
 
     /// Checks that the signature has not expired and that the request timestamp
@@ -319,57 +486,6 @@ impl RpModuleAuth {
             });
         }
         Ok(())
-    }
-
-    /// Authenticates a query of any RP route and returns the OPRF key of its RP. The nonce is
-    /// consumed only if every other check passed.
-    async fn authenticate_request(
-        &self,
-        request: &RpRequest<'_>,
-    ) -> Result<OprfKeyId, RpModuleError> {
-        self.check_billing(request)?;
-        self.validate_timestamps(request.created_at, request.expires_at)?;
-        let (rp_check, merkle_check) = tokio::join!(
-            self.check_rp_authorization(request),
-            self.merkle_watcher.ensure_root_valid(request.merkle_root),
-        );
-        // An RP error is reported over a Merkle root error.
-        let oprf_key_id = rp_check?;
-        merkle_check?;
-        self.query_proof_verifier
-            .verify(request.proof, request.public_inputs(oprf_key_id))
-            .await?;
-        if let RpQueryKind::Billing { scope, .. } = &request.kind {
-            self.check_current_period(scope).await?;
-        }
-        self.nonce_history
-            .add_nonce(request.nonce, request.kind.nonce_scope())
-            .await?;
-        Ok(oprf_key_id)
-    }
-
-    /// Checks the billing data of a billing query that needs no lookup; no other kind has any.
-    fn check_billing(&self, request: &RpRequest<'_>) -> Result<(), RpModuleError> {
-        let RpQueryKind::Billing {
-            signed_action,
-            scope,
-        } = &request.kind
-        else {
-            return Ok(());
-        };
-        self.check_billing_query(request.action, *signed_action, scope, request.rp_id)
-    }
-
-    /// Checks that the RP of `request` authorized it, and returns the RP's OPRF key.
-    async fn check_rp_authorization(
-        &self,
-        request: &RpRequest<'_>,
-    ) -> Result<OprfKeyId, RpModuleError> {
-        tracing::trace!("fetching RP info...");
-        let rp = self.rp_registry_watcher.get_rp(request.rp_id).await?;
-        self.check_signer(&rp, request).await?;
-        tracing::trace!("RP signature authentication successful");
-        Ok(rp.oprf_key_id)
     }
 
     /// Checks that `rp` authorized `request`: by its signature if its signer is an EOA, by its
@@ -436,111 +552,6 @@ impl RpModuleAuth {
             )
             .await?)
     }
-
-    /// Checks local scope and action bindings before authenticating the request.
-    fn check_billing_query(
-        &self,
-        action: FieldElement,
-        signed_action: FieldElement,
-        scope: &BillingContext,
-        rp_id: RpId,
-    ) -> Result<(), RpModuleError> {
-        let billing = self.billing.ok_or(RpModuleError::BillingQueriesDisabled)?;
-        let invalid = |context| Err(RpModuleError::InvalidBillingQuery { context });
-        if !signed_action.has_prefix(BILLED_ACTION_PREFIX) {
-            return invalid("signed action MSB must be 0x03");
-        }
-        if scope.chain_id != U256::from(billing.chain_id)
-            || scope.billing_contract != billing.contract
-        {
-            return invalid("scope names another Billing Contract");
-        }
-        if scope.rp_id != rp_id {
-            return invalid("scope names another RP");
-        }
-        if action != scope.billing_action() {
-            return invalid("action is not the billing action of scope");
-        }
-        Ok(())
-    }
-
-    /// Authenticates a V1 request sent to the route of this module's kind.
-    async fn authenticate_v1(
-        &self,
-        request: &OprfRequest<NullifierOprfRequestAuthV1>,
-    ) -> Result<OprfKeyId, RpModuleError> {
-        self.count_v1_hit(&request.auth);
-        let request = query::decode_v1(self.kind, request)?;
-        Box::pin(self.authenticate_request(&request)).await
-    }
-
-    /// Counts a request to this module. A billing query, which the uniqueness module serves,
-    /// counts as a hit of both.
-    fn count_v1_hit(&self, auth: &NullifierOprfRequestAuthV1) {
-        let mode = OprfQueryMode::V1;
-        match self.kind {
-            RpModuleKind::Session => metrics::auth_module::inc_session(mode),
-            RpModuleKind::Uniqueness => {
-                metrics::auth_module::inc_nullifier(mode);
-                if let Some(RpSignatureVerification::Billing { .. }) =
-                    auth.rp_signature_verification
-                {
-                    metrics::auth_module::inc_billing(mode);
-                }
-            }
-        }
-    }
-
-    /// Share a lookup only for the same RP and start. Even a fresh cache entry can cross renewal.
-    async fn check_current_period(&self, scope: &BillingContext) -> Result<(), RpModuleError> {
-        let period = self
-            .billing_periods
-            .try_get_with(
-                (scope.rp_id, scope.period_start),
-                self.fetch_current_period(scope),
-            )
-            .await
-            .map_err(|error| match error.as_ref() {
-                RpModuleError::InvalidBillingQuery { context } => {
-                    RpModuleError::InvalidBillingQuery { context }
-                }
-                other => RpModuleError::Internal(eyre::eyre!("{other}")),
-            })?;
-        Self::validate_period(scope, period, unix_now()?)
-    }
-
-    async fn fetch_current_period(
-        &self,
-        scope: &BillingContext,
-    ) -> Result<BillingPeriod, RpModuleError> {
-        let contract = WorldIdBilling::new(scope.billing_contract, self.rpc_provider.inner());
-        let call = contract.getBillingPeriods(scope.rp_id.into_inner());
-        let started = std::time::Instant::now();
-        let response = tokio::time::timeout(self.timeout_external_eth_call, call.call()).await;
-        metrics::auth_module::record_billing_lookup(started.elapsed());
-        let schedule = response
-            .map_err(|_| eyre::eyre!("billing period lookup timed out"))?
-            .map_err(|error| eyre::eyre!("billing period lookup failed: {error}"))?;
-        let period = BillingPeriod {
-            start: schedule.current.start,
-            end: schedule.current.end,
-        };
-        Self::validate_period(scope, period, unix_now()?)?;
-        Ok(period)
-    }
-
-    fn validate_period(
-        scope: &BillingContext,
-        period: BillingPeriod,
-        now: u64,
-    ) -> Result<(), RpModuleError> {
-        if scope.period_start != period.start || !period.contains(now) {
-            return Err(RpModuleError::InvalidBillingQuery {
-                context: "period_start is not the current RP period",
-            });
-        }
-        Ok(())
-    }
 }
 
 fn parse_timestamp(t: u64) -> Result<chrono::DateTime<Utc>, RpModuleError> {
@@ -553,63 +564,6 @@ fn parse_timestamp(t: u64) -> Result<chrono::DateTime<Utc>, RpModuleError> {
 fn unix_now() -> eyre::Result<u64> {
     u64::try_from(Utc::now().timestamp())
         .map_err(|_| eyre::eyre!("system clock is before the Unix epoch"))
-}
-
-#[async_trait]
-impl OprfRequestAuthenticator for RpModuleAuth {
-    type RequestAuth = NullifierOprfRequestAuthV1;
-
-    #[instrument(level = "debug", skip_all)]
-    async fn authenticate(
-        &self,
-        request: &OprfRequest<Self::RequestAuth>,
-    ) -> Result<OprfKeyId, OprfRequestAuthenticatorError> {
-        Ok(self
-            .authenticate_v1(request)
-            .await
-            .map_err(|err| super::auth_module_error(err, "RP-module"))?)
-    }
-}
-
-/// Authenticates the RP-authorized queries of the V2 route, with the watchers and
-/// configuration of the wrapped module, whose kind it ignores.
-pub(crate) struct RpRouteV2(pub(crate) Arc<RpModuleAuth>);
-
-#[async_trait]
-impl OprfRequestAuthenticator for RpRouteV2 {
-    type RequestAuth = RpOprfRequestAuthV2;
-
-    #[instrument(level = "debug", skip_all)]
-    async fn authenticate(
-        &self,
-        request: &OprfRequest<Self::RequestAuth>,
-    ) -> Result<OprfKeyId, OprfRequestAuthenticatorError> {
-        Ok(self
-            .authenticate_v2(request)
-            .await
-            .map_err(|err| super::auth_module_error(err, "RP-module"))?)
-    }
-}
-
-impl RpRouteV2 {
-    async fn authenticate_v2(
-        &self,
-        request: &OprfRequest<RpOprfRequestAuthV2>,
-    ) -> Result<OprfKeyId, RpModuleError> {
-        count_v2_hit(&request.auth.query);
-        let request = query::decode_v2(request)?;
-        Box::pin(self.0.authenticate_request(&request)).await
-    }
-}
-
-/// Counts a request to the V2 route as a hit of the module that serves its V1 queries.
-fn count_v2_hit(query: &RpQuery) {
-    let mode = OprfQueryMode::V2;
-    match query {
-        RpQuery::Uniqueness => metrics::auth_module::inc_nullifier(mode),
-        RpQuery::Session { .. } => metrics::auth_module::inc_session(mode),
-        RpQuery::Billing { .. } => metrics::auth_module::inc_billing(mode),
-    }
 }
 
 #[cfg(test)]
