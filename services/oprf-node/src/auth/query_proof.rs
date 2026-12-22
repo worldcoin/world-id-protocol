@@ -105,16 +105,16 @@ impl QueryProofVerifier {
     }
 
     /// Verifies `proof` on a blocking thread, in one of the verification slots. A request that
-    /// arrives when every slot is taken is rejected instead of queueing.
+    /// arrives when every slot is taken waits for one.
     async fn verify_provekit(
         &self,
         proof: &WhirR1CSProof,
         public_inputs: QueryPublicInputs,
     ) -> Result<(), QueryProofError> {
-        let Ok(slot) = Arc::clone(&self.provekit_slots).try_acquire_owned() else {
-            metrics::query_proof::inc_provekit_overloaded();
-            return Err(QueryProofError::Overloaded);
-        };
+        let slot = Arc::clone(&self.provekit_slots)
+            .acquire_owned()
+            .await
+            .context("while waiting for a `ProveKit` verification slot")?;
         let proof = OprfQueryProof {
             proof: proof.clone(),
             q: public_inputs.blinded_query,
@@ -171,9 +171,6 @@ pub(super) struct QueryPublicInputs {
 pub(crate) enum QueryProofError {
     #[error("Could not verify query proof")]
     Invalid,
-    /// The request was not verified.
-    #[error("Every ProveKit verification slot is taken")]
-    Overloaded,
     /// A verification failed to complete.
     #[error("Internal error: {0:?}")]
     Internal(#[from] eyre::Report),
@@ -183,7 +180,6 @@ impl From<&QueryProofError> for WorldIdRequestAuthError {
     fn from(value: &QueryProofError) -> Self {
         match value {
             QueryProofError::Invalid => Self::InvalidQueryProof,
-            QueryProofError::Overloaded => Self::Overloaded,
             QueryProofError::Internal(_) => Self::Internal,
         }
     }
@@ -199,7 +195,6 @@ mod tests {
     fn errors_map_to_their_close_codes() {
         let close_codes = [
             (QueryProofError::Invalid, error_codes::INVALID_QUERY_PROOF),
-            (QueryProofError::Overloaded, error_codes::OVERLOADED),
             (
                 QueryProofError::Internal(eyre::eyre!("verification did not complete")),
                 error_codes::INTERNAL,

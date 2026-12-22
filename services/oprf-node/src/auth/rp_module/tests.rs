@@ -1811,24 +1811,25 @@ async fn test_uniqueness_v2_tampered_action() -> eyre::Result<()> {
     Ok(())
 }
 
-/// A V2 request that arrives while every `ProveKit` verification slot is taken is rejected without
-/// consuming its nonce, so it succeeds once a slot is free.
+/// A V2 request that arrives while every `ProveKit` verification slot is taken waits for one and
+/// is then accepted.
 #[tokio::test]
-async fn test_session_v2_overloaded() -> eyre::Result<()> {
+async fn test_session_v2_waits_for_a_verification_slot() -> eyre::Result<()> {
     let mut setup = RpModuleTestSetupV2::new(RpModuleTestSetup::new_session().await?)?;
     let slots = Arc::new(Semaphore::new(0));
     Arc::get_mut(&mut setup.request_authenticator.0)
         .expect("the test holds the only reference")
         .query_proof_verifier
         .provekit_slots = Arc::clone(&slots);
-    let auth_error = setup
-        .request_authenticator
-        .authenticate(&setup.request)
+    let mut authentication =
+        std::pin::pin!(setup.request_authenticator.authenticate(&setup.request));
+    tokio::time::timeout(Duration::from_millis(200), &mut authentication)
         .await
-        .expect_err("should fail");
-    assert_eq!(auth_error.code(), error_codes::OVERLOADED);
+        .expect_err("should wait while no slot is free");
     slots.add_permits(1);
-    setup.assert_auth_ok().await
+    let oprf_key_id = authentication.await?;
+    assert_eq!(setup.setup.rp_fixture.oprf_key_id, oprf_key_id);
+    Ok(())
 }
 
 /// Reject a valid proof generated for a different blinded query.

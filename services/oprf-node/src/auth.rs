@@ -26,18 +26,17 @@ pub(crate) mod schema_issuer_registry_watcher;
 
 /// Maps an auth-module error to its [`WorldIdRequestAuthError`] and logs it:
 /// `error!` for internal errors, `warn!` (with `auth_error=true`) for
-/// client-attributable auth failures. Requests shed while overloaded are only counted, as
-/// logging each would add load.
+/// client-attributable auth failures.
 pub(crate) fn auth_module_error<E>(err: E, module: &str) -> WorldIdRequestAuthError
 where
     E: std::fmt::Debug + std::fmt::Display,
     for<'a> WorldIdRequestAuthError: From<&'a E>,
 {
     let mapped = WorldIdRequestAuthError::from(&err);
-    match mapped {
-        WorldIdRequestAuthError::Internal => tracing::error!(?err, "Internal error in {module}"),
-        WorldIdRequestAuthError::Overloaded => {}
-        _ => tracing::warn!(auth_error = true, ?err, "Error in {module}: {err}"),
+    if matches!(mapped, WorldIdRequestAuthError::Internal) {
+        tracing::error!(?err, "Internal error in {module}");
+    } else {
+        tracing::warn!(auth_error = true, ?err, "Error in {module}: {err}");
     }
     mapped
 }

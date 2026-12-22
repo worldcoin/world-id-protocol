@@ -70,8 +70,8 @@ pub struct WorldOprfNodeConfig {
     #[serde(default = "WorldOprfNodeConfig::default_wip101_gas_limit")]
     pub wip101_gas_limit: NonZeroU64,
     /// How many `ProveKit` query proofs of V2 requests may be verified at once, each on its own
-    /// blocking thread. Defaults to the available CPUs; a V2 request beyond it is rejected as
-    /// overloaded instead of queueing. Keep it well below 512, the size of the blocking thread pool.
+    /// blocking thread. Defaults to the available CPUs; a V2 request beyond it waits for a free
+    /// slot. Keep it well below 512, the size of the blocking thread pool.
     #[serde(default)]
     pub max_concurrent_provekit_verifications: Option<NonZeroUsize>,
     /// Whether the node serves the V2 routes, whose only query proof is of the unaudited
