@@ -91,4 +91,4 @@ rand = { workspace = true }
 eyre = { workspace = true }
 rustls = { workspace = true }
 world-id-flamingo = { workspace = true }
-world-id-proof = { workspace = true }
+world-id-proof = { workspace = true, features = ["embed-oprf-query-prover"] }

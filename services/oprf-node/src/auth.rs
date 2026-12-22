@@ -9,18 +9,17 @@
 //! - [`merkle_watcher`] – validates and caches merkle roots from the `WorldIDRegistry`.
 //! - [`nonce_history`] – keeps track of RP nonces in a node-local cache to
 //!   detect replays already seen by this process
+//! - [`query_proof`] – verifies the query proofs of requests.
 //! - [`rp_registry_watcher`] – validates and caches registered RPs from the `RpRegistry`.
 //! - [`schema_issuer_registry_watcher`] – validates and caches registered Credential Schema Issuers.
 //! - [`rp_module`] – unified implementation for session and uniqueness OPRF authentication.
 
-use ark_bn254::Bn254;
-use ark_groth16::PreparedVerifyingKey;
-use taceo_oprf::types::OprfKeyId;
-use world_id_primitives::{TREE_DEPTH, oprf::WorldIdRequestAuthError};
+use world_id_primitives::oprf::WorldIdRequestAuthError;
 
 pub(crate) mod credential_blinding_factor;
 pub(crate) mod merkle_watcher;
 pub(crate) mod nonce_history;
+pub(crate) mod query_proof;
 pub(crate) mod rp_module;
 pub(crate) mod rp_registry_watcher;
 pub(crate) mod schema_issuer_registry_watcher;
@@ -42,41 +41,16 @@ where
     mapped
 }
 
-pub(crate) fn verify_query_proof(
-    vk: &PreparedVerifyingKey<Bn254>,
-    proof: &ark_groth16::Proof<Bn254>,
-    blinded_query: ark_babyjubjub::EdwardsAffine,
-    merkle_root: ark_babyjubjub::Fq,
-    oprf_key_id: OprfKeyId,
-    action: ark_babyjubjub::Fq,
-    nonce: ark_babyjubjub::Fq,
-) -> bool {
-    tracing::trace!("verifying user proof...");
-    let public = [
-        blinded_query.x,
-        blinded_query.y,
-        merkle_root,
-        ark_babyjubjub::Fq::from(TREE_DEPTH as u64),
-        oprf_key_id.into(),
-        action,
-        nonce,
-    ];
-    ark_groth16::Groth16::<Bn254>::verify_proof(vk, proof, &public)
-        .expect("We expect that we loaded the correct key")
-}
-
 #[cfg(test)]
 mod tests {
-    use std::{sync::Arc, time::Duration};
+    use std::{num::NonZeroUsize, sync::OnceLock, time::Duration};
 
     use alloy::{
         node_bindings::AnvilInstance,
         primitives::{Address, U256},
         signers::local::LocalSigner,
     };
-    use ark_bn254::Bn254;
     use ark_serialize::CanonicalSerialize;
-    use circom_types::groth16::VerificationKey;
     use eddsa_babyjubjub::EdDSAPrivateKey;
     use rand::Rng;
     use secrecy::ExposeSecret as _;
@@ -86,7 +60,15 @@ mod tests {
         AuthenticatorPublicKeySet, FieldElement, Signer, TREE_DEPTH, merkle::MerkleInclusionProof,
     };
     use world_id_proof::{
-        circuit_inputs::QueryProofCircuitInput, oprf_query_proof::check_query_input_validity,
+        CircomGroth16Material, WhirR1CSProof,
+        artifacts::{
+            ZkArtifactSourceExt as _,
+            cached::CachedZkArtifactSource,
+            embedded::{EmbeddedZkArtifacts, zkeys},
+        },
+        circuit_inputs::QueryProofCircuitInput,
+        noir_oprf_query_proof::generate_oprf_query_proof,
+        oprf_query_proof::check_query_input_validity,
     };
     use world_id_test_utils::{
         anvil::TestAnvil,
@@ -95,14 +77,28 @@ mod tests {
     };
 
     use crate::{
-        QUERY_VERIFICATION_KEY,
         auth::{
-            merkle_watcher::MerkleWatcher, nonce_history::NonceHistory,
-            rp_module::RpModuleAuthArgs, rp_registry_watcher::RpRegistryWatcher,
+            merkle_watcher::MerkleWatcher,
+            nonce_history::NonceHistory,
+            query_proof::{Groth16QueryProof, QueryProofVerifier},
+            rp_module::RpModuleAuthArgs,
+            rp_registry_watcher::RpRegistryWatcher,
             schema_issuer_registry_watcher::SchemaIssuerRegistryWatcher,
         },
         config::{BillingContractConfig, WatcherCacheConfig},
     };
+
+    /// The query proof verifier of the node, loaded once per test process, with enough
+    /// `ProveKit` verification slots for all tests that run in parallel.
+    pub(crate) fn query_proof_verifier() -> QueryProofVerifier {
+        static VERIFIER: OnceLock<QueryProofVerifier> = OnceLock::new();
+        VERIFIER
+            .get_or_init(|| {
+                QueryProofVerifier::load_embedded(NonZeroUsize::new(64))
+                    .expect("can load verifiers")
+            })
+            .clone()
+    }
 
     /// The chain of the Billing Contract test nodes accept billing queries for.
     pub(crate) const TEST_BILLING_CHAIN_ID: u64 = 480;
@@ -246,6 +242,118 @@ mod tests {
                 signer,
             })
         }
+
+        /// Generates a valid Groth16 query proof and blinds the query, for a V1 request.
+        ///
+        /// `action` is the action field element (zero for credential blinding factor,
+        /// a valid session/nullifier action for other modules).
+        /// `query_origin_id` is the RP ID or issuer schema ID as a [`FieldElement`].
+        pub(crate) fn generate_query_proof(
+            &self,
+            action: FieldElement,
+            query_origin_id: FieldElement,
+        ) -> eyre::Result<QueryProofBundle> {
+            let (input, blinded_query) = self.query_proof_input(action, query_origin_id)?;
+            Ok(QueryProofBundle {
+                proof: generate_groth16_query_proof(&input)?,
+                blinded_query,
+                nonce: self.rp_fixture.nonce,
+            })
+        }
+
+        /// Generates a `ProveKit` query proof over the same blinded query, for a V2 request.
+        pub(crate) fn generate_provekit_query_proof(
+            &self,
+            action: FieldElement,
+            query_origin_id: FieldElement,
+        ) -> eyre::Result<ProveKitQueryProof> {
+            let (input, blinded_query) = self.query_proof_input(action, query_origin_id)?;
+            Ok(ProveKitQueryProof {
+                proof: generate_oprf_query_proof(input, test_artifacts())?.proof,
+                blinded_query,
+            })
+        }
+
+        /// The circuit input of the query and the blinded query it proves.
+        fn query_proof_input(
+            &self,
+            action: FieldElement,
+            query_origin_id: FieldElement,
+        ) -> eyre::Result<(
+            QueryProofCircuitInput<TREE_DEPTH>,
+            ark_babyjubjub::EdwardsAffine,
+        )> {
+            let query_blinding_factor = BlindingFactor::rand(&mut rand::thread_rng());
+
+            let query_hash = world_id_primitives::authenticator::oprf_query_digest(
+                self.merkle_inclusion_proof.leaf_index,
+                action,
+                query_origin_id,
+            );
+            let signature = self
+                .signer
+                .offchain_signer_private_key()
+                .expose_secret()
+                .sign(*query_hash);
+
+            let siblings: [ark_babyjubjub::Fq; TREE_DEPTH] =
+                self.merkle_inclusion_proof.siblings.map(|s| *s);
+
+            let query_proof_input = QueryProofCircuitInput::<TREE_DEPTH> {
+                pk: self.key_set.as_affine_array(),
+                pk_index: self.key_index.into(),
+                s: signature.s,
+                r: signature.r,
+                merkle_root: *self.merkle_inclusion_proof.root,
+                depth: ark_babyjubjub::Fq::from(TREE_DEPTH as u64),
+                mt_index: self.merkle_inclusion_proof.leaf_index.into(),
+                siblings,
+                beta: query_blinding_factor.beta(),
+                rp_id: *query_origin_id,
+                action: *action,
+                nonce: self.rp_fixture.nonce,
+            };
+            let _affine = check_query_input_validity(&query_proof_input)?;
+
+            let blinded_request =
+                taceo_oprf::core::oprf::client::blind_query(*query_hash, query_blinding_factor);
+
+            Ok((query_proof_input, blinded_request.blinded_query()))
+        }
+    }
+
+    fn generate_groth16_query_proof(
+        input: &QueryProofCircuitInput<TREE_DEPTH>,
+    ) -> eyre::Result<Groth16QueryProof> {
+        let (proof, _) = groth16_query_material().generate_proof(input, &mut rand::thread_rng())?;
+        Ok(Groth16QueryProof::from(proof))
+    }
+
+    /// Parsing the embedded zkey is expensive, so it happens once per test process.
+    fn groth16_query_material() -> &'static CircomGroth16Material {
+        static QUERY_MATERIAL: OnceLock<CircomGroth16Material> = OnceLock::new();
+        QUERY_MATERIAL
+            .get_or_init(|| zkeys::load_embedded_query_material().expect("Can load query material"))
+    }
+
+    /// The artifacts test clients prove with, loaded once per test process.
+    fn test_artifacts() -> &'static CachedZkArtifactSource {
+        static ARTIFACTS: OnceLock<CachedZkArtifactSource> = OnceLock::new();
+        ARTIFACTS.get_or_init(|| EmbeddedZkArtifacts.cached())
+    }
+
+    /// Result of [`OprfRequestAuthTestSetup::generate_query_proof`], containing all
+    /// outputs needed to construct an [`taceo_oprf::types::api::OprfRequest`].
+    pub(crate) struct QueryProofBundle {
+        pub(crate) proof: Groth16QueryProof,
+        pub(crate) blinded_query: ark_babyjubjub::EdwardsAffine,
+        pub(crate) nonce: ark_babyjubjub::Fq,
+    }
+
+    /// Result of [`OprfRequestAuthTestSetup::generate_provekit_query_proof`].
+    pub(crate) struct ProveKitQueryProof {
+        pub(crate) proof: WhirR1CSProof,
+        pub(crate) blinded_query: ark_babyjubjub::EdwardsAffine,
     }
 
     /// Common service-level infrastructure shared across auth module tests.
@@ -315,8 +423,6 @@ mod tests {
         }
 
         pub(crate) fn rp_module_args(&self) -> RpModuleAuthArgs {
-            let vk: VerificationKey<Bn254> =
-                serde_json::from_str(QUERY_VERIFICATION_KEY).expect("can deserialize embedded vk");
             RpModuleAuthArgs {
                 merkle_watcher: self.merkle_watcher.clone(),
                 rp_registry_watcher: self.rp_registry_watcher.clone(),
@@ -326,89 +432,12 @@ mod tests {
                 timeout_external_eth_call: self.timeout_external_eth_call,
                 wip101_gas_limit: crate::config::WorldOprfNodeConfig::default_wip101_gas_limit(),
                 rpc_provider: self.http_rpc_provider.clone(),
-                query_vk: Arc::new(ark_groth16::prepare_verifying_key(&vk.into())),
+                query_proof_verifier: query_proof_verifier(),
                 billing: Some(BillingContractConfig::new(
                     TEST_BILLING_CHAIN_ID,
                     TEST_BILLING_CONTRACT,
                 )),
             }
         }
-
-        /// Generates a valid ZK query proof and blinds the query for use in OPRF
-        /// request construction.
-        ///
-        /// `action` is the action field element (zero for credential blinding factor,
-        /// a valid session/nullifier action for other modules).
-        /// `query_origin_id` is the RP ID or issuer schema ID as a [`FieldElement`].
-        pub(crate) fn generate_query_proof(
-            &self,
-            action: FieldElement,
-            query_origin_id: FieldElement,
-        ) -> eyre::Result<QueryProofBundle> {
-            // Parsing the embedded zkey is expensive; do it once per test process.
-            static QUERY_MATERIAL: std::sync::OnceLock<world_id_proof::CircomGroth16Material> =
-                std::sync::OnceLock::new();
-
-            let mut rng = rand::thread_rng();
-
-            let query_material = QUERY_MATERIAL.get_or_init(|| {
-                world_id_proof::artifacts::embedded::zkeys::load_embedded_query_material()
-                    .expect("Can load query material")
-            });
-
-            let query_blinding_factor = BlindingFactor::rand(&mut rng);
-
-            let query_hash = world_id_primitives::authenticator::oprf_query_digest(
-                self.setup.merkle_inclusion_proof.leaf_index,
-                action,
-                query_origin_id,
-            );
-            let signature = self
-                .setup
-                .signer
-                .offchain_signer_private_key()
-                .expose_secret()
-                .sign(*query_hash);
-
-            let siblings: [ark_babyjubjub::Fq; TREE_DEPTH] =
-                self.setup.merkle_inclusion_proof.siblings.map(|s| *s);
-
-            let query_proof_input = QueryProofCircuitInput::<TREE_DEPTH> {
-                pk: self.setup.key_set.as_affine_array(),
-                pk_index: self.setup.key_index.into(),
-                s: signature.s,
-                r: signature.r,
-                merkle_root: *self.setup.merkle_inclusion_proof.root,
-                depth: ark_babyjubjub::Fq::from(TREE_DEPTH as u64),
-                mt_index: self.setup.merkle_inclusion_proof.leaf_index.into(),
-                siblings,
-                beta: query_blinding_factor.beta(),
-                rp_id: *query_origin_id,
-                action: *action,
-                nonce: self.setup.rp_fixture.nonce,
-            };
-            let _affine = check_query_input_validity(&query_proof_input)?;
-
-            let (proof, public_inputs) =
-                query_material.generate_proof(&query_proof_input, &mut rng)?;
-            query_material.verify_proof(&proof, &public_inputs)?;
-
-            let blinded_request =
-                taceo_oprf::core::oprf::client::blind_query(*query_hash, query_blinding_factor);
-
-            Ok(QueryProofBundle {
-                proof: proof.into(),
-                blinded_query: blinded_request.blinded_query(),
-                nonce: self.setup.rp_fixture.nonce,
-            })
-        }
-    }
-
-    /// Result of [`AuthModulesTestSetup::generate_query_proof`], containing all
-    /// outputs needed to construct an [`taceo_oprf::types::api::OprfRequest`].
-    pub(crate) struct QueryProofBundle {
-        pub(crate) proof: circom_types::groth16::Proof<ark_bn254::Bn254>,
-        pub(crate) blinded_query: ark_babyjubjub::EdwardsAffine,
-        pub(crate) nonce: ark_babyjubjub::Fq,
     }
 }

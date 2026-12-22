@@ -77,12 +77,11 @@ pub enum OprfModule {
     CredentialBlindingFactor,
     /// Oprf module for generating internal nullifiers for sessions proofs and the `session_id_r_seed`
     Session,
-    /// [`Self::Nullifier`], authenticated with a [`NullifierOprfRequestAuthV2`].
-    NullifierV2,
+    /// The RP-authorized queries of [`Self::Nullifier`] and [`Self::Session`], authenticated with an
+    /// [`RpOprfRequestAuthV2`].
+    RpV2,
     /// [`Self::CredentialBlindingFactor`], authenticated with a V2 auth.
     CredentialBlindingFactorV2,
-    /// [`Self::Session`], authenticated with a [`SessionOprfRequestAuthV2`].
-    SessionV2,
 }
 
 /// Additional data needed to reconstruct the message covered by an RP signature.
@@ -147,9 +146,10 @@ impl std::fmt::Display for OprfModule {
             Self::Nullifier => write!(f, "nullifier"),
             Self::CredentialBlindingFactor => write!(f, "credential_blinding_factor"),
             Self::Session => write!(f, "session"),
-            Self::NullifierV2 => write!(f, "nullifier_v2"),
-            Self::CredentialBlindingFactorV2 => write!(f, "credential_blinding_factor_v2"),
-            Self::SessionV2 => write!(f, "session_v2"),
+            Self::RpV2 => write!(f, "rp_v2"),
+            Self::CredentialBlindingFactorV2 => {
+                write!(f, "credential_blinding_factor_v2")
+            }
         }
     }
 }
@@ -219,14 +219,13 @@ pub struct CredentialBlindingFactorOprfRequestAuthV1 {
     pub issuer_schema_id: u64,
 }
 
-/// OPRF nullifier request auth with a Groth16 and a ProveKit query proof over the same inputs.
+/// OPRF request auth of an RP-authorized query with a ProveKit query proof.
 #[derive(Clone, Serialize, Deserialize)]
-pub struct NullifierOprfRequestAuthV2 {
-    /// The Groth16 query proof.
-    pub groth16_proof: Proof<Bn254>,
+pub struct RpOprfRequestAuthV2 {
     /// The ProveKit (Noir) query proof.
-    pub provekit_proof: provekit_common::WhirR1CSProof,
-    /// The action
+    pub proof: provekit_common::WhirR1CSProof,
+    /// The OPRF action, a public input of the query proof. See [`RpQuery`] for what it is for
+    /// each query.
     #[serde(with = "ark_serde_compat::field")]
     pub action: ark_babyjubjub::Fq,
     /// The nonce
@@ -242,45 +241,39 @@ pub struct NullifierOprfRequestAuthV2 {
     /// The `rp_id`
     pub rp_id: RpId,
     /// How the RP authorized the request.
-    pub rp_auth: RpAuthV2,
-    /// The RP-signed action and scope of a WIP-107 billing query, whose action is the unsigned `billingAction`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing: Option<BillingVerification>,
+    pub rp_auth: RpAuth,
+    /// What the query is for.
+    pub query: RpQuery,
 }
 
-/// OPRF session request auth with a Groth16 and a ProveKit query proof over the same inputs.
-#[derive(Clone, Serialize, Deserialize)]
-pub struct SessionOprfRequestAuthV2 {
-    /// The Groth16 query proof.
-    pub groth16_proof: Proof<Bn254>,
-    /// The ProveKit (Noir) query proof.
-    pub provekit_proof: provekit_common::WhirR1CSProof,
-    /// The session action or session seed.
-    #[serde(with = "ark_serde_compat::field")]
-    pub action: ark_babyjubjub::Fq,
-    /// The nonce
-    #[serde(with = "ark_serde_compat::field")]
-    pub nonce: ark_babyjubjub::Fq,
-    /// The Merkle root associated with this request.
-    #[serde(with = "ark_serde_compat::field")]
-    pub merkle_root: ark_babyjubjub::Fq,
-    /// The current time stamp (unix secs)
-    pub created_at: u64,
-    /// Expiration timestamp of the request (unix secs)
-    pub expires_at: u64,
-    /// The `rp_id`
-    pub rp_id: RpId,
-    /// How the RP authorized the request.
-    pub rp_auth: RpAuthV2,
-    /// The action the RP signed, on session-seed queries of uniqueness and embedding similarity requests.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub signed_action: Option<SessionSignedAction>,
+/// What an RP-authorized query is for, and the RP data it carries beyond the shared fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RpQuery {
+    /// A uniqueness nullifier, for the action (MSB `0x00`) the RP signed.
+    Uniqueness,
+    /// A session seed (action MSB `0x01`) or the internal nullifier of a session proof (action
+    /// MSB `0x02`).
+    Session {
+        /// The action the RP signed, on session-seed queries of uniqueness and embedding
+        /// similarity requests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signed_action: Option<SessionSignedAction>,
+    },
+    /// A WIP-107 billing query (WIP-107 §4.5). Its action is the `billingAction` of `scope`, which
+    /// the RP does not sign.
+    Billing {
+        /// The RP-signed action of the Proof of Embedding Similarity request (MSB `0x03`).
+        signed_action: FieldElement,
+        /// The billing context whose `billingAction` the query is for.
+        scope: BillingContext,
+    },
 }
 
-/// How the RP authorized a V2 nullifier or session request.
+/// How the RP authorized an [`RpOprfRequestAuthV2`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum RpAuthV2 {
+pub enum RpAuth {
     /// An EOA-backed RP's signature on the request, see `compute_rp_signature_msg`.
     Eoa {
         /// The RP's signature.
@@ -294,15 +287,6 @@ pub enum RpAuthV2 {
     },
 }
 
-/// The RP-signed action and scope of a WIP-107 billing query (WIP-107 §4.5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BillingVerification {
-    /// The RP-signed action of the Proof of Embedding Similarity request (MSB `0x03`).
-    pub action: FieldElement,
-    /// The billing context whose `billingAction` the query is for.
-    pub scope: BillingContext,
-}
-
 /// The action an RP signed on a session-seed query, whose OPRF action is the session seed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -313,13 +297,11 @@ pub enum SessionSignedAction {
     EmbeddingSimilarity(FieldElement),
 }
 
-/// OPRF credential blinding factor request auth with a Groth16 and a ProveKit query proof.
+/// OPRF credential blinding factor request auth with a ProveKit query proof.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct CredentialBlindingFactorOprfRequestAuthV2 {
-    /// The Groth16 query proof.
-    pub groth16_proof: Proof<Bn254>,
     /// The ProveKit (Noir) query proof.
-    pub provekit_proof: provekit_common::WhirR1CSProof,
+    pub proof: provekit_common::WhirR1CSProof,
     /// The action
     #[serde(with = "ark_serde_compat::field")]
     pub action: ark_babyjubjub::Fq,
@@ -939,12 +921,11 @@ mod tests {
                 "credential_blinding_factor",
             ),
             (OprfModule::Session, "session"),
-            (OprfModule::NullifierV2, "nullifier_v2"),
+            (OprfModule::RpV2, "rp_v2"),
             (
                 OprfModule::CredentialBlindingFactorV2,
                 "credential_blinding_factor_v2",
             ),
-            (OprfModule::SessionV2, "session_v2"),
         ];
         for (module, route) in routes {
             assert_eq!(module.to_string(), route);
@@ -1104,55 +1085,81 @@ mod tests {
             .expect("valid test proof")
     }
 
-    fn test_auth_v2() -> NullifierOprfRequestAuthV2 {
-        let v1 = test_auth(None);
-        NullifierOprfRequestAuthV2 {
-            groth16_proof: v1.proof,
-            provekit_proof: test_provekit_proof(),
-            action: v1.action,
-            nonce: v1.nonce,
-            merkle_root: v1.merkle_root,
-            created_at: v1.created_at,
-            expires_at: v1.expires_at,
-            rp_id: v1.rp_id,
-            rp_auth: RpAuthV2::Wip101 {
-                data: Bytes::from(vec![9, 9]),
-            },
-            billing: Some(BillingVerification {
-                action: FieldElement::from(7u64),
-                scope: billing_verification_scope(),
-            }),
+    fn test_eoa_auth() -> RpAuth {
+        RpAuth::Eoa {
+            signature: alloy_primitives::Signature::new(U256::from(1u64), U256::from(2u64), false),
         }
     }
 
-    fn test_session_auth_v2() -> SessionOprfRequestAuthV2 {
+    fn test_rp_auth_v2(rp_auth: RpAuth, query: RpQuery) -> RpOprfRequestAuthV2 {
         let v1 = test_auth(None);
-        SessionOprfRequestAuthV2 {
-            groth16_proof: v1.proof,
-            provekit_proof: test_provekit_proof(),
+        RpOprfRequestAuthV2 {
+            proof: test_provekit_proof(),
             action: v1.action,
             nonce: v1.nonce,
             merkle_root: v1.merkle_root,
             created_at: v1.created_at,
             expires_at: v1.expires_at,
             rp_id: v1.rp_id,
-            rp_auth: RpAuthV2::Eoa {
-                signature: alloy_primitives::Signature::new(
-                    U256::from(1u64),
-                    U256::from(2u64),
-                    false,
-                ),
-            },
-            signed_action: Some(SessionSignedAction::EmbeddingSimilarity(
-                FieldElement::from(7u64),
-            )),
+            rp_auth,
+            query,
         }
+    }
+
+    fn test_billing_query() -> RpQuery {
+        RpQuery::Billing {
+            signed_action: FieldElement::from(7u64),
+            scope: billing_verification_scope(),
+        }
+    }
+
+    /// Every query an [`RpOprfRequestAuthV2`] can carry, with its JSON encoding.
+    fn test_queries() -> [(RpQuery, serde_json::Value); 5] {
+        const SEVEN: &str = "0x0000000000000000000000000000000000000000000000000000000000000007";
+        [
+            (RpQuery::Uniqueness, serde_json::json!("uniqueness")),
+            (
+                RpQuery::Session {
+                    signed_action: None,
+                },
+                serde_json::json!({ "session": {} }),
+            ),
+            (
+                RpQuery::Session {
+                    signed_action: Some(SessionSignedAction::Uniqueness(FieldElement::from(7u64))),
+                },
+                serde_json::json!({ "session": { "signed_action": { "uniqueness": SEVEN } } }),
+            ),
+            (
+                RpQuery::Session {
+                    signed_action: Some(SessionSignedAction::EmbeddingSimilarity(
+                        FieldElement::from(7u64),
+                    )),
+                },
+                serde_json::json!({
+                    "session": { "signed_action": { "embedding_similarity": SEVEN } }
+                }),
+            ),
+            (
+                test_billing_query(),
+                serde_json::json!({
+                    "billing": {
+                        "signed_action": SEVEN,
+                        "scope": {
+                            "chain_id": "0x1e0",
+                            "billing_contract": "0x1111111111111111111111111111111111111111",
+                            "rp_id": "rp_0000000000000006",
+                            "period_start": 1_793_534_400,
+                        },
+                    }
+                }),
+            ),
+        ]
     }
 
     fn test_blinding_auth_v2() -> CredentialBlindingFactorOprfRequestAuthV2 {
         CredentialBlindingFactorOprfRequestAuthV2 {
-            groth16_proof: test_proof(),
-            provekit_proof: test_provekit_proof(),
+            proof: test_provekit_proof(),
             action: ark_babyjubjub::Fq::from(0u64),
             nonce: ark_babyjubjub::Fq::from(0u64),
             merkle_root: ark_babyjubjub::Fq::from(3u64),
@@ -1166,48 +1173,104 @@ mod tests {
         bytes
     }
 
+    fn assert_rejected_in_json_and_cbor<T: serde::de::DeserializeOwned>(
+        payload: &serde_json::Value,
+    ) {
+        assert!(
+            serde_json::from_value::<T>(payload.clone()).is_err(),
+            "accepted from JSON: {payload}"
+        );
+        assert!(
+            ciborium::from_reader::<T, _>(cbor(payload).as_slice()).is_err(),
+            "accepted from CBOR: {payload}"
+        );
+    }
+
     #[test]
-    fn auth_v2_roundtrips_in_json_and_cbor() {
-        let auth = test_auth_v2();
-        let json: NullifierOprfRequestAuthV2 =
-            serde_json::from_str(&serde_json::to_string(&auth).unwrap()).unwrap();
-        let from_cbor: NullifierOprfRequestAuthV2 =
-            ciborium::from_reader(cbor(&auth).as_slice()).unwrap();
-        for parsed in [json, from_cbor] {
-            assert_eq!(parsed.groth16_proof, auth.groth16_proof);
-            assert_eq!(parsed.provekit_proof, auth.provekit_proof);
-            assert_eq!(parsed.action, auth.action);
-            assert_eq!(parsed.nonce, auth.nonce);
-            assert_eq!(parsed.merkle_root, auth.merkle_root);
-            assert_eq!(parsed.created_at, auth.created_at);
-            assert_eq!(parsed.expires_at, auth.expires_at);
-            assert_eq!(parsed.rp_id, auth.rp_id);
-            assert_eq!(parsed.rp_auth, auth.rp_auth);
-            assert_eq!(parsed.billing, auth.billing);
-        }
+    fn rp_auth_v2_roundtrips_every_query_in_json_and_cbor() {
+        let rp_auths = [
+            test_eoa_auth(),
+            RpAuth::Wip101 {
+                data: Bytes::from(vec![9, 9]),
+            },
+            RpAuth::Wip101 { data: Bytes::new() },
+        ];
+        for (query, query_json) in test_queries() {
+            for rp_auth in &rp_auths {
+                let auth = test_rp_auth_v2(rp_auth.clone(), query);
+                let json = serde_json::to_value(&auth).unwrap();
+                assert_eq!(json["query"], query_json);
 
-        let auth = test_session_auth_v2();
-        let json: SessionOprfRequestAuthV2 =
-            serde_json::from_str(&serde_json::to_string(&auth).unwrap()).unwrap();
-        let from_cbor: SessionOprfRequestAuthV2 =
-            ciborium::from_reader(cbor(&auth).as_slice()).unwrap();
-        for parsed in [json, from_cbor] {
-            assert_eq!(parsed.groth16_proof, auth.groth16_proof);
-            assert_eq!(parsed.provekit_proof, auth.provekit_proof);
-            assert_eq!(parsed.action, auth.action);
-            assert_eq!(parsed.rp_id, auth.rp_id);
-            assert_eq!(parsed.rp_auth, auth.rp_auth);
-            assert_eq!(parsed.signed_action, auth.signed_action);
+                let from_json: RpOprfRequestAuthV2 = serde_json::from_value(json).unwrap();
+                let from_cbor: RpOprfRequestAuthV2 =
+                    ciborium::from_reader(cbor(&auth).as_slice()).unwrap();
+                for parsed in [from_json, from_cbor] {
+                    assert_eq!(parsed.proof, auth.proof);
+                    assert_eq!(parsed.action, auth.action);
+                    assert_eq!(parsed.nonce, auth.nonce);
+                    assert_eq!(parsed.merkle_root, auth.merkle_root);
+                    assert_eq!(parsed.created_at, auth.created_at);
+                    assert_eq!(parsed.expires_at, auth.expires_at);
+                    assert_eq!(parsed.rp_id, auth.rp_id);
+                    assert_eq!(parsed.rp_auth, auth.rp_auth);
+                    assert_eq!(parsed.query, auth.query);
+                }
+            }
         }
+    }
 
+    /// A V2 auth must say what the query is for and carry a ProveKit proof; a V1 payload,
+    /// whose proof is Groth16, is not one.
+    #[test]
+    fn rp_auth_v2_rejects_incomplete_and_v1_payloads() {
+        let full =
+            serde_json::to_value(test_rp_auth_v2(test_eoa_auth(), test_billing_query())).unwrap();
+        let without = |path: &[&str]| {
+            let mut payload = full.clone();
+            let (field, parents) = path.split_last().unwrap();
+            let mut object = &mut payload;
+            for parent in parents {
+                object = &mut object[*parent];
+            }
+            object.as_object_mut().unwrap().remove(*field).unwrap();
+            payload
+        };
+        let with = |field: &str, value: serde_json::Value| {
+            let mut payload = full.clone();
+            payload[field] = value;
+            payload
+        };
+        let rejected = [
+            without(&["query"]),
+            without(&["proof"]),
+            without(&["rp_auth"]),
+            without(&["query", "billing", "signed_action"]),
+            without(&["query", "billing", "scope"]),
+            with("query", serde_json::json!("billing")),
+            with("query", serde_json::json!("nullifier")),
+            with(
+                "query",
+                serde_json::json!({ "uniqueness": {}, "session": {} }),
+            ),
+            with("rp_auth", serde_json::json!({ "eoa": {}, "wip101": {} })),
+            with("proof", serde_json::to_value(test_proof()).unwrap()),
+            serde_json::to_value(test_auth(None)).unwrap(),
+            serde_json::to_value(test_auth(Some(billing_verification()))).unwrap(),
+        ];
+        for payload in rejected {
+            assert_rejected_in_json_and_cbor::<RpOprfRequestAuthV2>(&payload);
+        }
+    }
+
+    #[test]
+    fn blinding_auth_v2_roundtrips_in_json_and_cbor() {
         let auth = test_blinding_auth_v2();
         let json: CredentialBlindingFactorOprfRequestAuthV2 =
             serde_json::from_str(&serde_json::to_string(&auth).unwrap()).unwrap();
         let from_cbor: CredentialBlindingFactorOprfRequestAuthV2 =
             ciborium::from_reader(cbor(&auth).as_slice()).unwrap();
         for parsed in [json, from_cbor] {
-            assert_eq!(parsed.groth16_proof, auth.groth16_proof);
-            assert_eq!(parsed.provekit_proof, auth.provekit_proof);
+            assert_eq!(parsed.proof, auth.proof);
             assert_eq!(parsed.action, auth.action);
             assert_eq!(parsed.nonce, auth.nonce);
             assert_eq!(parsed.merkle_root, auth.merkle_root);
@@ -1215,48 +1278,15 @@ mod tests {
         }
     }
 
-    /// A V2 auth must carry both proofs; a V1 payload is not a V2 one.
     #[test]
-    fn auth_v2_rejects_a_missing_proof_and_v1_payloads() {
-        let full = serde_json::to_value(test_auth_v2()).unwrap();
-        let mut payloads = Vec::new();
-        for missing in ["groth16_proof", "provekit_proof"] {
-            let mut payload = full.clone();
-            payload.as_object_mut().unwrap().remove(missing);
-            payloads.push(payload);
-        }
-        payloads.push(serde_json::to_value(test_auth(None)).unwrap());
-        let mut payload = full.clone();
-        payload.as_object_mut().unwrap().remove("rp_auth");
-        payloads.push(payload);
-        let mut payload = full;
-        payload["rp_auth"] = serde_json::json!({ "eoa": {}, "wip101": {} });
-        payloads.push(payload);
-
-        for payload in payloads {
-            assert!(serde_json::from_value::<NullifierOprfRequestAuthV2>(payload.clone()).is_err());
-            assert!(
-                ciborium::from_reader::<NullifierOprfRequestAuthV2, _>(cbor(&payload).as_slice())
-                    .is_err()
-            );
-        }
-
+    fn blinding_auth_v2_rejects_a_missing_proof_and_v1_payloads() {
         let full = serde_json::to_value(test_blinding_auth_v2()).unwrap();
-        for missing in ["groth16_proof", "provekit_proof"] {
-            let mut payload = full.clone();
-            payload.as_object_mut().unwrap().remove(missing);
-            assert!(
-                serde_json::from_value::<CredentialBlindingFactorOprfRequestAuthV2>(
-                    payload.clone()
-                )
-                .is_err()
-            );
-            assert!(
-                ciborium::from_reader::<CredentialBlindingFactorOprfRequestAuthV2, _>(
-                    cbor(&payload).as_slice()
-                )
-                .is_err()
-            );
+        let mut blinding_v1 = full.clone();
+        blinding_v1["proof"] = serde_json::to_value(test_proof()).unwrap();
+        let mut missing_proof = full;
+        missing_proof.as_object_mut().unwrap().remove("proof");
+        for payload in [missing_proof, blinding_v1] {
+            assert_rejected_in_json_and_cbor::<CredentialBlindingFactorOprfRequestAuthV2>(&payload);
         }
     }
 }

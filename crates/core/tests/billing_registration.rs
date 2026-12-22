@@ -6,7 +6,7 @@
 
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Once},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -24,7 +24,7 @@ use taceo_oprf::{
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 use world_id_core::{
-    Authenticator, AuthenticatorError, CredentialInput, EdDSAPrivateKey,
+    Authenticator, AuthenticatorError, CredentialInput, EdDSAPrivateKey, OprfQueryMode,
     artifacts::{ZkArtifactSource, ZkArtifactSourceExt as _},
     requests::{ProofRequest, ProofType, RequestItem, RequestVersion},
 };
@@ -55,6 +55,16 @@ fn zk_artifact_source() -> Arc<dyn ZkArtifactSource> {
     Arc::new(world_id_core::artifacts::embedded::EmbeddedZkArtifacts.cached())
 }
 
+/// Installs the process-wide TLS crypto provider, which the tests of this binary share.
+fn install_crypto_provider() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        rustls::crypto::aws_lc_rs::default_provider()
+            .install_default()
+            .expect("no other crypto provider is installed");
+    });
+}
+
 fn init_test_tracing() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
@@ -71,11 +81,22 @@ fn now_secs() -> u64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn e2e_billing_registration() -> Result<()> {
+    billing_registration_end_to_end(OprfQueryMode::V1).await
+}
+
+// ProveKit asserts on deserialized proofs in debug builds; the nodes run in release.
+#[cfg(not(debug_assertions))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn e2e_billing_registration_v2() -> Result<()> {
+    billing_registration_end_to_end(OprfQueryMode::V2).await
+}
+
+/// Runs the billing query, the registration proof and its relay with OPRF queries in
+/// `oprf_query_mode`.
+async fn billing_registration_end_to_end(oprf_query_mode: OprfQueryMode) -> Result<()> {
     init_test_tracing();
     let mut rng = rand::thread_rng();
-    rustls::crypto::aws_lc_rs::default_provider()
-        .install_default()
-        .unwrap();
+    install_crypto_provider();
 
     // Registries and the Billing Contract on Anvil.
     let RegistryTestContext {
@@ -246,7 +267,8 @@ async fn e2e_billing_registration() -> Result<()> {
         .unwrap(),
         zk_artifact_source(),
     )
-    .await?;
+    .await?
+    .with_oprf_query_mode(oprf_query_mode);
 
     // Issuer-signed Credential for the registration proof.
     let blinding_factor = authenticator

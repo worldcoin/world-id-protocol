@@ -1,6 +1,9 @@
 //! Configuration types and CLI/environment parsing for the OPRF node.
 
-use std::{num::NonZeroU64, time::Duration};
+use std::{
+    num::{NonZeroU64, NonZeroUsize},
+    time::Duration,
+};
 
 use alloy::primitives::Address;
 use serde::Deserialize;
@@ -66,6 +69,16 @@ pub struct WorldOprfNodeConfig {
     /// Maximum gas for each WIP-101 `verifyRpRequest` call, including calldata.
     #[serde(default = "WorldOprfNodeConfig::default_wip101_gas_limit")]
     pub wip101_gas_limit: NonZeroU64,
+    /// How many `ProveKit` query proofs of V2 requests may be verified at once, each on its own
+    /// blocking thread. Defaults to the available CPUs; a V2 request beyond it waits for a free
+    /// slot. Keep it well below 512, the size of the blocking thread pool.
+    #[serde(default)]
+    pub max_concurrent_provekit_verifications: Option<NonZeroUsize>,
+    /// Whether the node serves the V2 routes, whose only query proof is of the unaudited
+    /// Noir OPRF query circuit. Their requests take about 612 KB as CBOR and 816 KB as JSON, so
+    /// `oprf.ws_max_message_size` must admit that.
+    #[serde(default)]
+    pub v2_routes: bool,
 
     /// The WIP-107 Billing Contract whose billing queries the node accepts.
     ///
@@ -219,6 +232,8 @@ impl WorldOprfNodeConfig {
             expires_at_max_difference: Self::default_expires_at_max_difference(),
             timeout_external_eth_call: Self::default_timeout_external_eth_call(),
             wip101_gas_limit: Self::default_wip101_gas_limit(),
+            max_concurrent_provekit_verifications: None,
+            v2_routes: false,
             node_config: OprfNodeServiceConfig::with_default_values(environment, version_req),
             rp_cache_config: WatcherCacheConfig::default(),
             issuer_cache_config: WatcherCacheConfig::default(),

@@ -329,11 +329,12 @@ mod tests {
 
     /// The ProveKit proof survives CBOR and JSON and verifies from the decoded auth.
     #[test]
-    fn test_v2_requests_carry_the_provekit_proof() {
+    fn test_v2_requests_carry_the_query_proof() {
         use taceo_oprf::types::api::OprfRequest;
         use world_id_primitives::{
+            billing::BillingContext,
             oprf::{
-                CredentialBlindingFactorOprfRequestAuthV2, NullifierOprfRequestAuthV2, RpAuthV2,
+                CredentialBlindingFactorOprfRequestAuthV2, RpAuth, RpOprfRequestAuthV2, RpQuery,
             },
             rp::RpId,
         };
@@ -350,59 +351,50 @@ mod tests {
         verify_oprf_query_proof(&proof, merkle_root, rp_id, action, nonce, &artifacts)
             .expect("in-memory proof verifies");
 
-        let groth16_proof: circom_types::groth16::Proof<ark_bn254::Bn254> =
-            serde_json::from_value(serde_json::json!({
-                "pi_a": ["1", "2", "1"],
-                "pi_b": [
-                    [
-                        "10857046999023057135944570762232829481370756359578518086990519993285655852781",
-                        "11559732032986387107991004021392285783925812861821192530917403151452391805634"
-                    ],
-                    [
-                        "8495653923123431417604973247489272438418190587263600148770280649306958101930",
-                        "4082367875863433681332203403145435568316851327593401208105741076214120093531"
-                    ],
-                    ["1", "0"]
-                ],
-                "pi_c": ["1", "2", "1"],
-                "protocol": "groth16",
-                "curve": "bn128"
-            }))
-            .expect("synthetic Groth16 proof");
-
         let request = OprfRequest {
             request_id: uuid::Uuid::new_v4(),
             blinded_query: proof.q,
-            auth: NullifierOprfRequestAuthV2 {
-                groth16_proof: groth16_proof.clone(),
-                provekit_proof: proof.proof.clone(),
+            // The largest request of the route: a billing query with the most auxiliary data a
+            // WIP-101 contract accepts.
+            auth: RpOprfRequestAuthV2 {
+                proof: proof.proof.clone(),
                 action: input.action,
                 nonce: input.nonce,
                 merkle_root: input.merkle_root,
-                created_at: 1,
-                expires_at: 2,
+                created_at: u64::MAX,
+                expires_at: u64::MAX,
                 rp_id: RpId::new(42),
-                rp_auth: RpAuthV2::Wip101 {
-                    data: Default::default(),
+                rp_auth: RpAuth::Wip101 {
+                    data: vec![0xff; 1024].into(),
                 },
-                billing: None,
+                query: RpQuery::Billing {
+                    signed_action: FieldElement::from(input.action),
+                    scope: BillingContext {
+                        chain_id: alloy_primitives::U256::MAX,
+                        billing_contract: alloy_primitives::Address::repeat_byte(0xff),
+                        rp_id: RpId::new(u64::MAX),
+                        period_start: u64::MAX,
+                    },
+                },
             },
         };
         let mut cbor = Vec::new();
         ciborium::into_writer(&request, &mut cbor).unwrap();
-        // The nodes' `ws_max_message_size` must admit this.
-        assert!(cbor.len() < 1 << 20, "{} bytes of CBOR", cbor.len());
-        let from_cbor: OprfRequest<NullifierOprfRequestAuthV2> =
+        let json = serde_json::to_string(&request).unwrap();
+        // The `ws_max_message_size` of the nodes that serve the V2 routes must admit the
+        // request in both encodings.
+        for (encoding, size) in [("JSON", json.len()), ("CBOR", cbor.len())] {
+            assert!(size <= 864 * 1024, "{size} bytes of {encoding}");
+        }
+        let from_cbor: OprfRequest<RpOprfRequestAuthV2> =
             ciborium::from_reader(cbor.as_slice()).unwrap();
-        let from_json: OprfRequest<NullifierOprfRequestAuthV2> =
-            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
+        let from_json: OprfRequest<RpOprfRequestAuthV2> = serde_json::from_str(&json).unwrap();
 
         let blinding_request = OprfRequest {
             request_id: request.request_id,
             blinded_query: proof.q,
             auth: CredentialBlindingFactorOprfRequestAuthV2 {
-                groth16_proof,
-                provekit_proof: proof.proof.clone(),
+                proof: proof.proof.clone(),
                 action: input.action,
                 nonce: input.nonce,
                 merkle_root: input.merkle_root,
@@ -416,7 +408,7 @@ mod tests {
         let blinding_from_json: OprfRequest<CredentialBlindingFactorOprfRequestAuthV2> =
             serde_json::from_str(&serde_json::to_string(&blinding_request).unwrap()).unwrap();
 
-        let nullifier = |request: OprfRequest<NullifierOprfRequestAuthV2>| {
+        let nullifier = |request: OprfRequest<RpOprfRequestAuthV2>| {
             let auth = request.auth;
             let fields = [
                 auth.merkle_root,
@@ -424,13 +416,13 @@ mod tests {
                 auth.action,
                 auth.nonce,
             ];
-            (request.blinded_query, auth.provekit_proof, fields)
+            (request.blinded_query, auth.proof, fields)
         };
         let blinding = |request: OprfRequest<CredentialBlindingFactorOprfRequestAuthV2>| {
             let auth = request.auth;
             let scope = ark_babyjubjub::Fq::from(auth.issuer_schema_id);
             let fields = [auth.merkle_root, scope, auth.action, auth.nonce];
-            (request.blinded_query, auth.provekit_proof, fields)
+            (request.blinded_query, auth.proof, fields)
         };
         let decoded = [
             nullifier(from_cbor),

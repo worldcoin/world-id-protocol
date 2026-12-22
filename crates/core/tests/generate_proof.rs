@@ -3,7 +3,7 @@
 
 use std::{
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Once},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -19,7 +19,7 @@ use taceo_oprf::{
 use tracing::info;
 use tracing_subscriber::EnvFilter;
 use world_id_core::{
-    Authenticator, AuthenticatorError, CredentialInput, EdDSAPrivateKey,
+    Authenticator, AuthenticatorError, CredentialInput, EdDSAPrivateKey, OprfQueryMode,
     artifacts::{ZkArtifactSource, ZkArtifactSourceExt as _},
     requests::{ProofRequest, ProofType, RequestItem, RequestVersion},
 };
@@ -45,6 +45,16 @@ use world_id_test_utils::{
     stubs::spawn_indexer_stub,
 };
 
+/// Installs the process-wide TLS crypto provider, which the tests of this binary share.
+fn install_crypto_provider() {
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        rustls::crypto::aws_lc_rs::default_provider()
+            .install_default()
+            .expect("no other crypto provider is installed");
+    });
+}
+
 fn init_test_tracing() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
@@ -52,16 +62,29 @@ fn init_test_tracing() {
         .try_init();
 }
 
-/// Generates an entire end-to-end Uniqueness Proof Generator
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn e2e_authenticator_generate_proof() -> Result<()> {
+    generate_proof_end_to_end(OprfQueryMode::V1).await
+}
+
+// ProveKit asserts on deserialized proofs in debug builds; the nodes run in release.
+#[cfg(not(debug_assertions))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn e2e_authenticator_generate_proof_v2() -> Result<()> {
+    generate_proof_end_to_end(OprfQueryMode::V2).await
+}
+
+/// Generates an entire end-to-end Uniqueness Proof Generator, with OPRF queries in
+/// `oprf_query_mode`.
+async fn generate_proof_end_to_end(oprf_query_mode: OprfQueryMode) -> Result<()> {
     init_test_tracing();
-    info!("starting e2e_authenticator_generate_proof");
+    info!(
+        ?oprf_query_mode,
+        "starting e2e_authenticator_generate_proof"
+    );
 
     let mut rng = rand::thread_rng();
-    rustls::crypto::aws_lc_rs::default_provider()
-        .install_default()
-        .unwrap();
+    install_crypto_provider();
 
     let RegistryTestContext {
         anvil,
@@ -273,7 +296,8 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
 
     let authenticator = Authenticator::init(&seed, proof_config, zk_artifact_source())
         .await
-        .wrap_err("failed to reinitialize authenticator with proof config")?;
+        .wrap_err("failed to reinitialize authenticator with proof config")?
+        .with_oprf_query_mode(oprf_query_mode);
     assert_eq!(authenticator.leaf_index(), 1);
 
     let leaf_index = authenticator.leaf_index();
