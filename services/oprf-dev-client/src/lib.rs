@@ -28,7 +28,7 @@ use world_id_primitives::{
 use world_id_proof::{
     WhirR1CSProof,
     circuit_inputs::QueryProofCircuitInput,
-    noir_oprf_query_proof::{generate_oprf_query_proof_with_prover, verify_oprf_query_proof},
+    provekit_oprf_query_proof::{generate_oprf_query_proof, verify_oprf_query_proof},
 };
 
 const HARDCODED_RP_SIGNER: &str =
@@ -47,17 +47,19 @@ pub struct CreateQueryProofArgs<'a> {
     pub mode: OprfQueryMode,
 }
 
-/// The Groth16 query proof, plus the ProveKit one in [`OprfQueryMode::V2`].
-pub struct QueryProofs {
-    pub groth16_proof: Proof<Bn254>,
-    pub provekit_proof: Option<WhirR1CSProof>,
+/// The query proof of an [`OprfQueryMode`].
+pub enum QueryProof {
+    /// [`OprfQueryMode::V1`].
+    Groth16(Proof<Bn254>),
+    /// [`OprfQueryMode::V2`].
+    ProveKit(WhirR1CSProof),
 }
 
 /// A nullifier or session request auth, V1 or V2; serializes as the inner auth.
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub enum NullifierAuth {
-    V1(NullifierOprfRequestAuthV1),
+    V1(Box<NullifierOprfRequestAuthV1>),
     V2(NullifierOprfRequestAuthV2),
     SessionV2(SessionOprfRequestAuthV2),
 }
@@ -66,12 +68,12 @@ pub enum NullifierAuth {
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 pub enum CredentialBlindingFactorAuth {
-    V1(CredentialBlindingFactorOprfRequestAuthV1),
+    V1(Box<CredentialBlindingFactorOprfRequestAuthV1>),
     V2(CredentialBlindingFactorOprfRequestAuthV2),
 }
 
-/// Proves and verifies `args.mode`'s query proofs and checks each outputs the expected `q`.
-pub fn create_query_proofs(args: CreateQueryProofArgs<'_>) -> eyre::Result<QueryProofs> {
+/// Proves and verifies `args.mode`'s query proof and checks it outputs the expected `q`.
+pub fn create_query_proof(args: CreateQueryProofArgs<'_>) -> eyre::Result<QueryProof> {
     let CreateQueryProofArgs {
         authenticator_signature,
         action,
@@ -101,19 +103,23 @@ pub fn create_query_proofs(args: CreateQueryProofArgs<'_>) -> eyre::Result<Query
         nonce: *nonce,
     };
 
-    let blinded_query = check_query_input_validity(&query_proof_input)?;
-
-    let provekit_proof = match mode {
-        OprfQueryMode::V1 => None,
-        OprfQueryMode::V2 => {
-            let proof = generate_oprf_query_proof_with_prover(
-                query_proof_input.clone(),
-                artifacts.oprf_query_prover()?,
-            )?;
+    match mode {
+        OprfQueryMode::V1 => {
+            let blinded_query = check_query_input_validity(&query_proof_input)?;
+            let query_material = artifacts.groth16_oprf_query_material()?;
+            let (proof, public_inputs) =
+                query_material.generate_proof(&query_proof_input, &mut rand::thread_rng())?;
+            query_material
+                .verify_proof(&proof, &public_inputs)
+                .context("while verifying the Groth16 query proof")?;
             eyre::ensure!(
-                proof.q == blinded_query,
-                "the ProveKit query proof's q differs from the blinded query"
+                public_inputs.get(..2) == Some(&[blinded_query.x, blinded_query.y][..]),
+                "the Groth16 query proof's q differs from the blinded query"
             );
+            Ok(QueryProof::Groth16(proof))
+        }
+        OprfQueryMode::V2 => {
+            let proof = generate_oprf_query_proof(query_proof_input, artifacts)?;
             verify_oprf_query_proof(
                 &proof,
                 inclusion_proof.root,
@@ -123,25 +129,9 @@ pub fn create_query_proofs(args: CreateQueryProofArgs<'_>) -> eyre::Result<Query
                 artifacts,
             )
             .context("while verifying the ProveKit query proof")?;
-            Some(proof.proof)
+            Ok(QueryProof::ProveKit(proof.proof))
         }
-    };
-
-    let query_material = artifacts.query_material()?;
-    let (groth16_proof, public_inputs) =
-        query_material.generate_proof(&query_proof_input, &mut rand::thread_rng())?;
-    query_material
-        .verify_proof(&groth16_proof, &public_inputs)
-        .context("while verifying the Groth16 query proof")?;
-    eyre::ensure!(
-        public_inputs.get(..2) == Some(&[blinded_query.x, blinded_query.y][..]),
-        "the Groth16 query proof's q differs from the blinded query"
-    );
-
-    Ok(QueryProofs {
-        groth16_proof,
-        provekit_proof,
-    })
+    }
 }
 
 /// The `--oprf-query-mode` values.
@@ -150,7 +140,7 @@ pub enum OprfQueryModeArg {
     /// The Groth16 query proof, to the V1 routes.
     #[default]
     V1,
-    /// The Groth16 and the ProveKit query proof, to the V2 routes.
+    /// The ProveKit query proof, to the V2 routes.
     V2,
 }
 
@@ -194,7 +184,7 @@ pub struct WorldDevClientConfig {
     #[clap(long, env = "OPRF_DEV_CLIENT_USE_HARDCODED_RP_SIGNER")]
     pub use_hardcoded_rp_signer: bool,
 
-    /// OPRF routes to query: `v1` (Groth16) or `v2` (Groth16 + ProveKit, release-built nodes).
+    /// OPRF routes to query: `v1` (Groth16 query proof) or `v2` (ProveKit query proof, release-built nodes).
     #[clap(
         long,
         env = "OPRF_DEV_CLIENT_OPRF_QUERY_MODE",
@@ -326,7 +316,7 @@ pub async fn init_authenticator(
 #[cfg(test)]
 mod tests {
     use world_id_primitives::{
-        oprf::{OprfModule, RpAuthV2},
+        oprf::{OprfModule, RpAuth},
         rp::RpId,
     };
 
@@ -364,8 +354,7 @@ mod tests {
     #[test]
     fn auth_enums_serialize_as_the_inner_auth() {
         let v2 = CredentialBlindingFactorOprfRequestAuthV2 {
-            groth16_proof: groth16_proof().into(),
-            provekit_proof: serde_json::from_value(
+            proof: serde_json::from_value(
                 serde_json::json!({ "narg_string": "0102", "hints": "03" }),
             )
             .unwrap(),
@@ -386,20 +375,19 @@ mod tests {
             cbor(&v2)
         );
         assert_eq!(
-            cbor(&CredentialBlindingFactorAuth::V1(v1.clone())),
+            cbor(&CredentialBlindingFactorAuth::V1(Box::new(v1.clone()))),
             cbor(&v1)
         );
 
         let v2 = NullifierOprfRequestAuthV2 {
-            groth16_proof: groth16_proof().into(),
-            provekit_proof: v2.provekit_proof,
+            proof: v2.proof,
             action: v2.action,
             nonce: v2.nonce,
             merkle_root: v2.merkle_root,
             created_at: 4,
             expires_at: 5,
             rp_id: RpId::new(6),
-            rp_auth: RpAuthV2::Wip101 {
+            rp_auth: RpAuth::Wip101 {
                 data: Default::default(),
             },
             billing: None,
@@ -417,7 +405,7 @@ mod tests {
             rp_signature_verification: None,
         };
         assert_eq!(cbor(&NullifierAuth::V2(v2.clone())), cbor(&v2));
-        assert_eq!(cbor(&NullifierAuth::V1(v1.clone())), cbor(&v1));
+        assert_eq!(cbor(&NullifierAuth::V1(Box::new(v1.clone()))), cbor(&v1));
     }
 
     #[test]
@@ -452,6 +440,6 @@ mod tests {
         let mode = |mode: &[&str]| OprfQueryMode::from(parse(mode).unwrap().oprf_query_mode);
         assert_eq!(mode(&[]), OprfQueryMode::V1);
         assert_eq!(mode(&["--oprf-query-mode", "v2"]), OprfQueryMode::V2);
-        assert!(parse(&["--oprf-query-mode", "v3"]).is_err());
+        assert!(parse(&["--oprf-query-mode", "provekit"]).is_err());
     }
 }

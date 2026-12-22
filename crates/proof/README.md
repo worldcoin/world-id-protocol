@@ -132,9 +132,9 @@ the first input that would fail the circuit. Verification takes the RP's
 `EmbeddingSimilarityRequestInputs`, built with `from_request`; the proof carries the public inputs
 the prover chose.
 
-## Noir OPRF Query and OPRF Nullifier Proofs
+## ProveKit OPRF Query and OPRF Nullifier Proofs
 
-UNAUDITED. `noir_oprf_query_proof` and `noir_oprf_nullifier_proof` prove and verify the Noir ports
+UNAUDITED. `provekit_oprf_query_proof` and `provekit_oprf_nullifier_proof` prove and verify the Noir ports
 of the circom OPRF Query and OPRF Nullifier circuits the same way. They take the circom inputs;
 the nullifier proof also takes the Credential's raw claims (`NoirNullifierProofCircuitInput`). Each
 input check runs the circom one plus the bounds only the Noir circuit enforces, and proving fails if

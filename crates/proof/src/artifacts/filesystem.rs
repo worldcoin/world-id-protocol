@@ -10,12 +10,14 @@ use crate::{
     embedding_similarity_proof::{
         load_embedding_similarity_prover_from_path, load_embedding_similarity_verifier_from_path,
     },
-    noir_oprf_nullifier_proof::{
-        load_oprf_nullifier_prover_from_path, load_oprf_nullifier_verifier_from_path,
-    },
-    noir_oprf_query_proof::{load_oprf_query_prover_from_path, load_oprf_query_verifier_from_path},
     nullifier_proof::{CircomGroth16Material, load_nullifier_material_from_paths},
     oprf_query_proof::load_query_material_from_paths,
+    provekit_oprf_nullifier_proof::{
+        load_oprf_nullifier_prover_from_path, load_oprf_nullifier_verifier_from_path,
+    },
+    provekit_oprf_query_proof::{
+        load_oprf_query_prover_from_path, load_oprf_query_verifier_from_path,
+    },
 };
 
 use crate::ownership_proof::{load_ownership_prover_from_path, load_ownership_verifier_from_path};
@@ -204,7 +206,7 @@ impl FileSystemZkArtifacts {
 }
 
 impl ZkArtifactSource for FileSystemZkArtifacts {
-    fn query_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
+    fn groth16_oprf_query_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
         let kind = ZkArtifactKind::QueryMaterial;
         load_query_material_from_paths(
             required_path(&self.query_zkey_path, kind, "query zkey path not set")?,
@@ -218,7 +220,9 @@ impl ZkArtifactSource for FileSystemZkArtifacts {
         .map_err(|e| ZkArtifactError::load(kind, e))
     }
 
-    fn nullifier_material(&self) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
+    fn groth16_oprf_nullifier_material(
+        &self,
+    ) -> Result<Arc<CircomGroth16Material>, ZkArtifactError> {
         let kind = ZkArtifactKind::NullifierMaterial;
         load_nullifier_material_from_paths(
             required_path(

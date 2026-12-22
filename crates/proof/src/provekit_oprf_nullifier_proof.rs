@@ -16,9 +16,9 @@ use crate::{
     circuit_inputs::{NoirNullifierProofCircuitInput, NoirNullifierProofPublicInputs},
     error::ProofInputError,
     noir_components::{credential_inputs, field, point, public_key},
-    noir_oprf_query_proof::{check_noir_query_input_bounds, query_account_inputs},
     nullifier_proof::check_nullifier_input_validity,
     provekit,
+    provekit_oprf_query_proof::{check_noir_query_input_bounds, query_account_inputs},
 };
 
 type BaseField = ark_babyjubjub::Fq;

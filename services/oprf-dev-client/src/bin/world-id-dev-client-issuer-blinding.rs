@@ -15,7 +15,7 @@ use taceo_oprf::{
 use uuid::Uuid;
 use world_id_core::{EdDSAPrivateKey, EdDSASignature, FieldElement};
 use world_id_oprf_dev_client::{
-    CredentialBlindingFactorAuth, SharedDevClientComponents, WorldDevClientConfig,
+    CredentialBlindingFactorAuth, QueryProof, SharedDevClientComponents, WorldDevClientConfig,
 };
 use world_id_primitives::{
     AuthenticatorPublicKeySet, TREE_DEPTH,
@@ -25,9 +25,7 @@ use world_id_primitives::{
         OprfModule,
     },
 };
-use world_id_proof::{
-    AuthenticatorProofInput, OprfEntrypoint, OprfQueryMode, artifacts::ZkArtifactSource as _,
-};
+use world_id_proof::{AuthenticatorProofInput, OprfEntrypoint, QueryProver};
 use world_id_test_utils::anvil::{CredentialSchemaIssuerRegistry, ICredentialSchemaIssuerRegistry};
 
 #[derive(Parser, Debug)]
@@ -115,19 +113,17 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
             setup.key_index,
         );
 
-        let query_material = self.components.artifacts.query_material()?;
+        let query_prover = QueryProver::load(
+            self.components.oprf_query_mode,
+            self.components.artifacts.as_ref(),
+        )?;
         let oprf_entry_point = OprfEntrypoint::new(
             &config.nodes,
             config.threshold,
-            &query_material,
+            query_prover,
             authenticator_input,
             &connector,
         );
-        let oprf_entry_point = match self.components.oprf_query_mode {
-            OprfQueryMode::V1 => oprf_entry_point,
-            OprfQueryMode::V2 => oprf_entry_point
-                .with_v2_query_proofs(self.components.artifacts.oprf_query_prover()?),
-        };
 
         let (_blinding_factor, share_epoch) = oprf_entry_point
             .gen_credential_blinding_factor(&mut rng, setup.issuer_schema_id)
@@ -262,7 +258,7 @@ fn generate_oprf_auth_request(
     authenticator_signature: EdDSASignature,
     components: &SharedDevClientComponents,
 ) -> eyre::Result<CredentialBlindingFactorAuth> {
-    let proofs = world_id_oprf_dev_client::create_query_proofs(
+    let proof = world_id_oprf_dev_client::create_query_proof(
         world_id_oprf_dev_client::CreateQueryProofArgs {
             authenticator_signature,
             action,
@@ -277,18 +273,19 @@ fn generate_oprf_auth_request(
         },
     )?;
     let merkle_root = *setup.inclusion_proof.root;
-    let auth = match proofs.provekit_proof {
-        None => CredentialBlindingFactorAuth::V1(CredentialBlindingFactorOprfRequestAuthV1 {
-            proof: proofs.groth16_proof.into(),
-            action: *action,
-            nonce: *nonce,
-            merkle_root,
-            issuer_schema_id: setup.issuer_schema_id,
-        }),
-        Some(provekit_proof) => {
+    let auth = match proof {
+        QueryProof::Groth16(proof) => {
+            CredentialBlindingFactorAuth::V1(Box::new(CredentialBlindingFactorOprfRequestAuthV1 {
+                proof: proof.into(),
+                action: *action,
+                nonce: *nonce,
+                merkle_root,
+                issuer_schema_id: setup.issuer_schema_id,
+            }))
+        }
+        QueryProof::ProveKit(proof) => {
             CredentialBlindingFactorAuth::V2(CredentialBlindingFactorOprfRequestAuthV2 {
-                groth16_proof: proofs.groth16_proof.into(),
-                provekit_proof,
+                proof,
                 action: *action,
                 nonce: *nonce,
                 merkle_root,

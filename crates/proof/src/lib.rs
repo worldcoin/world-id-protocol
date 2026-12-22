@@ -36,7 +36,7 @@ pub use compress::ProofCompression;
 pub mod oprf_query_proof;
 pub use oprf_query_proof::{
     FullOprfOutput, OprfEntrypoint, OprfQueryMode, QUERY_GRAPH_FINGERPRINT, QUERY_ZKEY_FINGERPRINT,
-    load_query_material_from_paths, load_query_material_from_reader,
+    QueryProver, load_query_material_from_paths, load_query_material_from_reader,
 };
 
 pub mod nullifier_proof;
@@ -60,9 +60,9 @@ pub mod embedding_similarity_proof;
 
 pub mod face_binding;
 
-pub mod noir_oprf_query_proof;
+pub mod provekit_oprf_query_proof;
 
-pub mod noir_oprf_nullifier_proof;
+pub mod provekit_oprf_nullifier_proof;
 
 mod noir_components;
 
