@@ -84,6 +84,16 @@ fn workspace_path(relative: &str) -> PathBuf {
         .join(relative)
 }
 
+/// A list of the public input fixture the adapter contract's tests share.
+pub(crate) fn statement_public_inputs(list: &str) -> Vec<String> {
+    let path = workspace_path("contracts/test/core/fixtures/oprf_nullifier_public_inputs.json");
+    let json = fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    let mut fixture: BTreeMap<String, Vec<String>> =
+        serde_json::from_str(&json).expect("the statement fixture parses");
+    fixture.remove(list).expect("the fixture has the list")
+}
+
 /// Writes `rendered` to `path` under `UPDATE_PROVER_TOML`, otherwise checks it is up to date.
 fn check_prover_toml(path: &PathBuf, rendered: &str) {
     if env::var_os("UPDATE_PROVER_TOML").is_some() {
@@ -538,6 +548,16 @@ mod oprf_nullifier_proof {
                 .verify_proof(&proof, &public_inputs)
                 .expect("the circom proof verifies");
             assert_eq!(decimal(public_inputs[0]), NULLIFIER);
+            if with_session {
+                let public_inputs: Vec<String> = public_inputs
+                    .into_iter()
+                    .map(|input| FieldElement::from(input).to_string())
+                    .collect();
+                assert_eq!(
+                    public_inputs,
+                    statement_public_inputs("groth16_public_inputs")
+                );
+            }
         }
     }
 }

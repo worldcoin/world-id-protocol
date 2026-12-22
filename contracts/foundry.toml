@@ -47,6 +47,7 @@ remappings = [
 
 fs_permissions = [
     { access = "read", path = "script/core/config/" },
+    { access = "read", path = "test/core/fixtures/" },
     { access = "read-write", path = "deployments/" },
     { access = "read-write", path = "test/crosschain/fixtures" },
     { access = "read-write", path = "test/crosschain/fixtures/e2e_mpt" },
