@@ -17,7 +17,24 @@ the registry again.
 
 The node serves the V2 routes only when
 `TACEO_OPRF_NODE__SERVICE__V2_ROUTES` is `true`. They are off by default
-because their only query proof is of the unaudited Noir OPRF query circuit.
+because their only query proof is of the unaudited Noir OPRF query circuit. A
+node that does not serve them does not load the verifier of that circuit.
+
+| Route | Queries | Request auth |
+|---|---|---|
+| `/api/rp_v2/oprf` | The RP-authorized queries of `/api/nullifier/oprf` and `/api/session/oprf`: uniqueness, session and billing | `RpOprfRequestAuthV2`, whose required `query` field says which of the three the query is |
+| `/api/credential_blinding_factor_v2/oprf` | The queries of `/api/credential_blinding_factor/oprf` | `CredentialBlindingFactorOprfRequestAuthV2` |
+
+`rp_v2` is the only route for RP-authorized V2 queries. The `world-id-primitives`
+releases 0.29 and 0.30 defined other V2 request formats, which carry a Groth16
+and a ProveKit query proof and which no node serves: the `nullifier_v2` and
+`session_v2` routes do not exist, and `credential_blinding_factor_v2` rejects the
+request auth of those releases. A client that sends them must be upgraded, or
+switched to the V1 routes.
+
+The `taceo.oprf.node.auth` counter separates the three kinds of query on
+`rp_v2` by its `auth_module` label (`nullifier`, `session` or `billing`,
+with `version` `v2`); the per-route HTTP traces cannot.
 
 A V2 request takes about 612 KB as CBOR and 816 KB as JSON, so a node that
 serves them also needs `TACEO_OPRF_NODE__SERVICE__OPRF__WS_MAX_MESSAGE_SIZE` set

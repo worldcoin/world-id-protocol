@@ -296,7 +296,7 @@ pub(crate) mod tests {
         rp::RpId,
     };
 
-    use super::{RpQueryKind, decode_v1, decode_v2};
+    use super::{RpQueryKind, RpRequest, decode_v1, decode_v2};
     use crate::auth::{
         nonce_history::NonceScope,
         query_proof::QueryProof,
@@ -304,50 +304,37 @@ pub(crate) mod tests {
     };
 
     const UNIQUENESS: u8 = OprfPrefix::Uniqueness as u8;
-    const SESSION_SEED: u8 = OprfPrefix::SessionOprfSeed as u8;
+    const SEED: u8 = OprfPrefix::SessionOprfSeed as u8;
     const SESSION_ACTION: u8 = OprfPrefix::SessionAction as u8;
-    const EMBEDDING_SIMILARITY: u8 = OprfPrefix::EmbeddingSimilarity as u8;
+    const SIMILARITY: u8 = OprfPrefix::EmbeddingSimilarity as u8;
 
     /// What a decoder makes of a request: its kind, or the close code and the log context of its
     /// rejection.
     type Decoded = Result<RpQueryKind, (u16, &'static str)>;
 
-    const NOT_A_UNIQUENESS_ACTION: Decoded = Err((
+    const NOT_UNIQUENESS: Decoded = Err((
         error_codes::INVALID_ACTION_NULLIFIER,
         "Invalid action for uniqueness",
     ));
-    const NOT_A_SESSION_ACTION: Decoded = Err((
+    const NOT_SESSION: Decoded = Err((
         error_codes::INVALID_ACTION_SESSION,
         "Invalid action for session",
     ));
+    const ONLY_BILLING_DATA: Decoded =
+        invalid_verification("only billing verification data is allowed on the uniqueness module");
+    const BILLING_DATA_ON_SEED: Decoded =
+        invalid_verification("billing verification data is only allowed on billing queries");
+    const MISLABELED: Decoded = invalid_verification("signed action MSB does not match its kind");
+    const ONLY_ON_SEED: Decoded = invalid_verification("only allowed on session-seed queries");
 
     const fn invalid_verification(context: &'static str) -> Decoded {
         Err((error_codes::INVALID_RP_SIGNATURE_VERIFICATION, context))
     }
 
-    const ONLY_BILLING_DATA: &str =
-        "only billing verification data is allowed on the uniqueness module";
-    const BILLING_DATA_ON_SEED: &str =
-        "billing verification data is only allowed on billing queries";
-    const MISLABELED_SIGNED_ACTION: &str = "signed action MSB does not match its kind";
-    const ONLY_ON_SEED: &str = "only allowed on session-seed queries";
-
     fn action(msb: u8) -> FieldElement {
         let mut bytes = [0x5a; 32];
         bytes[0] = msb;
         FieldElement::from(ark_babyjubjub::Fq::from_be_bytes_mod_order(&bytes))
-    }
-
-    fn uniqueness_data(msb: u8) -> RpSignatureVerification {
-        RpSignatureVerification::UniquenessAction {
-            action: action(msb),
-        }
-    }
-
-    fn embedding_similarity_data(msb: u8) -> RpSignatureVerification {
-        RpSignatureVerification::EmbeddingSimilarityAction {
-            action: action(msb),
-        }
     }
 
     fn billing_scope() -> BillingContext {
@@ -359,20 +346,18 @@ pub(crate) mod tests {
         }
     }
 
-    fn billing_data(msb: u8) -> RpSignatureVerification {
-        RpSignatureVerification::Billing {
-            action: action(msb),
-            scope: billing_scope(),
-        }
+    const fn seed(signed_action: Option<FieldElement>) -> RpQueryKind {
+        RpQueryKind::SessionSeed { signed_action }
     }
 
-    fn billing_kind(msb: u8) -> RpQueryKind {
+    fn billing(signed_action_msb: u8) -> RpQueryKind {
         RpQueryKind::Billing {
-            signed_action: action(msb),
+            signed_action: action(signed_action_msb),
             scope: billing_scope(),
         }
     }
 
+    /// A V1 request of dummy data.
     fn v1_request(
         action: FieldElement,
         verification: Option<RpSignatureVerification>,
@@ -425,36 +410,55 @@ pub(crate) mod tests {
         }
     }
 
-    fn outcome(result: Result<super::RpRequest<'_>, RpModuleError>) -> Result<RpQueryKind, String> {
-        match result {
-            Ok(request) => Ok(request.kind),
-            Err(error) => Err(format!(
-                "{} {error}",
-                u16::from(WorldIdRequestAuthError::from(&error))
-            )),
+    fn assert_decoded(
+        decoded: Result<RpRequest<'_>, RpModuleError>,
+        expected: &Decoded,
+        case: &str,
+    ) {
+        match (decoded, expected) {
+            (Ok(request), Ok(kind)) => assert_eq!(request.kind, *kind, "{case}"),
+            (Err(error), Err((close_code, context))) => {
+                assert_eq!(
+                    u16::from(WorldIdRequestAuthError::from(&error)),
+                    *close_code,
+                    "{case}"
+                );
+                assert!(error.to_string().contains(context), "{case}: {error}");
+            }
+            (Ok(request), Err(rejection)) => {
+                panic!("{case}: decoded {:?}, expected {rejection:?}", request.kind)
+            }
+            (Err(error), Ok(kind)) => panic!("{case}: rejected with {error}, expected {kind:?}"),
         }
     }
 
     fn assert_decodes_v1(
         route: RpModuleKind,
-        action_msb: u8,
-        verification: Option<RpSignatureVerification>,
-        expected: &Decoded,
+        cases: &[(u8, Option<RpSignatureVerification>, Decoded)],
     ) {
-        let request = v1_request(action(action_msb), verification);
-        let decoded = outcome(decode_v1(route, &request));
-        let case = format!("{route:?} route, action MSB {action_msb:#04x}, {verification:?}");
-        assert_decoded(decoded, expected, &case);
+        for (action_msb, verification, expected) in cases {
+            let request = v1_request(action(*action_msb), *verification);
+            let case = format!("{route:?} route, action MSB {action_msb:#04x}, {verification:?}");
+            assert_decoded(decode_v1(route, &request), expected, &case);
+        }
     }
 
-    fn assert_decoded(decoded: Result<RpQueryKind, String>, expected: &Decoded, case: &str) {
-        match (decoded, expected) {
-            (Ok(kind), Ok(expected)) => assert_eq!(kind, *expected, "{case}"),
-            (Err(rejection), Err((close_code, context))) => assert!(
-                rejection.starts_with(&close_code.to_string()) && rejection.contains(context),
-                "{case}: rejected with `{rejection}`, expected {close_code} `{context}`"
-            ),
-            (decoded, expected) => panic!("{case}: got {decoded:?}, expected {expected:?}"),
+    fn signed_uniqueness(msb: u8) -> RpSignatureVerification {
+        RpSignatureVerification::UniquenessAction {
+            action: action(msb),
+        }
+    }
+
+    fn signed_similarity(msb: u8) -> RpSignatureVerification {
+        RpSignatureVerification::EmbeddingSimilarityAction {
+            action: action(msb),
+        }
+    }
+
+    fn billing_data(msb: u8) -> RpSignatureVerification {
+        RpSignatureVerification::Billing {
+            action: action(msb),
+            scope: billing_scope(),
         }
     }
 
@@ -462,225 +466,176 @@ pub(crate) mod tests {
     fn v1_uniqueness_route_decodes_uniqueness_and_billing_queries() {
         let cases = [
             (UNIQUENESS, None, Ok(RpQueryKind::Uniqueness)),
-            (SESSION_SEED, None, NOT_A_UNIQUENESS_ACTION),
-            (SESSION_ACTION, None, NOT_A_UNIQUENESS_ACTION),
-            (EMBEDDING_SIMILARITY, None, NOT_A_UNIQUENESS_ACTION),
+            (SEED, None, NOT_UNIQUENESS),
+            (SESSION_ACTION, None, NOT_UNIQUENESS),
+            (SIMILARITY, None, NOT_UNIQUENESS),
             // The billing check judges the actions of a billing query, not the decoder.
             (
                 UNIQUENESS,
-                Some(billing_data(EMBEDDING_SIMILARITY)),
-                Ok(billing_kind(EMBEDDING_SIMILARITY)),
+                Some(billing_data(SIMILARITY)),
+                Ok(billing(SIMILARITY)),
             ),
             (
-                SESSION_SEED,
+                SEED,
                 Some(billing_data(UNIQUENESS)),
-                Ok(billing_kind(UNIQUENESS)),
+                Ok(billing(UNIQUENESS)),
             ),
             (
                 UNIQUENESS,
-                Some(uniqueness_data(UNIQUENESS)),
-                invalid_verification(ONLY_BILLING_DATA),
+                Some(signed_uniqueness(UNIQUENESS)),
+                ONLY_BILLING_DATA,
             ),
             (
                 UNIQUENESS,
-                Some(embedding_similarity_data(EMBEDDING_SIMILARITY)),
-                invalid_verification(ONLY_BILLING_DATA),
+                Some(signed_similarity(SIMILARITY)),
+                ONLY_BILLING_DATA,
             ),
-            (
-                SESSION_SEED,
-                Some(uniqueness_data(UNIQUENESS)),
-                invalid_verification(ONLY_BILLING_DATA),
-            ),
+            (SEED, Some(signed_uniqueness(UNIQUENESS)), ONLY_BILLING_DATA),
         ];
-        for (action_msb, verification, expected) in cases {
-            assert_decodes_v1(
-                RpModuleKind::Uniqueness,
-                action_msb,
-                verification,
-                &expected,
-            );
-        }
+        assert_decodes_v1(RpModuleKind::Uniqueness, &cases);
     }
 
     #[test]
     fn v1_session_route_decodes_seed_and_session_action_queries() {
-        let seed = |signed_action_msb: Option<u8>| {
-            Ok(RpQueryKind::SessionSeed {
-                signed_action: signed_action_msb.map(action),
-            })
-        };
         let cases = [
-            (SESSION_SEED, None, seed(None)),
+            (SEED, None, Ok(seed(None))),
             (
-                SESSION_SEED,
-                Some(uniqueness_data(UNIQUENESS)),
-                seed(Some(UNIQUENESS)),
+                SEED,
+                Some(signed_uniqueness(UNIQUENESS)),
+                Ok(seed(Some(action(UNIQUENESS)))),
             ),
             (
-                SESSION_SEED,
-                Some(embedding_similarity_data(EMBEDDING_SIMILARITY)),
-                seed(Some(EMBEDDING_SIMILARITY)),
+                SEED,
+                Some(signed_similarity(SIMILARITY)),
+                Ok(seed(Some(action(SIMILARITY)))),
             ),
-            (
-                SESSION_SEED,
-                Some(uniqueness_data(EMBEDDING_SIMILARITY)),
-                invalid_verification(MISLABELED_SIGNED_ACTION),
-            ),
-            (
-                SESSION_SEED,
-                Some(uniqueness_data(SESSION_SEED)),
-                invalid_verification(MISLABELED_SIGNED_ACTION),
-            ),
-            (
-                SESSION_SEED,
-                Some(embedding_similarity_data(UNIQUENESS)),
-                invalid_verification(MISLABELED_SIGNED_ACTION),
-            ),
-            (
-                SESSION_SEED,
-                Some(billing_data(EMBEDDING_SIMILARITY)),
-                invalid_verification(BILLING_DATA_ON_SEED),
-            ),
+            (SEED, Some(signed_uniqueness(SIMILARITY)), MISLABELED),
+            (SEED, Some(signed_uniqueness(SEED)), MISLABELED),
+            (SEED, Some(signed_similarity(UNIQUENESS)), MISLABELED),
+            (SEED, Some(billing_data(SIMILARITY)), BILLING_DATA_ON_SEED),
             (SESSION_ACTION, None, Ok(RpQueryKind::SessionAction)),
             (
                 SESSION_ACTION,
-                Some(uniqueness_data(UNIQUENESS)),
-                invalid_verification(ONLY_ON_SEED),
+                Some(signed_uniqueness(UNIQUENESS)),
+                ONLY_ON_SEED,
             ),
             (
                 SESSION_ACTION,
-                Some(embedding_similarity_data(EMBEDDING_SIMILARITY)),
-                invalid_verification(ONLY_ON_SEED),
+                Some(signed_similarity(SIMILARITY)),
+                ONLY_ON_SEED,
             ),
-            (
-                SESSION_ACTION,
-                Some(billing_data(EMBEDDING_SIMILARITY)),
-                invalid_verification(ONLY_ON_SEED),
-            ),
-            (UNIQUENESS, None, NOT_A_SESSION_ACTION),
-            (EMBEDDING_SIMILARITY, None, NOT_A_SESSION_ACTION),
-            (
-                UNIQUENESS,
-                Some(uniqueness_data(UNIQUENESS)),
-                NOT_A_SESSION_ACTION,
-            ),
-            (
-                EMBEDDING_SIMILARITY,
-                Some(billing_data(EMBEDDING_SIMILARITY)),
-                NOT_A_SESSION_ACTION,
-            ),
+            (SESSION_ACTION, Some(billing_data(SIMILARITY)), ONLY_ON_SEED),
+            (UNIQUENESS, None, NOT_SESSION),
+            (SIMILARITY, None, NOT_SESSION),
+            (UNIQUENESS, Some(signed_uniqueness(UNIQUENESS)), NOT_SESSION),
+            (SIMILARITY, Some(billing_data(SIMILARITY)), NOT_SESSION),
         ];
-        for (action_msb, verification, expected) in cases {
-            assert_decodes_v1(RpModuleKind::Session, action_msb, verification, &expected);
-        }
-    }
-
-    #[test]
-    fn v1_decoding_borrows_the_request_as_it_is() {
-        let signature = LocalSigner::random()
-            .sign_message_sync(b"any message")
-            .expect("can sign");
-        let mut request = v1_request(action(UNIQUENESS), None);
-        let decoded = decode_v1(RpModuleKind::Uniqueness, &request).expect("valid query");
-        assert_eq!(decoded.rp_id, request.auth.rp_id);
-        assert_eq!(*decoded.action, request.auth.action);
-        assert_eq!(*decoded.nonce, request.auth.nonce);
-        assert_eq!(*decoded.merkle_root, request.auth.merkle_root);
-        assert_eq!(decoded.created_at, request.auth.created_at);
-        assert_eq!(decoded.expires_at, request.auth.expires_at);
-        assert_eq!(decoded.blinded_query, request.blinded_query);
-        assert!(
-            matches!(decoded.proof, QueryProof::Groth16(proof) if std::ptr::eq(proof, &raw const request.auth.proof))
-        );
-        assert_eq!(decoded.credentials.signature, None);
-        assert_eq!(decoded.credentials.wip101_data, None);
-
-        request.auth.signature = Some(signature);
-        request.auth.wip101_data = Some(Vec::new());
-        let decoded = decode_v1(RpModuleKind::Uniqueness, &request).expect("valid query");
-        assert_eq!(decoded.credentials.signature, Some(signature));
-        assert_eq!(decoded.credentials.wip101_data, Some(&[][..]));
-
-        request.auth.wip101_data = Some(vec![0xab, 0xcd]);
-        let decoded = decode_v1(RpModuleKind::Uniqueness, &request).expect("valid query");
-        assert_eq!(decoded.credentials.wip101_data, Some(&[0xab, 0xcd][..]));
+        assert_decodes_v1(RpModuleKind::Session, &cases);
     }
 
     #[test]
     fn v2_route_decodes_every_query() {
-        let session =
-            |signed_action: Option<SessionSignedAction>| RpQuery::Session { signed_action };
-        let signed_uniqueness = |msb| Some(SessionSignedAction::Uniqueness(action(msb)));
-        let signed_embedding_similarity =
-            |msb| Some(SessionSignedAction::EmbeddingSimilarity(action(msb)));
-        let seed = |signed_action_msb: Option<u8>| {
-            Ok(RpQueryKind::SessionSeed {
-                signed_action: signed_action_msb.map(action),
-            })
-        };
-        let billing = RpQuery::Billing {
+        let session = |signed_action| RpQuery::Session { signed_action };
+        let uniqueness = |msb| SessionSignedAction::Uniqueness(action(msb));
+        let similarity = |msb| SessionSignedAction::EmbeddingSimilarity(action(msb));
+        let billing_query = RpQuery::Billing {
             signed_action: action(UNIQUENESS),
             scope: billing_scope(),
         };
         let cases = [
             (RpQuery::Uniqueness, UNIQUENESS, Ok(RpQueryKind::Uniqueness)),
-            (RpQuery::Uniqueness, SESSION_SEED, NOT_A_UNIQUENESS_ACTION),
-            (RpQuery::Uniqueness, SESSION_ACTION, NOT_A_UNIQUENESS_ACTION),
-            (
-                RpQuery::Uniqueness,
-                EMBEDDING_SIMILARITY,
-                NOT_A_UNIQUENESS_ACTION,
-            ),
-            (session(None), SESSION_SEED, seed(None)),
+            (RpQuery::Uniqueness, SEED, NOT_UNIQUENESS),
+            (RpQuery::Uniqueness, SESSION_ACTION, NOT_UNIQUENESS),
+            (RpQuery::Uniqueness, SIMILARITY, NOT_UNIQUENESS),
+            (session(None), SEED, Ok(seed(None))),
             (
                 session(None),
                 SESSION_ACTION,
                 Ok(RpQueryKind::SessionAction),
             ),
-            (session(None), UNIQUENESS, NOT_A_SESSION_ACTION),
-            (session(None), EMBEDDING_SIMILARITY, NOT_A_SESSION_ACTION),
+            (session(None), UNIQUENESS, NOT_SESSION),
+            (session(None), SIMILARITY, NOT_SESSION),
             (
-                session(signed_uniqueness(UNIQUENESS)),
-                SESSION_SEED,
-                seed(Some(UNIQUENESS)),
+                session(Some(uniqueness(UNIQUENESS))),
+                SEED,
+                Ok(seed(Some(action(UNIQUENESS)))),
             ),
             (
-                session(signed_embedding_similarity(EMBEDDING_SIMILARITY)),
-                SESSION_SEED,
-                seed(Some(EMBEDDING_SIMILARITY)),
+                session(Some(similarity(SIMILARITY))),
+                SEED,
+                Ok(seed(Some(action(SIMILARITY)))),
             ),
+            (session(Some(uniqueness(SIMILARITY))), SEED, MISLABELED),
+            (session(Some(uniqueness(SEED))), SEED, MISLABELED),
+            (session(Some(similarity(UNIQUENESS))), SEED, MISLABELED),
             (
-                session(signed_uniqueness(EMBEDDING_SIMILARITY)),
-                SESSION_SEED,
-                invalid_verification(MISLABELED_SIGNED_ACTION),
-            ),
-            (
-                session(signed_uniqueness(SESSION_SEED)),
-                SESSION_SEED,
-                invalid_verification(MISLABELED_SIGNED_ACTION),
-            ),
-            (
-                session(signed_embedding_similarity(UNIQUENESS)),
-                SESSION_SEED,
-                invalid_verification(MISLABELED_SIGNED_ACTION),
-            ),
-            (
-                session(signed_uniqueness(UNIQUENESS)),
+                session(Some(uniqueness(UNIQUENESS))),
                 SESSION_ACTION,
-                invalid_verification(ONLY_ON_SEED),
+                ONLY_ON_SEED,
             ),
             (
-                session(signed_uniqueness(UNIQUENESS)),
+                session(Some(uniqueness(UNIQUENESS))),
                 UNIQUENESS,
-                NOT_A_SESSION_ACTION,
+                NOT_SESSION,
             ),
             // The billing check judges the actions of a billing query, not the decoder.
-            (billing, SESSION_SEED, Ok(billing_kind(UNIQUENESS))),
+            (billing_query, SEED, Ok(billing(UNIQUENESS))),
         ];
         for (query, action_msb, expected) in cases {
             let request = v2_request(action(action_msb), dummy_eoa_auth(), query);
             let case = format!("{query:?}, action MSB {action_msb:#04x}");
-            assert_decoded(outcome(decode_v2(&request)), &expected, &case);
+            assert_decoded(decode_v2(&request), &expected, &case);
+        }
+    }
+
+    /// Checks the fields every decoder copies from the request as they are.
+    fn assert_shared_fields(
+        decoded: &RpRequest<'_>,
+        rp_id: RpId,
+        [action, nonce, merkle_root]: [ark_babyjubjub::Fq; 3],
+        [created_at, expires_at]: [u64; 2],
+        blinded_query: ark_babyjubjub::EdwardsAffine,
+    ) {
+        assert_eq!(decoded.rp_id, rp_id);
+        assert_eq!(
+            [*decoded.action, *decoded.nonce, *decoded.merkle_root],
+            [action, nonce, merkle_root]
+        );
+        assert_eq!(
+            [decoded.created_at, decoded.expires_at],
+            [created_at, expires_at]
+        );
+        assert_eq!(decoded.blinded_query, blinded_query);
+    }
+
+    #[test]
+    fn v1_decoding_borrows_the_request_as_it_is() {
+        let RpAuth::Eoa { signature } = dummy_eoa_auth() else {
+            panic!("an EOA auth");
+        };
+        let mut request = v1_request(action(UNIQUENESS), None);
+        let auth = &request.auth;
+        let decoded = decode_v1(RpModuleKind::Uniqueness, &request).expect("valid query");
+        assert_shared_fields(
+            &decoded,
+            auth.rp_id,
+            [auth.action, auth.nonce, auth.merkle_root],
+            [auth.created_at, auth.expires_at],
+            request.blinded_query,
+        );
+        assert!(
+            matches!(decoded.proof, QueryProof::Groth16(proof) if std::ptr::eq(proof, &raw const auth.proof))
+        );
+        assert_eq!(decoded.credentials.signature, None);
+        assert_eq!(decoded.credentials.wip101_data, None);
+
+        // Present but empty auxiliary data stays present.
+        for data in [&[][..], &[0xab, 0xcd][..]] {
+            request.auth.signature = Some(signature);
+            request.auth.wip101_data = Some(data.to_vec());
+            let decoded = decode_v1(RpModuleKind::Uniqueness, &request).expect("valid query");
+            assert_eq!(decoded.credentials.signature, Some(signature));
+            assert_eq!(decoded.credentials.wip101_data, Some(data));
         }
     }
 
@@ -694,16 +649,17 @@ pub(crate) mod tests {
             RpAuth::Eoa { signature },
             RpQuery::Uniqueness,
         );
+        let auth = &request.auth;
         let decoded = decode_v2(&request).expect("valid query");
-        assert_eq!(decoded.rp_id, request.auth.rp_id);
-        assert_eq!(*decoded.action, request.auth.action);
-        assert_eq!(*decoded.nonce, request.auth.nonce);
-        assert_eq!(*decoded.merkle_root, request.auth.merkle_root);
-        assert_eq!(decoded.created_at, request.auth.created_at);
-        assert_eq!(decoded.expires_at, request.auth.expires_at);
-        assert_eq!(decoded.blinded_query, request.blinded_query);
+        assert_shared_fields(
+            &decoded,
+            auth.rp_id,
+            [auth.action, auth.nonce, auth.merkle_root],
+            [auth.created_at, auth.expires_at],
+            request.blinded_query,
+        );
         assert!(
-            matches!(decoded.proof, QueryProof::ProveKit(proof) if std::ptr::eq(proof, &raw const request.auth.proof))
+            matches!(decoded.proof, QueryProof::ProveKit(proof) if std::ptr::eq(proof, &raw const auth.proof))
         );
         assert_eq!(decoded.credentials.signature, Some(signature));
         assert_eq!(decoded.credentials.wip101_data, None);
@@ -722,7 +678,11 @@ pub(crate) mod tests {
     #[test]
     fn kind_decides_the_signed_action_and_the_nonce_scope() {
         let query_action = action(UNIQUENESS);
-        let signed = action(EMBEDDING_SIMILARITY);
+        let signed = action(SIMILARITY);
+        let billing = RpQueryKind::Billing {
+            signed_action: signed,
+            scope: billing_scope(),
+        };
         // (kind, action an EOA signature covers, action a contract cannot verify, nonce scope)
         let kinds = [
             (
@@ -731,18 +691,9 @@ pub(crate) mod tests {
                 None,
                 NonceScope::Uniqueness,
             ),
+            (seed(None), None, None, NonceScope::SessionOprfSeed),
             (
-                RpQueryKind::SessionSeed {
-                    signed_action: None,
-                },
-                None,
-                None,
-                NonceScope::SessionOprfSeed,
-            ),
-            (
-                RpQueryKind::SessionSeed {
-                    signed_action: Some(signed),
-                },
+                seed(Some(signed)),
                 Some(signed),
                 Some(signed),
                 NonceScope::SessionOprfSeed,
@@ -753,19 +704,11 @@ pub(crate) mod tests {
                 None,
                 NonceScope::SessionAction,
             ),
-            (
-                RpQueryKind::Billing {
-                    signed_action: signed,
-                    scope: billing_scope(),
-                },
-                Some(signed),
-                Some(signed),
-                NonceScope::Billing,
-            ),
+            (billing, Some(signed), Some(signed), NonceScope::Billing),
         ];
         for (kind, eoa_signed_action, signed_action, nonce_scope) in kinds {
             let request = v1_request(query_action, None);
-            let request = super::RpRequest {
+            let request = RpRequest {
                 kind,
                 ..decode_v1(RpModuleKind::Uniqueness, &request).expect("valid query")
             };
