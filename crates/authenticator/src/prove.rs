@@ -118,7 +118,7 @@ impl Authenticator {
         );
         Ok(match provekit_prover {
             None => entrypoint,
-            Some(prover) => entrypoint.with_v2_query_proofs(prover),
+            Some(prover) => entrypoint.with_v2_query_proof(prover),
         })
     }
 
