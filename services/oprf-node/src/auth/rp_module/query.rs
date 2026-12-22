@@ -1,18 +1,20 @@
 //! The RP-authorized OPRF query every RP route decodes its request into.
 
 use alloy::primitives::Signature;
-use ark_bn254::Bn254;
-use circom_types::groth16::Proof;
-use taceo_oprf::types::api::OprfRequest;
+use taceo_oprf::types::{OprfKeyId, api::OprfRequest};
 use world_id_primitives::{
     FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
     billing::BillingContext,
-    oprf::{NullifierOprfRequestAuthV1, RpSignatureVerification},
+    oprf::{
+        NullifierOprfRequestAuthV1, RpAuth, RpOprfRequestAuthV2, RpQuery, RpSignatureVerification,
+        SessionSignedAction,
+    },
     rp::RpId,
 };
 
 use crate::auth::{
     nonce_history::NonceScope,
+    query_proof::{QueryProof, QueryPublicInputs},
     rp_module::{RpModuleError, RpModuleKind},
 };
 
@@ -39,7 +41,7 @@ pub(super) fn decode_v1(
             signature: auth.signature,
             wip101_data: auth.wip101_data.as_deref(),
         },
-        proof: &auth.proof,
+        proof: QueryProof::Groth16(&auth.proof),
         blinded_query: request.blinded_query,
     })
 }
@@ -51,8 +53,7 @@ fn uniqueness_route_kind(
     verification: Option<RpSignatureVerification>,
 ) -> Result<RpQueryKind, RpModuleError> {
     match verification {
-        None if action.has_prefix(OprfPrefix::Uniqueness) => Ok(RpQueryKind::Uniqueness),
-        None => Err(RpModuleError::InvalidActionUniqueness { action }),
+        None => uniqueness_kind(action),
         Some(RpSignatureVerification::Billing {
             action: signed_action,
             scope,
@@ -70,20 +71,55 @@ fn session_route_kind(
     action: FieldElement,
     verification: Option<RpSignatureVerification>,
 ) -> Result<RpQueryKind, RpModuleError> {
-    let signed_action = match verification {
-        Some(RpSignatureVerification::Billing { .. })
-            if action.has_prefix(OprfPrefix::SessionOprfSeed) =>
-        {
-            return Err(RpModuleError::InvalidRpSignatureVerification {
-                context: "billing verification data is only allowed on billing queries",
-            });
+    if let Some(RpSignatureVerification::Billing { .. }) = verification
+        && action.has_prefix(OprfPrefix::SessionOprfSeed)
+    {
+        return Err(RpModuleError::InvalidRpSignatureVerification {
+            context: "billing verification data is only allowed on billing queries",
+        });
+    }
+    session_kind(action, verification.map(SignedAction::from))
+}
+
+/// Decodes a V2 request, which says itself what it is for.
+pub(super) fn decode_v2(
+    request: &OprfRequest<RpOprfRequestAuthV2>,
+) -> Result<RpRequest<'_>, RpModuleError> {
+    let auth = &request.auth;
+    let action = FieldElement::from(auth.action);
+    let kind = match auth.query {
+        RpQuery::Uniqueness => uniqueness_kind(action),
+        RpQuery::Session { signed_action } => {
+            session_kind(action, signed_action.map(SignedAction::from))
         }
-        verification => verification.map(|verification| SignedAction {
-            action: verification.action(),
-            required_prefix: verification.prefix(),
+        RpQuery::Billing {
+            signed_action,
+            scope,
+        } => Ok(RpQueryKind::Billing {
+            signed_action,
+            scope,
         }),
-    };
-    session_kind(action, signed_action)
+    }?;
+    Ok(RpRequest {
+        rp_id: auth.rp_id,
+        action,
+        nonce: FieldElement::from(auth.nonce),
+        merkle_root: FieldElement::from(auth.merkle_root),
+        created_at: auth.created_at,
+        expires_at: auth.expires_at,
+        kind,
+        credentials: RpCredentials::from(&auth.rp_auth),
+        proof: QueryProof::ProveKit(&auth.proof),
+        blinded_query: request.blinded_query,
+    })
+}
+
+fn uniqueness_kind(action: FieldElement) -> Result<RpQueryKind, RpModuleError> {
+    if action.has_prefix(OprfPrefix::Uniqueness) {
+        Ok(RpQueryKind::Uniqueness)
+    } else {
+        Err(RpModuleError::InvalidActionUniqueness { action })
+    }
 }
 
 /// The kind of a session query for `action`: a seed query (MSB `0x01`), which may carry the
@@ -122,6 +158,30 @@ struct SignedAction {
     required_prefix: OprfPrefix,
 }
 
+impl From<RpSignatureVerification> for SignedAction {
+    fn from(verification: RpSignatureVerification) -> Self {
+        Self {
+            action: verification.action(),
+            required_prefix: verification.prefix(),
+        }
+    }
+}
+
+impl From<SessionSignedAction> for SignedAction {
+    fn from(signed_action: SessionSignedAction) -> Self {
+        let (action, required_prefix) = match signed_action {
+            SessionSignedAction::Uniqueness(action) => (action, OprfPrefix::Uniqueness),
+            SessionSignedAction::EmbeddingSimilarity(action) => {
+                (action, OprfPrefix::EmbeddingSimilarity)
+            }
+        };
+        Self {
+            action,
+            required_prefix,
+        }
+    }
+}
+
 /// One RP-authorized OPRF query, decoded and checked from the auth of any RP route.
 pub(super) struct RpRequest<'a> {
     pub(super) rp_id: RpId,
@@ -133,11 +193,22 @@ pub(super) struct RpRequest<'a> {
     pub(super) expires_at: u64,
     pub(super) kind: RpQueryKind,
     pub(super) credentials: RpCredentials<'a>,
-    pub(super) proof: &'a Proof<Bn254>,
+    pub(super) proof: QueryProof<'a>,
     pub(super) blinded_query: ark_babyjubjub::EdwardsAffine,
 }
 
 impl RpRequest<'_> {
+    /// The public inputs of the query proof, for a query to the RP's `oprf_key_id`.
+    pub(super) fn public_inputs(&self, oprf_key_id: OprfKeyId) -> QueryPublicInputs {
+        QueryPublicInputs {
+            blinded_query: self.blinded_query,
+            merkle_root: *self.merkle_root,
+            oprf_key_id,
+            action: *self.action,
+            nonce: *self.nonce,
+        }
+    }
+
     /// The action the signature of an EOA-backed RP covers, if it covers one.
     pub(super) const fn eoa_signed_action(&self) -> Option<FieldElement> {
         match self.kind {
@@ -194,8 +265,23 @@ pub(super) struct RpCredentials<'a> {
     pub(super) wip101_data: Option<&'a [u8]>,
 }
 
+impl<'a> From<&'a RpAuth> for RpCredentials<'a> {
+    fn from(rp_auth: &'a RpAuth) -> Self {
+        match rp_auth {
+            RpAuth::Eoa { signature } => Self {
+                signature: Some(*signature),
+                wip101_data: None,
+            },
+            RpAuth::Wip101 { data } => Self {
+                signature: None,
+                wip101_data: Some(data),
+            },
+        }
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use alloy::signers::{SignerSync as _, local::LocalSigner};
     use ark_ff::PrimeField as _;
     use taceo_oprf::types::api::OprfRequest;
@@ -204,15 +290,16 @@ mod tests {
         FieldElement, OprfPrefix,
         billing::BillingContext,
         oprf::{
-            NullifierOprfRequestAuthV1, RpSignatureVerification, WorldIdRequestAuthError,
-            error_codes,
+            NullifierOprfRequestAuthV1, RpAuth, RpOprfRequestAuthV2, RpQuery,
+            RpSignatureVerification, SessionSignedAction, WorldIdRequestAuthError, error_codes,
         },
         rp::RpId,
     };
 
-    use super::{RpQueryKind, decode_v1};
+    use super::{RpQueryKind, decode_v1, decode_v2};
     use crate::auth::{
         nonce_history::NonceScope,
+        query_proof::QueryProof,
         rp_module::{RpModuleError, RpModuleKind, wip101},
     };
 
@@ -301,6 +388,43 @@ mod tests {
         }
     }
 
+    /// A V2 request of dummy data, with the shared fields of [`wip101::tests::dummy_auth`].
+    pub(crate) fn v2_request(
+        action: FieldElement,
+        rp_auth: RpAuth,
+        query: RpQuery,
+    ) -> OprfRequest<RpOprfRequestAuthV2> {
+        let v1 = wip101::tests::dummy_auth();
+        OprfRequest {
+            request_id: Uuid::new_v4(),
+            blinded_query: rand::random(),
+            auth: RpOprfRequestAuthV2 {
+                proof: serde_json::from_value(serde_json::json!({
+                    "narg_string": "",
+                    "hints": "",
+                }))
+                .expect("valid dummy proof"),
+                action: *action,
+                nonce: v1.nonce,
+                merkle_root: v1.merkle_root,
+                created_at: v1.created_at,
+                expires_at: v1.expires_at,
+                rp_id: v1.rp_id,
+                rp_auth,
+                query,
+            },
+        }
+    }
+
+    /// An EOA auth with a signature of a random signer.
+    pub(crate) fn dummy_eoa_auth() -> RpAuth {
+        RpAuth::Eoa {
+            signature: LocalSigner::random()
+                .sign_message_sync(b"dummy")
+                .expect("can sign"),
+        }
+    }
+
     fn outcome(result: Result<super::RpRequest<'_>, RpModuleError>) -> Result<RpQueryKind, String> {
         match result {
             Ok(request) => Ok(request.kind),
@@ -320,6 +444,10 @@ mod tests {
         let request = v1_request(action(action_msb), verification);
         let decoded = outcome(decode_v1(route, &request));
         let case = format!("{route:?} route, action MSB {action_msb:#04x}, {verification:?}");
+        assert_decoded(decoded, expected, &case);
+    }
+
+    fn assert_decoded(decoded: Result<RpQueryKind, String>, expected: &Decoded, case: &str) {
         match (decoded, expected) {
             (Ok(kind), Ok(expected)) => assert_eq!(kind, *expected, "{case}"),
             (Err(rejection), Err((close_code, context))) => assert!(
@@ -461,7 +589,9 @@ mod tests {
         assert_eq!(decoded.created_at, request.auth.created_at);
         assert_eq!(decoded.expires_at, request.auth.expires_at);
         assert_eq!(decoded.blinded_query, request.blinded_query);
-        assert!(std::ptr::eq(decoded.proof, &raw const request.auth.proof));
+        assert!(
+            matches!(decoded.proof, QueryProof::Groth16(proof) if std::ptr::eq(proof, &raw const request.auth.proof))
+        );
         assert_eq!(decoded.credentials.signature, None);
         assert_eq!(decoded.credentials.wip101_data, None);
 
@@ -474,6 +604,118 @@ mod tests {
         request.auth.wip101_data = Some(vec![0xab, 0xcd]);
         let decoded = decode_v1(RpModuleKind::Uniqueness, &request).expect("valid query");
         assert_eq!(decoded.credentials.wip101_data, Some(&[0xab, 0xcd][..]));
+    }
+
+    #[test]
+    fn v2_route_decodes_every_query() {
+        let session =
+            |signed_action: Option<SessionSignedAction>| RpQuery::Session { signed_action };
+        let signed_uniqueness = |msb| Some(SessionSignedAction::Uniqueness(action(msb)));
+        let signed_embedding_similarity =
+            |msb| Some(SessionSignedAction::EmbeddingSimilarity(action(msb)));
+        let seed = |signed_action_msb: Option<u8>| {
+            Ok(RpQueryKind::SessionSeed {
+                signed_action: signed_action_msb.map(action),
+            })
+        };
+        let billing = RpQuery::Billing {
+            signed_action: action(UNIQUENESS),
+            scope: billing_scope(),
+        };
+        let cases = [
+            (RpQuery::Uniqueness, UNIQUENESS, Ok(RpQueryKind::Uniqueness)),
+            (RpQuery::Uniqueness, SESSION_SEED, NOT_A_UNIQUENESS_ACTION),
+            (RpQuery::Uniqueness, SESSION_ACTION, NOT_A_UNIQUENESS_ACTION),
+            (
+                RpQuery::Uniqueness,
+                EMBEDDING_SIMILARITY,
+                NOT_A_UNIQUENESS_ACTION,
+            ),
+            (session(None), SESSION_SEED, seed(None)),
+            (
+                session(None),
+                SESSION_ACTION,
+                Ok(RpQueryKind::SessionAction),
+            ),
+            (session(None), UNIQUENESS, NOT_A_SESSION_ACTION),
+            (session(None), EMBEDDING_SIMILARITY, NOT_A_SESSION_ACTION),
+            (
+                session(signed_uniqueness(UNIQUENESS)),
+                SESSION_SEED,
+                seed(Some(UNIQUENESS)),
+            ),
+            (
+                session(signed_embedding_similarity(EMBEDDING_SIMILARITY)),
+                SESSION_SEED,
+                seed(Some(EMBEDDING_SIMILARITY)),
+            ),
+            (
+                session(signed_uniqueness(EMBEDDING_SIMILARITY)),
+                SESSION_SEED,
+                invalid_verification(MISLABELED_SIGNED_ACTION),
+            ),
+            (
+                session(signed_uniqueness(SESSION_SEED)),
+                SESSION_SEED,
+                invalid_verification(MISLABELED_SIGNED_ACTION),
+            ),
+            (
+                session(signed_embedding_similarity(UNIQUENESS)),
+                SESSION_SEED,
+                invalid_verification(MISLABELED_SIGNED_ACTION),
+            ),
+            (
+                session(signed_uniqueness(UNIQUENESS)),
+                SESSION_ACTION,
+                invalid_verification(ONLY_ON_SEED),
+            ),
+            (
+                session(signed_uniqueness(UNIQUENESS)),
+                UNIQUENESS,
+                NOT_A_SESSION_ACTION,
+            ),
+            // The billing check judges the actions of a billing query, not the decoder.
+            (billing, SESSION_SEED, Ok(billing_kind(UNIQUENESS))),
+        ];
+        for (query, action_msb, expected) in cases {
+            let request = v2_request(action(action_msb), dummy_eoa_auth(), query);
+            let case = format!("{query:?}, action MSB {action_msb:#04x}");
+            assert_decoded(outcome(decode_v2(&request)), &expected, &case);
+        }
+    }
+
+    #[test]
+    fn v2_decoding_borrows_the_request_and_maps_its_rp_auth() {
+        let RpAuth::Eoa { signature } = dummy_eoa_auth() else {
+            panic!("an EOA auth");
+        };
+        let mut request = v2_request(
+            action(UNIQUENESS),
+            RpAuth::Eoa { signature },
+            RpQuery::Uniqueness,
+        );
+        let decoded = decode_v2(&request).expect("valid query");
+        assert_eq!(decoded.rp_id, request.auth.rp_id);
+        assert_eq!(*decoded.action, request.auth.action);
+        assert_eq!(*decoded.nonce, request.auth.nonce);
+        assert_eq!(*decoded.merkle_root, request.auth.merkle_root);
+        assert_eq!(decoded.created_at, request.auth.created_at);
+        assert_eq!(decoded.expires_at, request.auth.expires_at);
+        assert_eq!(decoded.blinded_query, request.blinded_query);
+        assert!(
+            matches!(decoded.proof, QueryProof::ProveKit(proof) if std::ptr::eq(proof, &raw const request.auth.proof))
+        );
+        assert_eq!(decoded.credentials.signature, Some(signature));
+        assert_eq!(decoded.credentials.wip101_data, None);
+
+        for data in [&[][..], &[0xab, 0xcd][..]] {
+            request.auth.rp_auth = RpAuth::Wip101 {
+                data: alloy::primitives::Bytes::copy_from_slice(data),
+            };
+            let decoded = decode_v2(&request).expect("valid query");
+            assert_eq!(decoded.credentials.signature, None);
+            assert_eq!(decoded.credentials.wip101_data, Some(data));
+        }
     }
 
     /// What each kind means for the RP's signature, a WIP-101 contract and the nonce.
