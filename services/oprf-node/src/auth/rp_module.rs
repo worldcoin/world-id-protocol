@@ -323,6 +323,7 @@ impl RpModuleAuth {
         request: &RpRequest<'_>,
     ) -> Result<OprfKeyId, RpModuleError> {
         self.check_billing(request)?;
+        self.validate_timestamps(request.created_at, request.expires_at)?;
         let (rp_check, merkle_check) = tokio::join!(
             self.check_rp_authorization(request),
             self.merkle_watcher.ensure_root_valid(request.merkle_root),
@@ -363,13 +364,11 @@ impl RpModuleAuth {
         self.check_billing_query(request.action, *signed_action, scope, request.rp_id)
     }
 
-    /// Checks the timestamps of `request` and that its RP authorized it, and returns the RP's
-    /// OPRF key.
+    /// Checks that the RP of `request` authorized it, and returns the RP's OPRF key.
     async fn check_rp_authorization(
         &self,
         request: &RpRequest<'_>,
     ) -> Result<OprfKeyId, RpModuleError> {
-        self.validate_timestamps(request.created_at, request.expires_at)?;
         tracing::trace!("fetching RP info...");
         let rp = self.rp_registry_watcher.get_rp(request.rp_id).await?;
         self.check_signer(&rp, request).await?;

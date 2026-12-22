@@ -1278,6 +1278,21 @@ fn dispatch_request() -> OprfRequest<NullifierOprfRequestAuthV1> {
     }
 }
 
+/// Timestamps need no lookup, so a query that fails them costs the node no RPC call.
+#[tokio::test]
+async fn test_expired_request_is_rejected_without_an_rpc_call() {
+    let rpc = Asserter::new();
+    rpc.push_failure_msg("no RPC call is expected");
+    let authenticator = RpModuleAuth::new_uniqueness(mock_auth_args(rpc.clone().into()));
+    // The dummy request expired at UNIX time 2.
+    let auth_error = authenticator
+        .authenticate(&dispatch_request())
+        .await
+        .expect_err("an expired request must fail");
+    assert_eq!(auth_error.code(), error_codes::RP_SIGNATURE_EXPIRED);
+    assert_eq!(rpc.read_q().len(), 1, "the queued RPC response was used");
+}
+
 #[tokio::test]
 async fn test_dispatch_contract_signer_verifies_wip101() {
     let authenticator = mock_session_auth(wip101::tests::provider_with_success(
