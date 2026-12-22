@@ -115,19 +115,26 @@ impl DevClient for WorldIdIssuerSchemaDevClient {
             setup.key_index,
         );
 
-        let query_material = self.components.artifacts.query_material()?;
-        let oprf_entry_point = OprfEntrypoint::new(
-            &config.nodes,
-            config.threshold,
-            &query_material,
-            authenticator_input,
-            &connector,
-        );
-        let oprf_entry_point = match self.components.oprf_query_mode {
-            OprfQueryMode::V1 => oprf_entry_point,
-            OprfQueryMode::V2 => {
-                oprf_entry_point.with_v2_query_proof(self.components.artifacts.oprf_query_prover()?)
-            }
+        // The Groth16 material must outlive the entrypoint that borrows it.
+        let query_material = match self.components.oprf_query_mode {
+            OprfQueryMode::V1 => Some(self.components.artifacts.query_material()?),
+            OprfQueryMode::V2 => None,
+        };
+        let oprf_entry_point = match &query_material {
+            Some(query_material) => OprfEntrypoint::new(
+                &config.nodes,
+                config.threshold,
+                query_material,
+                authenticator_input,
+                &connector,
+            ),
+            None => OprfEntrypoint::new_v2(
+                &config.nodes,
+                config.threshold,
+                self.components.artifacts.oprf_query_prover()?,
+                authenticator_input,
+                &connector,
+            ),
         };
 
         let (_blinding_factor, share_epoch) = oprf_entry_point

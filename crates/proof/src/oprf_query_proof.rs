@@ -109,10 +109,8 @@ pub struct OprfEntrypoint<'a> {
     /// The minimum number of OPRF nodes responses required to compute a valid nullifier. The
     /// source of truth for this value lives in the `OprfKeyRegistry` contract.
     threshold: usize,
-    /// The material for the Groth16 query proof circuit.
-    query_material: &'a CircomGroth16Material,
-    /// The ProveKit query prover, set in [`OprfQueryMode::V2`] only.
-    provekit_prover: Option<OprfQueryProver>,
+    /// What proves the query proofs, which decides the routes the queries are sent to.
+    query_prover: QueryProver<'a>,
     /// See [`AuthenticatorProofInput`] for more details. This is owned to zeroize signing key after use.
     authenticator_input: AuthenticatorProofInput,
     /// The network connector to make requests.
@@ -162,24 +160,33 @@ impl<'a> OprfEntrypoint<'a> {
         Self {
             services,
             threshold,
-            query_material,
-            provekit_prover: None,
+            query_prover: QueryProver::Groth16(query_material),
             authenticator_input,
             connector,
         }
     }
 
-    /// Sends [`OprfQueryMode::V2`] queries, with a ProveKit query proof from `prover`.
-    #[must_use]
-    pub fn with_v2_query_proof(mut self, prover: OprfQueryProver) -> Self {
-        self.provekit_prover = Some(prover);
-        self
+    /// Creates an entrypoint that sends ProveKit query proofs from `prover` to the V2 routes.
+    pub fn new_v2(
+        services: &'a [String],
+        threshold: usize,
+        prover: OprfQueryProver,
+        authenticator_input: AuthenticatorProofInput,
+        connector: &'a Connector,
+    ) -> Self {
+        Self {
+            services,
+            threshold,
+            query_prover: QueryProver::ProveKit(Box::new(prover)),
+            authenticator_input,
+            connector,
+        }
     }
 
     const fn mode(&self) -> OprfQueryMode {
-        match self.provekit_prover {
-            Some(_) => OprfQueryMode::V2,
-            None => OprfQueryMode::V1,
+        match self.query_prover {
+            QueryProver::Groth16(_) => OprfQueryMode::V1,
+            QueryProver::ProveKit(_) => OprfQueryMode::V2,
         }
     }
 
@@ -616,12 +623,12 @@ impl<'a> OprfEntrypoint<'a> {
         };
         let blinded_query = check_query_input_validity(&query_proof_input)?;
 
-        let proof = match &self.provekit_prover {
-            Some(prover) => {
+        let proof = match &self.query_prover {
+            QueryProver::ProveKit(prover) => {
                 tracing::debug!("generating ProveKit query proof");
                 let proof = generate_oprf_query_proof_with_prover(
                     query_proof_input.clone(),
-                    prover.clone(),
+                    OprfQueryProver::clone(prover),
                 )?;
                 if proof.q != blinded_query {
                     return Err(ProofError::InternalError(eyre::eyre!(
@@ -630,9 +637,8 @@ impl<'a> OprfEntrypoint<'a> {
                 }
                 QueryProof::ProveKit(proof.proof)
             }
-            None => {
+            QueryProver::Groth16(query_material) => {
                 tracing::debug!("generating Groth16 query proof");
-                let query_material = self.query_material;
                 let (proof, public_inputs) =
                     query_material.generate_proof(&query_proof_input, rng)?;
                 query_material.verify_proof(&proof, &public_inputs)?;
@@ -682,6 +688,14 @@ impl<'a> OprfEntrypoint<'a> {
 
         Ok(verifiable_oprf_output)
     }
+}
+
+/// What an [`OprfEntrypoint`] proves its query proofs with.
+enum QueryProver<'a> {
+    /// [`OprfQueryMode::V1`], with the material of the Groth16 query proof circuit.
+    Groth16(&'a CircomGroth16Material),
+    /// [`OprfQueryMode::V2`].
+    ProveKit(Box<OprfQueryProver>),
 }
 
 /// Intermediate result from query proof generation.
@@ -1231,25 +1245,28 @@ mod tests {
         let query_material = artifacts.query_material().unwrap();
         let services = [];
         let connector = Connector::Plain;
-        let entrypoint = || {
-            let input = AuthenticatorProofInput::new(
-                key_set.clone(),
-                inclusion_proof.clone(),
-                sk.clone(),
-                0,
-            );
-            OprfEntrypoint::new(&services, 1, &query_material, input, &connector)
+        let input = || {
+            AuthenticatorProofInput::new(key_set.clone(), inclusion_proof.clone(), sk.clone(), 0)
         };
         let mut rng = rand::thread_rng();
         let (action, nonce, rp_id) = (7u64.into(), 11u64.into(), 42u64.into());
 
-        let v1 = entrypoint()
+        let v1 = OprfEntrypoint::new(&services, 1, &query_material, input(), &connector);
+        assert_eq!(v1.mode(), OprfQueryMode::V1);
+        let v1 = v1
             .generate_query_proof(action, nonce, rp_id, &mut rng)
             .unwrap();
         assert!(matches!(v1.proof, QueryProof::Groth16(_)));
 
-        let v2 = entrypoint()
-            .with_v2_query_proof(artifacts.oprf_query_prover().unwrap())
+        let v2 = OprfEntrypoint::new_v2(
+            &services,
+            1,
+            artifacts.oprf_query_prover().unwrap(),
+            input(),
+            &connector,
+        );
+        assert_eq!(v2.mode(), OprfQueryMode::V2);
+        let v2 = v2
             .generate_query_proof(action, nonce, rp_id, &mut rng)
             .unwrap();
         assert!(matches!(v2.proof, QueryProof::ProveKit(_)));
