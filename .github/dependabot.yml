@@ -3,19 +3,129 @@ updates:
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
-      interval: "monthly"
+      interval: "daily"
     assignees:
       - "kilianglas"
       - "Dzejkop"
     cooldown:
       default-days: 14 # Never propose a release that has been public for less than 14 days
+    open-pull-requests-limit: 10
+    versioning-strategy: increase-if-necessary
+    # Avoid routine major-upgrade PRs; major security fixes are still allowed.
+    allow:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch
+    commit-message:
+      prefix: "chore(cargo)"
+    groups:
+      cargo-patch:
+        patterns: ["*"]
+        update-types: ["patch"]
+      cargo-minor:
+        patterns: ["*"]
+        update-types: ["minor"]
+      cargo-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
-      interval: "monthly"
+      interval: "daily"
     assignees:
       - "kilianglas"
       - "Dzejkop"
     cooldown:
       default-days: 7
+    open-pull-requests-limit: 10
+    # Avoid routine major-upgrade PRs for public actions.
+    # Major upgrades for security fixes are still allowed.
+    allow:
+      - dependency-name: "worldcoin/*"  # All update types for worldcoin actions.
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch
+    commit-message:
+      prefix: "chore(github-actions)"
+    groups:
+      internal-actions:
+        patterns: ["worldcoin/*"]
+      public-actions-minor:
+        patterns: ["*"]
+        exclude-patterns: ["worldcoin/*"]
+        update-types: ["minor"]
+      public-actions-patch:
+        patterns: ["*"]
+        exclude-patterns: ["worldcoin/*"]
+        update-types: ["patch"]
+      public-actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        exclude-patterns: ["worldcoin/*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "npm"
+    directory: "/circom/tests"
+    schedule:
+      interval: "daily"
+    assignees:
+      - "kilianglas"
+      - "Dzejkop"
+    cooldown:
+      default-days: 2
+    open-pull-requests-limit: 10
+    versioning-strategy: increase
+    # Avoid routine major-upgrade PRs; major security fixes are still allowed.
+    allow:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch
+    commit-message:
+      prefix: "chore(npm)"
+    groups:
+      npm-patch:
+        patterns: ["*"]
+        update-types: ["patch"]
+      npm-minor:
+        patterns: ["*"]
+        update-types: ["minor"]
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "docker"
+    directories:
+      - "**/*"
+    schedule:
+      interval: "daily"
+    assignees:
+      - "kilianglas"
+      - "Dzejkop"
+    cooldown:
+      default-days: 2
+    open-pull-requests-limit: 10
+    # Avoid routine major-upgrade PRs for versioned image tags.
+    allow:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-minor
+          - version-update:semver-patch
+    commit-message:
+      prefix: "chore(docker)"
+    groups:
+      docker-patch:
+        patterns: ["*"]
+        update-types: ["patch"]
+      docker-minor:
+        patterns: ["*"]
+        update-types: ["minor"]
+      docker-security:
+        applies-to: security-updates
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
