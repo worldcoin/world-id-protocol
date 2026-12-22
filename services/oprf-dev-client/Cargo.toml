@@ -8,41 +8,19 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
-alloy = { workspace = true, features = ["full", "rpc", "rpc-client-ws"] }
-ark-babyjubjub = { workspace = true }
-ark-bn254 = { workspace = true }
-ark-ff = { workspace = true }
-ark-groth16 = { workspace = true, features = ["parallel"] }
+alloy = { workspace = true, features = ["signer-local"] }
 backon = { workspace = true }
 clap = { workspace = true, features = ["derive", "env"] }
 eyre = { workspace = true }
-humantime = { workspace = true }
 rand = { workspace = true }
-rand_chacha = { workspace = true }
-reqwest.workspace = true
 rustls = { workspace = true }
-secrecy = { workspace = true }
-serde = { workspace = true }
-taceo-oprf = { workspace = true, features = ["core", "dev-client"] }
+taceo-oprf = { workspace = true, features = ["client", "core", "types"] }
 telemetry-batteries = { workspace = true }
-tokio = { workspace = true, features = [
-  "net",
-  "rt-multi-thread",
-  "signal",
-  "sync",
-  "time",
-  "tokio-macros",
-] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tracing = { workspace = true }
-uuid = { workspace = true, features = ["serde", "v4"] }
+uuid = { workspace = true, features = ["v4"] }
 webpki-roots = { workspace = true }
 world-id-core = { workspace = true, features = ["authenticator", "embed-zkeys"] }
 world-id-primitives = { workspace = true }
-# The ProveKit query prover and verifier need `nargo` on PATH at build time.
-world-id-proof = { workspace = true, features = ["embed-oprf-query-prover", "embed-oprf-query-verifier"] }
-world-id-test-utils = { workspace = true }
-
-[dev-dependencies]
-circom-types = { workspace = true, features = ["bn254", "groth16"] }
-ciborium = { workspace = true }
-serde_json = { workspace = true }
+# The ProveKit query prover needs `nargo` on PATH at build time.
+world-id-proof = { workspace = true, features = ["embed-oprf-query-prover"] }

@@ -6,7 +6,8 @@ use world_id_primitives::{
     billing::{BillingContext, BillingPeriod, BillingRegistration, RegistrationAuthorization},
 };
 use world_id_proof::{
-    AuthenticatorProofInput, FullOprfOutput, OprfEntrypoint, OprfQueryMode, ProofCompression,
+    AuthenticatorProofInput, FullOprfOutput, OprfEntrypoint, OprfQueryMode, PreparedNullifierQuery,
+    ProofCompression,
     nullifier_proof::{CircomGroth16Material, generate_nullifier_proof},
 };
 
@@ -79,21 +80,7 @@ impl Authenticator {
         query_material: &'a CircomGroth16Material,
         account_inclusion_proof: Option<AccountInclusionProof<TREE_DEPTH>>,
     ) -> Result<OprfEntrypoint<'a>, AuthenticatorError> {
-        // Check OPRF Config
-        let services = self.config.nullifier_oracle_urls();
-        if services.is_empty() {
-            return Err(AuthenticatorError::Generic(
-                "No nullifier oracle URLs configured".to_string(),
-            ));
-        }
-        let requested_threshold = self.config.nullifier_oracle_threshold();
-        if requested_threshold == 0 {
-            return Err(AuthenticatorError::InvalidConfig {
-                attribute: "nullifier_oracle_threshold".to_string(),
-                reason: "must be at least 1".to_string(),
-            });
-        }
-        let threshold = requested_threshold.min(services.len());
+        let (services, threshold) = self.oprf_nodes()?;
 
         let provekit_prover = match self.oprf_query_mode {
             OprfQueryMode::V1 => None,
@@ -120,6 +107,27 @@ impl Authenticator {
             None => entrypoint,
             Some(prover) => entrypoint.with_v2_query_proofs(prover),
         })
+    }
+
+    /// The configured OPRF Nodes and how many of them need to respond.
+    ///
+    /// # Errors
+    /// Will return an error if there are no OPRF Nodes configured or if the threshold is invalid.
+    fn oprf_nodes(&self) -> Result<(&[String], usize), AuthenticatorError> {
+        let services = self.config.nullifier_oracle_urls();
+        if services.is_empty() {
+            return Err(AuthenticatorError::Generic(
+                "No nullifier oracle URLs configured".to_string(),
+            ));
+        }
+        let requested_threshold = self.config.nullifier_oracle_threshold();
+        if requested_threshold == 0 {
+            return Err(AuthenticatorError::InvalidConfig {
+                attribute: "nullifier_oracle_threshold".to_string(),
+                reason: "must be at least 1".to_string(),
+            });
+        }
+        Ok((services, requested_threshold.min(services.len())))
     }
 
     pub(crate) async fn prepare_authenticator_input(
@@ -185,6 +193,27 @@ impl Authenticator {
         now: u64,
         account_inclusion_proof: Option<AccountInclusionProof<TREE_DEPTH>>,
     ) -> Result<FullOprfOutput, AuthenticatorError> {
+        let query = self
+            .prepare_nullifier_query(proof_request, now, account_inclusion_proof)
+            .await?;
+        self.send_nullifier_query(query).await
+    }
+
+    /// Proves the OPRF query of [`Self::generate_nullifier`] without sending it to the OPRF Nodes.
+    ///
+    /// [`Self::send_nullifier_query`] sends it. The OPRF Nodes reject it once the request's
+    /// `created_at` is too old for them.
+    ///
+    /// # Errors
+    /// - Will raise a [`ProofError`](world_id_proof::ProofError) if `proof_request` cannot be
+    ///   proven or has expired at `now`.
+    /// - Raises an error if the OPRF Nodes configuration is not correctly set.
+    pub async fn prepare_nullifier_query(
+        &self,
+        proof_request: &ProofRequest,
+        now: u64,
+        account_inclusion_proof: Option<AccountInclusionProof<TREE_DEPTH>>,
+    ) -> Result<PreparedNullifierQuery, AuthenticatorError> {
         proof_request.validate_proof_type()?;
         reject_embedding_similarity(proof_request)?;
         let mut rng = rand::rngs::OsRng;
@@ -197,9 +226,21 @@ impl Authenticator {
             .get_oprf_entrypoint(&query_material, account_inclusion_proof)
             .await?;
 
-        Ok(oprf_entrypoint
-            .gen_nullifier(&mut rng, proof_request, now)
-            .await?)
+        Ok(oprf_entrypoint.prepare_nullifier_query(&mut rng, proof_request, now)?)
+    }
+
+    /// Sends a query from [`Self::prepare_nullifier_query`] to the OPRF Nodes.
+    ///
+    /// # Errors
+    /// - Will raise a [`ProofError`](world_id_proof::ProofError) on network issues or unexpected
+    ///   responses from OPRF Nodes, or if they reject the query.
+    /// - Raises an error if the OPRF Nodes configuration is not correctly set.
+    pub async fn send_nullifier_query(
+        &self,
+        query: PreparedNullifierQuery,
+    ) -> Result<FullOprfOutput, AuthenticatorError> {
+        let (services, threshold) = self.oprf_nodes()?;
+        Ok(query.send(services, threshold, &self.ws_connector).await?)
     }
 
     /// Generates the billing nullifier of `scope` for a Proof of Embedding Similarity request
