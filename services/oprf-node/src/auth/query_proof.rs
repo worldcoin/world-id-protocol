@@ -200,7 +200,7 @@ impl From<&QueryProofError> for WorldIdRequestAuthError {
 
 #[cfg(test)]
 mod tests {
-    use std::{num::NonZeroUsize, sync::Arc};
+    use std::{num::NonZeroUsize, sync::Arc, time::Duration};
 
     use alloy::primitives::U160;
     use taceo_oprf::types::OprfKeyId;
@@ -266,11 +266,11 @@ mod tests {
             serde_json::from_value(serde_json::json!({ "narg_string": "", "hints": "" }))
                 .expect("valid dummy proof");
         for verifier in [&verifier, &other_route] {
-            let error = verifier
-                .verify(QueryProof::ProveKit(&provekit_proof), public_inputs())
+            let verification =
+                verifier.verify(QueryProof::ProveKit(&provekit_proof), public_inputs());
+            tokio::time::timeout(Duration::from_millis(200), verification)
                 .await
-                .expect_err("no slot is free");
-            assert!(matches!(error, QueryProofError::Overloaded));
+                .expect_err("should wait while no slot is free");
         }
 
         let groth16_proof = wip101::tests::dummy_auth().proof;
