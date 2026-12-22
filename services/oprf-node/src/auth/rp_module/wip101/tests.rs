@@ -40,8 +40,7 @@ pub(crate) fn relying_party(account_type: RpAccountType) -> RelyingParty {
     }
 }
 
-/// `verify_wip101` only reads `action`, `nonce`, `created_at`, `expires_at` and
-/// `wip101_data`; everything else is dummy data.
+/// A V1 auth of dummy data.
 pub(crate) fn dummy_auth() -> NullifierOprfRequestAuthV1 {
     NullifierOprfRequestAuthV1 {
         proof: circom_types::groth16::Proof {
@@ -63,17 +62,27 @@ pub(crate) fn dummy_auth() -> NullifierOprfRequestAuthV1 {
     }
 }
 
+/// The `verifyRpRequest` call for [`dummy_auth`] with auxiliary `data`.
+fn dummy_call(data: Bytes) -> IWIP101::verifyRpRequestCall {
+    let auth = dummy_auth();
+    super::verify_rp_request_call(
+        auth.nonce,
+        auth.created_at,
+        auth.expires_at,
+        auth.action,
+        data,
+    )
+}
+
 pub(crate) fn success_magic_response() -> Bytes {
     Bytes::from(FixedBytes::<4>::from(super::SUCCESS_MAGIC_VALUE).abi_encode())
 }
 
 #[tokio::test]
 async fn verify_success() {
-    let auth = dummy_auth();
     relying_party(RpAccountType::Contract)
-        .verify_wip101(
-            auth.action,
-            &auth,
+        .verify_wip101_call(
+            dummy_call(Bytes::new()),
             &provider_with_success(&success_magic_response()),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -84,12 +93,10 @@ async fn verify_success() {
 
 #[tokio::test]
 async fn verify_wrong_magic() {
-    let auth = dummy_auth();
     let response = FixedBytes::<4>::from([0xde, 0xad, 0xbe, 0xef]).abi_encode();
     let error = relying_party(RpAccountType::Contract)
-        .verify_wip101(
-            auth.action,
-            &auth,
+        .verify_wip101_call(
+            dummy_call(Bytes::new()),
             &provider_with_success(&Bytes::from(response)),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -101,15 +108,13 @@ async fn verify_wrong_magic() {
 
 #[tokio::test]
 async fn verify_custom_error() {
-    let auth = dummy_auth();
     let revert = IWIP101::RpInvalidRequest {
         code: U256::from(42),
     }
     .abi_encode();
     let error = relying_party(RpAccountType::Contract)
-        .verify_wip101(
-            auth.action,
-            &auth,
+        .verify_wip101_call(
+            dummy_call(Bytes::new()),
             &provider_with_revert(&revert.into()),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -121,11 +126,9 @@ async fn verify_custom_error() {
 
 #[tokio::test]
 async fn verify_plain_revert() {
-    let auth = dummy_auth();
     let error = relying_party(RpAccountType::Contract)
-        .verify_wip101(
-            auth.action,
-            &auth,
+        .verify_wip101_call(
+            dummy_call(Bytes::new()),
             &provider_with_revert(&Bytes::from_static(b"reason")),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -137,11 +140,9 @@ async fn verify_plain_revert() {
 
 #[tokio::test]
 async fn verify_empty_revert_is_incompatible() {
-    let auth = dummy_auth();
     let error = relying_party(RpAccountType::Contract)
-        .verify_wip101(
-            auth.action,
-            &auth,
+        .verify_wip101_call(
+            dummy_call(Bytes::new()),
             &provider_with_revert(&Bytes::new()),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -153,12 +154,9 @@ async fn verify_empty_revert_is_incompatible() {
 
 #[tokio::test]
 async fn verify_auxiliary_data_limits() {
-    let mut auth = dummy_auth();
-    auth.wip101_data = Some(vec![0xab; super::MAX_AUX_DATA_SIZE]);
     relying_party(RpAccountType::Contract)
-        .verify_wip101(
-            auth.action,
-            &auth,
+        .verify_wip101_call(
+            dummy_call(Bytes::from(vec![0xab; super::MAX_AUX_DATA_SIZE])),
             &provider_with_success(&success_magic_response()),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -166,11 +164,9 @@ async fn verify_auxiliary_data_limits() {
         .await
         .expect("maximum auxiliary data size should succeed");
 
-    auth.wip101_data = Some(vec![0xab; super::MAX_AUX_DATA_SIZE + 1]);
     let error = relying_party(RpAccountType::Contract)
-        .verify_wip101(
-            auth.action,
-            &auth,
+        .verify_wip101_call(
+            dummy_call(Bytes::from(vec![0xab; super::MAX_AUX_DATA_SIZE + 1])),
             &Asserter::new().into(),
             TEST_TIMEOUT,
             TEST_GAS_LIMIT,
@@ -192,11 +188,9 @@ async fn verify_timeout() {
         .build()
         .expect("can build provider");
 
-    let auth = dummy_auth();
     let error = relying_party(RpAccountType::Contract)
-        .verify_wip101(
-            auth.action,
-            &auth,
+        .verify_wip101_call(
+            dummy_call(Bytes::new()),
             &provider,
             Duration::from_millis(100),
             TEST_GAS_LIMIT,

@@ -27,8 +27,8 @@ use crate::{
         merkle_watcher::MerkleWatcher,
         nonce_history::NonceHistory,
         rp_module::{
-            RpAccountType, RpModuleAuth, RpModuleAuthArgs, RpModuleError, wip101,
-            wip101::Wip101Error,
+            RpAccountType, RpModuleAuth, RpModuleAuthArgs, RpModuleError, RpModuleKind, query,
+            wip101, wip101::Wip101Error,
         },
         rp_registry_watcher::RpRegistryWatcher,
         tests::{
@@ -1261,6 +1261,15 @@ fn mock_auth_args(rpc_provider: taceo_nodes_common::web3::HttpRpcProvider) -> Rp
     }
 }
 
+/// The query of a V1 `request` sent to the `route` module.
+fn decoded(
+    route: RpModuleKind,
+    request: &OprfRequest<NullifierOprfRequestAuthV1>,
+) -> query::RpRequest<'_> {
+    query::decode_v1(route, request).expect("valid query")
+}
+
+/// A uniqueness request of dummy data.
 fn dispatch_request() -> OprfRequest<NullifierOprfRequestAuthV1> {
     OprfRequest {
         request_id: Uuid::new_v4(),
@@ -1277,7 +1286,7 @@ async fn test_dispatch_contract_signer_verifies_wip101() {
     let request = dispatch_request();
     let rp = wip101::tests::relying_party(RpAccountType::Contract);
     authenticator
-        .ensure_signature_valid(&rp, request.auth.action, &request)
+        .check_signer(&rp, &decoded(RpModuleKind::Uniqueness, &request))
         .await
         .expect("contract RP with valid WIP101 response should pass");
 }
@@ -1296,7 +1305,7 @@ async fn test_dispatch_contract_signer_ignores_a_signature() {
     );
     let rp = wip101::tests::relying_party(RpAccountType::Contract);
     authenticator
-        .ensure_signature_valid(&rp, request.auth.action, &request)
+        .check_signer(&rp, &decoded(RpModuleKind::Uniqueness, &request))
         .await
         .expect("contract RP with valid WIP101 response should pass");
 }
@@ -1319,13 +1328,13 @@ async fn test_dispatch_enforces_wip101_gas_limit() -> eyre::Result<()> {
     let mut request = dispatch_request();
     request.auth.wip101_data = Some(vec![0xab; 1024]);
     authenticator
-        .ensure_signature_valid(&rp, request.auth.action, &request)
+        .check_signer(&rp, &decoded(RpModuleKind::Uniqueness, &request))
         .await?;
 
     // This limit cannot cover the calldata, even for a signer that always succeeds.
     authenticator.wip101_gas_limit = std::num::NonZeroU64::new(30_000).expect("nonzero limit");
     let error = authenticator
-        .ensure_signature_valid(&rp, request.auth.action, &request)
+        .check_signer(&rp, &decoded(RpModuleKind::Uniqueness, &request))
         .await
         .expect_err("an over-budget callback must fail without an uncapped retry");
     assert!(
@@ -1339,12 +1348,13 @@ async fn test_dispatch_enforces_wip101_gas_limit() -> eyre::Result<()> {
 async fn test_dispatch_contract_signer_rejects_rp_signature_verification() {
     let authenticator = mock_session_auth(Asserter::new().into());
     let mut request = dispatch_request();
+    request.auth.action = action_with_msb(OprfPrefix::SessionOprfSeed as u8);
     request.auth.rp_signature_verification = Some(RpSignatureVerification::UniquenessAction {
         action: action_with_msb(0x00).into(),
     });
     let rp = wip101::tests::relying_party(RpAccountType::Contract);
     let error = authenticator
-        .ensure_signature_valid(&rp, request.auth.action, &request)
+        .check_signer(&rp, &decoded(RpModuleKind::Session, &request))
         .await
         .expect_err("verification data on contract RP must fail");
     assert!(matches!(
@@ -1359,7 +1369,7 @@ async fn test_dispatch_incompatible_wip101_signer() {
     let request = dispatch_request();
     let rp = wip101::tests::relying_party(RpAccountType::IncompatibleWip101);
     let error = authenticator
-        .ensure_signature_valid(&rp, request.auth.action, &request)
+        .check_signer(&rp, &decoded(RpModuleKind::Uniqueness, &request))
         .await
         .expect_err("incompatible WIP101 signer must fail");
     assert!(matches!(
