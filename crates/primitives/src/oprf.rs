@@ -976,6 +976,129 @@ mod tests {
         );
     }
 
+    /// A V1 wire encoding as deployed nodes and clients exchange it, kept under
+    /// `tests/fixtures/oprf_v1`.
+    struct Golden {
+        json: &'static str,
+        cbor_hex: &'static str,
+    }
+
+    macro_rules! golden {
+        ($name:literal) => {
+            Golden {
+                json: include_str!(concat!("../tests/fixtures/oprf_v1/", $name, ".json")),
+                cbor_hex: include_str!(concat!("../tests/fixtures/oprf_v1/", $name, ".cbor.hex")),
+            }
+        };
+    }
+
+    const NULLIFIER_AUTH_MINIMAL: Golden = golden!("nullifier_auth_minimal");
+    const NULLIFIER_AUTH_FULL: Golden = golden!("nullifier_auth_full");
+    const CREDENTIAL_BLINDING_FACTOR_AUTH: Golden = golden!("credential_blinding_factor_auth");
+
+    impl Golden {
+        fn json(&self) -> serde_json::Value {
+            serde_json::from_str(self.json).expect("golden JSON")
+        }
+
+        fn cbor(&self) -> Vec<u8> {
+            hex::decode(self.cbor_hex.trim()).expect("golden CBOR hex")
+        }
+
+        /// Decodes both encodings as `T`, checks each decoded value encodes back to exactly both,
+        /// and returns the value.
+        fn decode<T: Serialize + serde::de::DeserializeOwned>(&self) -> T {
+            let from_json: T = serde_json::from_str(self.json).expect("golden JSON decodes");
+            let from_cbor: T =
+                ciborium::from_reader(self.cbor().as_slice()).expect("golden CBOR decodes");
+            for decoded in [&from_json, &from_cbor] {
+                assert_eq!(serde_json::to_value(decoded).unwrap(), self.json());
+                assert_eq!(hex::encode(cbor(decoded)), hex::encode(self.cbor()));
+            }
+            from_json
+        }
+    }
+
+    #[test]
+    fn nullifier_auth_v1_golden_omits_absent_optional_fields() {
+        let auth: NullifierOprfRequestAuthV1 = NULLIFIER_AUTH_MINIMAL.decode();
+        assert_eq!(auth.action, ark_babyjubjub::Fq::from(1u64));
+        assert_eq!(auth.nonce, ark_babyjubjub::Fq::from(2u64));
+        assert_eq!(auth.merkle_root, ark_babyjubjub::Fq::from(3u64));
+        assert_eq!((auth.created_at, auth.expires_at), (4, 5));
+        assert_eq!(auth.rp_id, RpId::new(6));
+        assert_eq!(auth.signature, None);
+        assert_eq!(auth.wip101_data, None);
+        assert_eq!(auth.rp_signature_verification, None);
+    }
+
+    /// Empty auxiliary data stays present: the nodes reject it on an EOA-backed RP, absent data
+    /// they do not.
+    #[test]
+    fn nullifier_auth_v1_golden_keeps_empty_wip101_data_present() {
+        let auth: NullifierOprfRequestAuthV1 = NULLIFIER_AUTH_FULL.decode();
+        assert_eq!(auth.wip101_data, Some(Vec::new()));
+        assert_eq!(
+            auth.signature,
+            Some(alloy_primitives::Signature::new(
+                U256::from(1u64),
+                U256::from(2u64),
+                false
+            ))
+        );
+        assert_eq!(auth.rp_signature_verification, Some(billing_verification()));
+    }
+
+    #[test]
+    fn nullifier_auth_v1_accepts_the_legacy_timestamp_keys() {
+        const LEGACY_KEYS: [(&str, &str); 2] = [
+            ("created_at", "current_time_stamp"),
+            ("expires_at", "expiration_timestamp"),
+        ];
+
+        let mut json = NULLIFIER_AUTH_MINIMAL.json();
+        let object = json.as_object_mut().unwrap();
+        for (key, legacy_key) in LEGACY_KEYS {
+            let value = object.remove(key).unwrap();
+            object.insert(legacy_key.to_string(), value);
+        }
+        let from_json: NullifierOprfRequestAuthV1 = serde_json::from_value(json).unwrap();
+
+        let ciborium::Value::Map(mut entries) =
+            ciborium::from_reader(NULLIFIER_AUTH_MINIMAL.cbor().as_slice()).unwrap()
+        else {
+            panic!("the golden CBOR is a map");
+        };
+        for (key, _) in &mut entries {
+            if let Some((_, legacy_key)) = LEGACY_KEYS
+                .iter()
+                .find(|(current, _)| key.as_text() == Some(current))
+            {
+                *key = ciborium::Value::Text((*legacy_key).to_string());
+            }
+        }
+        let from_cbor: NullifierOprfRequestAuthV1 =
+            ciborium::from_reader(cbor(&ciborium::Value::Map(entries)).as_slice()).unwrap();
+
+        for auth in [from_json, from_cbor] {
+            assert_eq!((auth.created_at, auth.expires_at), (4, 5));
+            assert_eq!(
+                serde_json::to_value(&auth).unwrap(),
+                NULLIFIER_AUTH_MINIMAL.json()
+            );
+        }
+    }
+
+    #[test]
+    fn credential_blinding_factor_auth_v1_golden() {
+        let auth: CredentialBlindingFactorOprfRequestAuthV1 =
+            CREDENTIAL_BLINDING_FACTOR_AUTH.decode();
+        assert_eq!(auth.action, ark_babyjubjub::Fq::from(0u64));
+        assert_eq!(auth.nonce, ark_babyjubjub::Fq::from(2u64));
+        assert_eq!(auth.merkle_root, ark_babyjubjub::Fq::from(3u64));
+        assert_eq!(auth.issuer_schema_id, 42);
+    }
+
     fn test_provekit_proof() -> provekit_common::WhirR1CSProof {
         serde_json::from_value(serde_json::json!({ "narg_string": "010203", "hints": "0405" }))
             .expect("valid test proof")

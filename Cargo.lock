@@ -12612,6 +12612,7 @@ dependencies = [
  "humantime",
  "humantime-serde",
  "metrics",
+ "metrics-util",
  "moka",
  "rand 0.8.6",
  "rustls",

@@ -11,7 +11,8 @@ use alloy::{
 use ark_bn254::Bn254;
 use ark_ff::PrimeField as _;
 use circom_types::groth16::VerificationKey;
-use taceo_oprf::types::api::{OprfRequest, OprfRequestAuthenticator as _};
+use metrics_util::debugging::{DebugValue, DebuggingRecorder};
+use taceo_oprf::types::api::{OprfRequest, OprfRequestAuthenticator};
 use uuid::Uuid;
 use world_id_primitives::{
     FieldElement, OprfPrefix, OprfPrefixedFieldElement as _,
@@ -504,6 +505,54 @@ async fn test_session_replay() -> eyre::Result<()> {
         .await
 }
 
+/// Two submissions of one nonce that race each other: the nonce is consumed once.
+#[tokio::test]
+async fn test_session_concurrent_replay_accepts_one() -> eyre::Result<()> {
+    let setup = RpModuleTestSetup::new_session().await?;
+    let (first, second) = tokio::join!(
+        setup.request_authenticator.authenticate(&setup.request),
+        setup.request_authenticator.authenticate(&setup.request),
+    );
+    let (accepted, rejected): (Vec<_>, Vec<_>) =
+        [first, second].into_iter().partition(Result::is_ok);
+    assert_eq!(accepted.len(), 1);
+    let [Err(auth_error)] = rejected.as_slice() else {
+        panic!("exactly one submission must be rejected");
+    };
+    assert_eq!(auth_error.code(), error_codes::DUPLICATE_NONCE);
+    Ok(())
+}
+
+/// A request with an invalid query proof does not consume its nonce.
+#[tokio::test]
+async fn test_session_invalid_query_proof_keeps_the_nonce() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetup::new_session().await?;
+    let valid_proof = setup.request.auth.proof.clone();
+    setup.request.auth.proof.pi_a = rand::random();
+    setup
+        .assert_auth_err(
+            error_codes::INVALID_QUERY_PROOF,
+            "cannot verify query proof",
+        )
+        .await?;
+    setup.request.auth.proof = valid_proof;
+    setup.assert_auth_ok().await
+}
+
+/// The RP authorization and the Merkle root are checked concurrently; the RP error is reported.
+#[tokio::test]
+async fn test_session_rp_error_wins_over_invalid_merkle_root() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetup::new_session().await?;
+    setup.request.auth.nonce = rand::random();
+    setup.request.auth.merkle_root = rand::random();
+    setup
+        .assert_auth_err(
+            error_codes::INVALID_RP_SIGNATURE,
+            "signature from RP cannot be verified",
+        )
+        .await
+}
+
 #[tokio::test]
 async fn test_session_inactive_rp() -> eyre::Result<()> {
     let setup = RpModuleTestSetup::new_session().await?;
@@ -538,6 +587,32 @@ async fn test_session_wip101_aux_data_on_eoa() -> eyre::Result<()> {
         .assert_auth_err(
             error_codes::WIP101_AUX_DATA_ON_EOA,
             "Auxiliary data must be empty with EOA backed signer",
+        )
+        .await
+}
+
+/// Empty auxiliary data is still auxiliary data.
+#[tokio::test]
+async fn test_session_empty_wip101_aux_data_on_eoa() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetup::new_session().await?;
+    setup.request.auth.wip101_data = Some(Vec::new());
+    setup
+        .assert_auth_err(
+            error_codes::WIP101_AUX_DATA_ON_EOA,
+            "Auxiliary data must be empty with EOA backed signer",
+        )
+        .await
+}
+
+#[tokio::test]
+async fn test_session_missing_signature_is_reported_before_wip101_aux_data() -> eyre::Result<()> {
+    let mut setup = RpModuleTestSetup::new_session().await?;
+    setup.request.auth.signature = None;
+    setup.request.auth.wip101_data = Some(vec![0x01]);
+    setup
+        .assert_auth_err(
+            error_codes::RP_SIGNATURE_MISSING,
+            "RP signature missing but signer is an EOA",
         )
         .await
 }
@@ -1156,9 +1231,14 @@ fn test_billing_config_rejects_zero_values() {
 const DISPATCH_TIMEOUT: Duration = Duration::from_secs(1);
 
 fn mock_session_auth(rpc_provider: taceo_nodes_common::web3::HttpRpcProvider) -> RpModuleAuth {
+    RpModuleAuth::new_session(mock_auth_args(rpc_provider))
+}
+
+/// The state of an authenticator without registries and without a Billing Contract.
+fn mock_auth_args(rpc_provider: taceo_nodes_common::web3::HttpRpcProvider) -> RpModuleAuthArgs {
     let vk: VerificationKey<Bn254> =
         serde_json::from_str(QUERY_VERIFICATION_KEY).expect("can deserialize embedded vk");
-    RpModuleAuth::new_session(RpModuleAuthArgs {
+    RpModuleAuthArgs {
         merkle_watcher: MerkleWatcher::init(
             Address::ZERO,
             &rpc_provider,
@@ -1178,7 +1258,7 @@ fn mock_session_auth(rpc_provider: taceo_nodes_common::web3::HttpRpcProvider) ->
         rpc_provider,
         query_vk: Arc::new(ark_groth16::prepare_verifying_key(&vk.into())),
         billing: None,
-    })
+    }
 }
 
 fn dispatch_request() -> OprfRequest<NullifierOprfRequestAuthV1> {
@@ -1195,6 +1275,25 @@ async fn test_dispatch_contract_signer_verifies_wip101() {
         &wip101::tests::success_magic_response(),
     ));
     let request = dispatch_request();
+    let rp = wip101::tests::relying_party(RpAccountType::Contract);
+    authenticator
+        .ensure_signature_valid(&rp, request.auth.action, &request)
+        .await
+        .expect("contract RP with valid WIP101 response should pass");
+}
+
+/// A contract-backed RP is verified by its contract alone, whatever signature the request has.
+#[tokio::test]
+async fn test_dispatch_contract_signer_ignores_a_signature() {
+    let authenticator = mock_session_auth(wip101::tests::provider_with_success(
+        &wip101::tests::success_magic_response(),
+    ));
+    let mut request = dispatch_request();
+    request.auth.signature = Some(
+        LocalSigner::random()
+            .sign_message_sync(b"not the RP request")
+            .expect("can sign"),
+    );
     let rp = wip101::tests::relying_party(RpAccountType::Contract);
     authenticator
         .ensure_signature_valid(&rp, request.auth.action, &request)
@@ -1268,6 +1367,94 @@ async fn test_dispatch_incompatible_wip101_signer() {
         RpModuleError::Wip101(Wip101Error::IncompatibleRpSigner)
     ));
 }
+
+// ── Hit counter ──────────────────────────────────────────────────────────
+//
+// A request is counted when it reaches its module, whether or not it is then accepted.
+
+/// Runs `authenticate` and returns what it added to the `taceo.oprf.node.auth` counter, as
+/// `(auth_module, hits)`.
+fn auth_hits(authenticate: impl Future<Output = ()>) -> Vec<(String, u64)> {
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("can build a runtime");
+    metrics::with_local_recorder(&recorder, || runtime.block_on(authenticate));
+
+    let mut hits = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter_map(|(key, _unit, _description, value)| {
+            let key = key.key();
+            let label = |name| {
+                key.labels()
+                    .find(|label| label.key() == name)
+                    .map(|label| label.value().to_string())
+            };
+            match value {
+                DebugValue::Counter(hits) if key.name() == "taceo.oprf.node.auth" => {
+                    Some((label("auth_module")?, hits))
+                }
+                _ => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    hits.sort();
+    hits
+}
+
+fn hit(auth_module: &str) -> (String, u64) {
+    (auth_module.to_string(), 1)
+}
+
+#[test]
+fn test_session_hit_is_counted_before_validation() {
+    let hits = auth_hits(async {
+        // The dummy action (MSB `0x00`) is no session action.
+        let auth_error = mock_session_auth(Asserter::new().into())
+            .authenticate(&dispatch_request())
+            .await
+            .expect_err("should fail");
+        assert_eq!(auth_error.code(), error_codes::INVALID_ACTION_SESSION);
+    });
+    assert_eq!(hits, [hit("session")]);
+}
+
+#[test]
+fn test_uniqueness_hit_is_counted_before_validation() {
+    let hits = auth_hits(async {
+        let mut request = dispatch_request();
+        request.auth.action = action_with_msb(OprfPrefix::SessionOprfSeed as u8);
+        let auth_error = RpModuleAuth::new_uniqueness(mock_auth_args(Asserter::new().into()))
+            .authenticate(&request)
+            .await
+            .expect_err("should fail");
+        assert_eq!(auth_error.code(), error_codes::INVALID_ACTION_NULLIFIER);
+    });
+    assert_eq!(hits, [hit("nullifier")]);
+}
+
+/// A billing query is sent to the nullifier module, so it counts for both.
+#[test]
+fn test_billing_hit_also_counts_as_nullifier_hit() {
+    let hits = auth_hits(async {
+        let mut request = dispatch_request();
+        request.auth.rp_signature_verification = Some(RpSignatureVerification::Billing {
+            action: action_with_msb(OprfPrefix::EmbeddingSimilarity as u8).into(),
+            scope: billing_scope(NOVEMBER_2026),
+        });
+        let auth_error = RpModuleAuth::new_uniqueness(mock_auth_args(Asserter::new().into()))
+            .authenticate(&request)
+            .await
+            .expect_err("should fail");
+        assert_eq!(auth_error.code(), error_codes::BILLING_QUERIES_DISABLED);
+    });
+    assert_eq!(hits, [hit("billing"), hit("nullifier")]);
+}
+
 // ── Cross-module nonce scoping ───────────────────────────────────────────
 //
 // One RP request can drive queries on both modules under its single nonce. Both
