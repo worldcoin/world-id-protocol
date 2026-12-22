@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.30.0...world-id-primitives-v0.31.0) - 2026-12-22
+
+### Added
+
+- [**breaking**] use RP-specific billing periods for proof generation ([#1399](https://github.com/worldcoin/world-id-protocol/pull/1399))
+- *(indexer)* expose per-RP billing periods ([#1398](https://github.com/worldcoin/world-id-protocol/pull/1398))
+- *(contracts)* bill each RP on its own anniversary ([#1382](https://github.com/worldcoin/world-id-protocol/pull/1382))
+- *(gateway)* global account creation rate limit ([#1386](https://github.com/worldcoin/world-id-protocol/pull/1386))
+- *(contracts)* resolve monthly RP anniversaries and pending changes ([#1381](https://github.com/worldcoin/world-id-protocol/pull/1381))
+
+### Fixed
+
+- separate recovery nonce from authenticator management ([#1379](https://github.com/worldcoin/world-id-protocol/pull/1379))
+- *(contracts)* bind core proxy ownership to CREATE2 initialization ([#1371](https://github.com/worldcoin/world-id-protocol/pull/1371))
+- [**breaking**] accept WIP-202 hashes.json up to 6,144 bytes ([#1262](https://github.com/worldcoin/world-id-protocol/pull/1262))
+- reject out-of-range genesis cutoff in Noir nullifier verifier ([#1360](https://github.com/worldcoin/world-id-protocol/pull/1360))
+
 ## [0.30.0](https://github.com/worldcoin/world-id-protocol/compare/world-id-primitives-v0.29.0...world-id-primitives-v0.30.0) - 2026-12-10
 
 ### Added
