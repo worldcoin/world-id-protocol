@@ -348,14 +348,10 @@ mod tests {
             .ownership_verifier()
             .expect("embedded verifier loads");
 
-        // ProveKit 1.0.2 artifacts recorded zero here despite the circuit's public inputs.
-        // Both keys must be regenerated with 1.0.3 for its stricter verifier checks to pass.
+        // Keys from before ProveKit 1.0.3 recorded zero here despite the circuit's public inputs.
         assert_eq!(prover.r1cs.num_public_inputs, 4);
         assert_eq!(verifier.r1cs.num_public_inputs, 4);
-        let r1cs_hash = prover.r1cs.hash();
-        assert_eq!(verifier.r1cs.hash(), r1cs_hash);
-        assert_eq!(prover.whir_for_witness.r1cs_hash, r1cs_hash);
-        assert_eq!(verifier.whir_for_witness.unwrap().r1cs_hash, r1cs_hash);
+        crate::provekit::assert_keys_are_valid_and_masked(&prover, &verifier);
     }
 
     /// A valid proof together with its `(nonce, expected_commitment, context)` public inputs.

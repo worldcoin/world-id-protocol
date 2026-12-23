@@ -168,4 +168,4 @@ Verification is CPU-bound:
 nix develop --command cargo test -p world-id-rp-sidecar
 ```
 
-Run the sidecar in a release build to verify real proofs, for example `cargo run --release -p world-id-rp-sidecar`. In debug builds, ProveKit checks the prover's transcript pattern, which no proof carries after serialization, so every proof received over the API panics the verifier. The sidecar answers that with `500 verification_panicked` and keeps serving.
+Run the sidecar in a release build to verify real proofs, for example `cargo run --release -p world-id-rp-sidecar`.

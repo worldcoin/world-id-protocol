@@ -42,7 +42,7 @@ jobs:
       - uses: noir-lang/noirup@bedac8fbe6a059177c35e565f9f76db54a795976 # v0.1.5 https://github.com/noir-lang/noirup/releases/tag/v0.1.5
         with:
           # See https://github.com/worldfnd/provekit, a specific nargo toolchain version is required
-          toolchain: v1.0.0-beta.26
+          toolchain: v1.0.0
       - run: nargo fmt --check && nargo test
       # Only binary packages have a `Prover.toml` to execute.
       - if: matrix.execute

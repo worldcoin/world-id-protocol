@@ -35,7 +35,7 @@ jobs:
         uses: noir-lang/noirup@bedac8fbe6a059177c35e565f9f76db54a795976 # v0.1.5 https://github.com/noir-lang/noirup/releases/tag/v0.1.5
         with:
           # Semver checks build embedded ownership artifacts with the version required by provekit.
-          toolchain: v1.0.0-beta.26
+          toolchain: v1.0.0
 
       - name: Run release-plz
         id: release-plz

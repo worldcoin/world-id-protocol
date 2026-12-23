@@ -1,8 +1,5 @@
 #![cfg_attr(not(test), warn(unused_crate_dependencies))]
 
-// Enforce the portable transcript version even though ProveKit uses Spongefish indirectly.
-use spongefish as _;
-
 use eddsa_babyjubjub::EdDSAPrivateKey;
 
 use world_id_primitives::{AuthenticatorPublicKeySet, TREE_DEPTH, merkle::MerkleInclusionProof};

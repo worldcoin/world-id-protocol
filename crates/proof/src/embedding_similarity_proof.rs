@@ -1418,7 +1418,7 @@ mod tests {
         // 21 public parameters, two of which are public keys.
         assert_eq!(prover.r1cs.num_public_inputs, 23);
         assert_eq!(verifier.r1cs.num_public_inputs, 23);
-        assert_eq!(verifier.r1cs.hash(), prover.r1cs.hash());
+        crate::provekit::assert_keys_are_valid_and_masked(&prover, &verifier);
     }
 
     #[test]
@@ -1525,8 +1525,6 @@ mod tests {
             proof: provekit_common::WhirR1CSProof {
                 narg_string: vec![],
                 hints: vec![],
-                #[cfg(debug_assertions)]
-                pattern: vec![],
             },
             now: 0,
             disclosed_live_capture_hash: FieldElement::ZERO,
