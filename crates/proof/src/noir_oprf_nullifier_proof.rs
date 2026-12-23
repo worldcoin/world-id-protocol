@@ -8,16 +8,16 @@ use std::path::Path;
 use ark_ff::{BigInt, PrimeField as _};
 use eddsa_babyjubjub::EdDSASignature;
 use provekit_common::{InputMap, WhirR1CSProof};
-use world_id_primitives::{Credential, FieldElement, TREE_DEPTH};
+use world_id_primitives::{Credential, FieldElement, RequestItem, TREE_DEPTH};
 
 use crate::{
-    NoirCircuitInput, ProofError,
+    FullOprfOutput, NoirCircuitInput, ProofError,
     artifacts::ZkArtifactSource,
     circuit_inputs::{NoirNullifierProofCircuitInput, NoirNullifierProofPublicInputs},
     error::ProofInputError,
     noir_components::{credential_inputs, field, point, public_key},
     noir_oprf_query_proof::{check_noir_query_input_bounds, query_account_inputs},
-    nullifier_proof::check_nullifier_input_validity,
+    nullifier_proof::{check_nullifier_input_validity, nullifier_circuit_input},
     provekit,
 };
 
@@ -124,6 +124,53 @@ fn unpack_cred_id(cred_id: BaseField) -> Result<(u64, u8), ProofInputError> {
             limit: BigInt([0, 1 << 8, 0, 0]).into(),
         }),
     }
+}
+
+/// Generates the Noir OPRF nullifier proof that answers one request item, from the same inputs
+/// as the Groth16 [`generate_nullifier_proof`](crate::nullifier_proof::generate_nullifier_proof).
+///
+/// # Errors
+/// Returns [`ProofError`] if Noir artifacts cannot be loaded, the Credential is not signed, the
+/// inputs are invalid, proving fails, or the proof's nullifier is not the OPRF output.
+#[expect(clippy::too_many_arguments)]
+pub fn generate_oprf_nullifier_proof_for_item(
+    artifacts: &dyn ZkArtifactSource,
+    credential: &Credential,
+    credential_sub_blinding_factor: FieldElement,
+    oprf_output: FullOprfOutput,
+    request_item: &RequestItem,
+    session_id: Option<FieldElement>,
+    session_id_r_seed: Option<FieldElement>,
+    expires_at_min: u64,
+) -> Result<OprfNullifierProof, ProofError> {
+    let nullifier_from_oprf_output = oprf_output.verifiable_oprf_output.output;
+
+    let mut claims = [FieldElement::ZERO; Credential::MAX_CLAIMS];
+    if credential.claims.len() > claims.len() {
+        return Err(ProofInputError::InvalidClaimsHash.into());
+    }
+    claims[..credential.claims.len()].copy_from_slice(&credential.claims);
+
+    let input = NoirNullifierProofCircuitInput {
+        circuit_input: nullifier_circuit_input(
+            credential,
+            credential_sub_blinding_factor,
+            oprf_output,
+            request_item,
+            session_id,
+            session_id_r_seed,
+            expires_at_min,
+        )?,
+        claims,
+    };
+
+    let proof = generate_oprf_nullifier_proof(input, artifacts)?;
+    if *proof.nullifier != nullifier_from_oprf_output {
+        return Err(ProofError::InternalError(eyre::eyre!(
+            "Computed nullifier does not match OPRF output"
+        )));
+    }
+    Ok(proof)
 }
 
 /// Generates a Noir OPRF nullifier proof using artifacts from the provided source.

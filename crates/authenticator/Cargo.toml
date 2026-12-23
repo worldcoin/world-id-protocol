@@ -30,6 +30,9 @@ embed-noir-artifacts = ["embed-ownership-prover", "embed-ownership-verifier"]
 # UNAUDITED. The WIP-202 Proof of Embedding Similarity prover/verifier.
 embed-embedding-similarity-prover = ["world-id-proof/embed-embedding-similarity-prover"]
 embed-embedding-similarity-verifier = ["world-id-proof/embed-embedding-similarity-verifier"]
+# UNAUDITED. The Noir OPRF nullifier prover/verifier of the `provekit` proof scheme (WIP-118).
+embed-oprf-nullifier-prover = ["world-id-proof/embed-oprf-nullifier-prover"]
+embed-oprf-nullifier-verifier = ["world-id-proof/embed-oprf-nullifier-verifier"]
 # Embed everything
 embed-zk-artifacts = ["embed-zkeys", "embed-noir-artifacts"]
 

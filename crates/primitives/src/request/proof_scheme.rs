@@ -5,7 +5,7 @@ use serde::{
     de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
 };
 
-use crate::{PrimitiveError, ZeroKnowledgeProof};
+use crate::{PrimitiveError, ProveKitNullifierProof, ZeroKnowledgeProof};
 
 /// The proof of a [`ResponseItem`](super::ResponseItem): the `proof` member, or the
 /// `proof_envelope` member a request with a `proof_scheme` is answered with (WIP-117 §3.3).
@@ -78,6 +78,27 @@ impl ProofEnvelope {
         })?;
         ZeroKnowledgeProof::from_compressed_bytes(&bytes)
             .map_err(|err| PrimitiveError::Deserialization(format!("proof_envelope.data: {err}")))
+    }
+
+    /// The envelope of a ProveKit proof under the [`ProofScheme::ProveKit`] proof scheme.
+    ///
+    /// # Errors
+    /// Returns [`PrimitiveError::Serialization`] if the proof cannot be encoded.
+    pub fn provekit(proof: &ProveKitNullifierProof) -> Result<Self, PrimitiveError> {
+        Ok(Self {
+            proof_scheme: ProofScheme::ProveKit.name().to_owned(),
+            data: proof.encode()?,
+        })
+    }
+
+    /// Decodes `data` as the ProveKit proof of the [`ProofScheme::ProveKit`] proof scheme.
+    ///
+    /// # Errors
+    /// Returns [`PrimitiveError::InvalidInput`] if the envelope names another proof scheme, and
+    /// [`PrimitiveError::Deserialization`] if `data` is not a ProveKit proof with a Merkle root.
+    pub fn to_provekit(&self) -> Result<ProveKitNullifierProof, PrimitiveError> {
+        self.expect_scheme(ProofScheme::ProveKit)?;
+        ProveKitNullifierProof::decode(&self.data)
     }
 
     /// Checks the envelope names `scheme`, which a decoder MUST do before it reads `data`.
@@ -212,6 +233,9 @@ pub const UNSUPPORTED_PROOF_SCHEME: &str = "unsupported_proof_scheme";
 pub enum ProofScheme {
     /// A Groth16 proof with its Merkle root, as the 320-character string of WIP-100 §3.7.2.
     Groth16,
+    /// A ProveKit proof with its Merkle root, as the `prvk1_` string of WIP-100 §3.7.3
+    /// (WIP-118). Verified off-chain only.
+    ProveKit,
 }
 
 impl ProofScheme {
@@ -220,6 +244,7 @@ impl ProofScheme {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Groth16 => "groth16",
+            Self::ProveKit => "provekit",
         }
     }
 
@@ -228,6 +253,7 @@ impl ProofScheme {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "groth16" => Some(Self::Groth16),
+            "provekit" => Some(Self::ProveKit),
             _ => None,
         }
     }

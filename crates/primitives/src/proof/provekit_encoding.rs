@@ -17,7 +17,7 @@ use serde::{
 };
 
 /// The prefix of the string that human-readable formats carry; it versions the encoding.
-const JSON_PREFIX: &str = "prvk1_";
+pub(crate) const JSON_PREFIX: &str = "prvk1_";
 
 /// Serializes a proof, as a `prvk1_` string in human-readable formats.
 ///
