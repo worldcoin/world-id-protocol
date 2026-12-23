@@ -265,7 +265,7 @@ mod noir_artifacts {
     /// The exact nargo version required to produce artifacts byte-identical to
     /// every other builder's. Must match the pin in `flake.nix` (`nix/nargo.nix`)
     /// and what provekit expects (see https://github.com/worldfnd/provekit).
-    const REQUIRED_NARGO_VERSION: &str = "1.0.0-beta.26";
+    const REQUIRED_NARGO_VERSION: &str = "1.0.0";
 
     /// Whether the build embeds a circuit's artifacts (`CARGO_FEATURE_EMBED_<circuit>_*`): its
     /// prover on every target, its verifier only on native targets.
@@ -305,7 +305,11 @@ mod noir_artifacts {
             })?;
 
         let version_output = String::from_utf8_lossy(&output.stdout);
-        if !version_output.contains(REQUIRED_NARGO_VERSION) {
+        // An exact match: `contains` would also accept `1.0.0-beta.26`.
+        let version = version_output
+            .lines()
+            .find_map(|line| line.trim().strip_prefix("nargo version = "));
+        if !output.status.success() || version != Some(REQUIRED_NARGO_VERSION) {
             eyre::bail!(
                 "wrong nargo version: need exactly {REQUIRED_NARGO_VERSION} to produce artifacts \
                  byte-identical to other builders'. `nargo --version` reported:\n{version_output}\n\

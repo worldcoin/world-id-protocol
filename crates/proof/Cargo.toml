@@ -57,8 +57,6 @@ zstd = { workspace = true, optional = true }
 eddsa-babyjubjub = { workspace = true }
 provekit-common = { workspace = true }
 provekit-prover = { workspace = true }
-# 0.2.1 hashes squeeze counters as u64; 0.2.0 transcripts differ on wasm32.
-provekit-spongefish = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }
 groth16-material = { workspace = true, features = ["circom"] }

@@ -7,28 +7,28 @@ let
   artifacts = {
     aarch64-darwin = {
       target = "aarch64-apple-darwin";
-      hash = "sha256-K4qTig6uQR0BBRM+seuXsLHxlCA3svQsn6xyRW9emzI=";
+      hash = "sha256-rCFm/Ab+KJ/SUk+eudoihVAVnJduiMEBO/xtDgtKIwk=";
     };
     x86_64-darwin = {
       target = "x86_64-apple-darwin";
-      hash = "sha256-08tm8/PWpGvXoQ5zUbqzvnksOUwD7fjMEQ+O3nyRX1c=";
+      hash = "sha256-po8IxlbXsuAWD+7kGU/up5DUnlgrQLhzpy3IRz1z1k8=";
     };
     x86_64-linux = {
       target = "x86_64-unknown-linux-gnu";
-      hash = "sha256-ZASAQL79VamHFYsRE32POPloj2lttNhJEN0bzwRC+4A=";
+      hash = "sha256-pi9bRKbbjKjwwg+EGqeI6lZ3blqvLr1nLALc85eQEmQ=";
     };
     aarch64-linux = {
       target = "aarch64-unknown-linux-gnu";
-      hash = "sha256-5iuXAXUfL5vRhnFyS2NEr1mNh0XOjN5V1hzCdiI3GBE=";
+      hash = "sha256-tK1lIaWAxXZUjx/IJA1/KyRatWmp6N3jPsDda4zVUFY=";
     };
   };
   artifact = artifacts.${stdenv.hostPlatform.system};
 in stdenv.mkDerivation rec {
   pname = "nargo";
-  version = "1.0.0-beta.26";
+  version = "1.0.0";
 
   src = fetchurl {
-    url = "https://github.com/noir-lang/noir/releases/download/v${version}/nargo-${artifact.target}.tar.gz";
+    url = "https://github.com/noir-lang/noir/releases/download/v${version}/noir-${artifact.target}.tar.gz";
     hash = artifact.hash;
   };
 

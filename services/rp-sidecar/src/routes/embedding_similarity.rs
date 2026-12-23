@@ -345,8 +345,6 @@ mod tests {
                     proof: provekit_common::WhirR1CSProof {
                         narg_string: vec![1, 2, 3],
                         hints: vec![4, 5],
-                        #[cfg(debug_assertions)]
-                        pattern: vec![],
                     },
                     now: u32::try_from(now).unwrap(),
                     disclosed_live_capture_hash: FieldElement::ZERO,
@@ -371,8 +369,6 @@ mod tests {
         post_verification(app, &fixture.request, &fixture.response).await
     }
 
-    /// `ProveKit` checks the prover's transcript pattern in debug builds and panics on any proof
-    /// that lacks it, as every proof does after serialization; release builds reject the proof.
     #[tokio::test]
     async fn an_invalid_proof_is_not_accepted_and_frees_its_slot() {
         let app = app(FixedRegistries::Trusting);
@@ -380,14 +376,9 @@ mod tests {
         let first = post_fixture(app.clone(), &fixture()).await;
         let second = post_fixture(app, &fixture()).await;
 
-        if cfg!(debug_assertions) {
-            assert_eq!(first.status, StatusCode::INTERNAL_SERVER_ERROR);
-            assert_eq!(first.body["code"], "verification_panicked");
-        } else {
-            assert_eq!(first.status, StatusCode::UNPROCESSABLE_ENTITY);
-            assert_eq!(first.body["result"], "rejected");
-            assert_eq!(first.body["code"], "invalid_proof");
-        }
+        assert_eq!(first.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(first.body["result"], "rejected");
+        assert_eq!(first.body["code"], "invalid_proof");
         assert_eq!(second.body["code"], first.body["code"]);
     }
 

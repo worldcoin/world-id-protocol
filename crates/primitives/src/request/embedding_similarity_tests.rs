@@ -75,8 +75,6 @@ fn es_item() -> EmbeddingSimilarityResponseItem {
             proof: provekit_common::WhirR1CSProof {
                 narg_string: vec![1, 2, 3],
                 hints: vec![4, 5],
-                #[cfg(debug_assertions)]
-                pattern: vec![],
             },
             now: 1_735_689_650,
             disclosed_live_capture_hash: field(12),

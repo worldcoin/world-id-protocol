@@ -50,11 +50,54 @@ pub(crate) fn load_prover_from_reader(
 /// Decodes PKP bytes like `provekit_common::file::deserialize`, but in pure Rust: provekit's
 /// decoder links the C zstd and xz libraries, which don't build for wasm32. ProveKit always writes
 /// provers xz-compressed.
+///
+/// Like ProveKit's decoder, it rejects older key versions, caps the decompressed size and
+/// validates the decoded prover.
 #[cfg(any(target_arch = "wasm32", all(test, wasm_prover_tests)))]
 pub(crate) fn deserialize_prover(bytes: &[u8]) -> eyre::Result<provekit_common::Prover> {
+    deserialize_prover_capped(bytes, MAX_DECOMPRESSED_PROVER_SIZE)
+}
+
+/// The PKP version ProveKit 1.2 writes; must equal `provekit_common::Prover`'s `FileFormat::VERSION`.
+#[cfg(any(target_arch = "wasm32", all(test, wasm_prover_tests)))]
+const PROVER_VERSION: (u16, u16) = (1, 2);
+
+/// ProveKit's own 4 GiB cap exceeds the wasm32 address space; the largest prover here is ~24 MiB.
+#[cfg(any(target_arch = "wasm32", all(test, wasm_prover_tests)))]
+const MAX_DECOMPRESSED_PROVER_SIZE: usize = 1 << 30;
+
+/// Collects decompressed bytes and fails once they exceed `max`.
+#[cfg(any(target_arch = "wasm32", all(test, wasm_prover_tests)))]
+struct CappedWriter {
+    bytes: Vec<u8>,
+    max: usize,
+}
+
+#[cfg(any(target_arch = "wasm32", all(test, wasm_prover_tests)))]
+impl std::io::Write for CappedWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if data.len() > self.max - self.bytes.len() {
+            return Err(std::io::Error::other(
+                "decompressed prover exceeds the size limit",
+            ));
+        }
+        self.bytes.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", all(test, wasm_prover_tests)))]
+fn deserialize_prover_capped(
+    bytes: &[u8],
+    max_decompressed_size: usize,
+) -> eyre::Result<provekit_common::Prover> {
     const MAGIC: &[u8] = b"\xDC\xDFOZkp\x01\x00";
     const FORMAT: &[u8] = b"PrvKitPr";
-    const VERSION: (u16, u16) = (1, 1);
+    const VERSION: (u16, u16) = PROVER_VERSION;
     const XZ_MAGIC: &[u8] = &[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00];
 
     let (header, compressed) = bytes
@@ -75,10 +118,18 @@ pub(crate) fn deserialize_prover(bytes: &[u8]) -> eyre::Result<provekit_common::
         "prover file is not xz-compressed"
     );
 
-    let mut decompressed = Vec::new();
+    let mut decompressed = CappedWriter {
+        bytes: Vec::new(),
+        max: max_decompressed_size,
+    };
     lzma_rs::xz_decompress(&mut &compressed[..], &mut decompressed)
         .map_err(|e| eyre::eyre!("while decompressing the prover: {e}"))?;
-    postcard::from_bytes(&decompressed).map_err(|e| eyre::eyre!("while decoding the prover: {e}"))
+    let prover: provekit_common::Prover = postcard::from_bytes(&decompressed.bytes)
+        .map_err(|e| eyre::eyre!("while decoding the prover: {e}"))?;
+    prover
+        .validate()
+        .map_err(|e| eyre::eyre!("invalid prover: {e}"))?;
+    Ok(prover)
 }
 
 /// Loads a prover from a PKP file path.
@@ -257,6 +308,63 @@ pub(crate) fn prove_on_the_wasm_path(pkp: &[u8], witness: InputMap) -> NoirProof
         .expect("the wasm32 prover succeeds")
 }
 
+/// Checks an embedded key pair: both keys pass ProveKit's validation, bind the same R1CS, and the
+/// prover carries the three opening masks of each witness commitment (ProveKit #494).
+#[cfg(all(
+    test,
+    not(target_arch = "wasm32"),
+    any(
+        all(
+            feature = "embed-ownership-prover",
+            feature = "embed-ownership-verifier"
+        ),
+        all(
+            feature = "embed-embedding-similarity-prover",
+            feature = "embed-embedding-similarity-verifier"
+        ),
+        all(
+            feature = "embed-oprf-query-prover",
+            feature = "embed-oprf-query-verifier"
+        ),
+        all(
+            feature = "embed-oprf-nullifier-prover",
+            feature = "embed-oprf-nullifier-verifier"
+        )
+    )
+))]
+pub(crate) fn assert_keys_are_valid_and_masked(
+    prover: &provekit_common::Prover,
+    verifier: &provekit_common::Verifier,
+) {
+    use provekit_common::witness::{LayeredWitnessBuilders, WitnessBuilder, WitnessStage};
+
+    prover.validate().expect("the prover is valid");
+    verifier.validate().expect("the verifier is valid");
+
+    let r1cs_hash = prover.r1cs.hash();
+    assert_eq!(verifier.r1cs.hash(), r1cs_hash);
+    assert_eq!(prover.whir_for_witness.r1cs_hash, r1cs_hash);
+    let verifier_scheme = verifier.whir_for_witness.as_ref().expect("a WHIR scheme");
+    assert_eq!(verifier_scheme.r1cs_hash, r1cs_hash);
+
+    let masks = |layers: &LayeredWitnessBuilders, stage: WitnessStage| {
+        layers
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.witness_builders)
+            .filter(|builder| matches!(builder, WitnessBuilder::Random(_, s) if *s == stage))
+            .count()
+    };
+    let builders = &prover.split_witness_builders;
+    assert_eq!(masks(&builders.w1_layers, WitnessStage::W1), 3);
+    let w2_masks = if prover.whir_for_witness.num_challenges > 0 {
+        3
+    } else {
+        0
+    };
+    assert_eq!(masks(&builders.w2_layers, WitnessStage::W2), w2_masks);
+}
+
 #[cfg(all(
     test,
     not(target_arch = "wasm32"),
@@ -302,5 +410,43 @@ mod tests {
         let mut wrong_version = PKP_BYTES.to_vec();
         wrong_version[16] = 2;
         assert!(deserialize_prover(&wrong_version).is_err());
+    }
+
+    #[test]
+    fn test_prover_decoder_version_matches_provekit() {
+        use provekit_common::file::FileFormat;
+
+        assert_eq!(
+            PROVER_VERSION,
+            <provekit_common::Prover as FileFormat>::VERSION
+        );
+    }
+
+    /// ProveKit 1.0.x wrote minor version 1; its keys lack the 1.2 fixes.
+    #[test]
+    fn test_prover_decoder_rejects_older_keys() {
+        let mut older = PKP_BYTES.to_vec();
+        older[18] = 1;
+        let err = deserialize_prover(&older).unwrap_err();
+        assert!(err.to_string().contains("unsupported prover file version"));
+    }
+
+    #[test]
+    fn test_prover_decoder_caps_the_decompressed_size() {
+        let err = deserialize_prover_capped(PKP_BYTES, 1 << 20).unwrap_err();
+        assert!(err.to_string().contains("while decompressing the prover"));
+    }
+
+    #[test]
+    fn test_prover_decoder_rejects_an_invalid_prover() {
+        let mut prover: provekit_common::Prover =
+            provekit_common::file::deserialize(PKP_BYTES).expect("provekit decodes the prover");
+        prover.whir_for_witness.w1_size = 0;
+        let serialized = postcard::to_allocvec(&prover).unwrap();
+        let mut pkp = PKP_BYTES[..20].to_vec();
+        lzma_rs::xz_compress(&mut serialized.as_slice(), &mut pkp).unwrap();
+
+        let err = deserialize_prover(&pkp).unwrap_err();
+        assert!(err.to_string().contains("invalid prover"));
     }
 }

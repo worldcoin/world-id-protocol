@@ -448,10 +448,7 @@ mod tests {
         // Eleven public parameters, two of which are points, and the nullifier.
         assert_eq!(prover.r1cs.num_public_inputs, 14);
         assert_eq!(verifier.r1cs.num_public_inputs, 14);
-        let r1cs_hash = prover.r1cs.hash();
-        assert_eq!(verifier.r1cs.hash(), r1cs_hash);
-        assert_eq!(prover.whir_for_witness.r1cs_hash, r1cs_hash);
-        assert_eq!(verifier.whir_for_witness.unwrap().r1cs_hash, r1cs_hash);
+        crate::provekit::assert_keys_are_valid_and_masked(&prover, &verifier);
     }
 
     #[test]

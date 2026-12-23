@@ -225,8 +225,6 @@ mod tests {
         let whir_proof = provekit_common::WhirR1CSProof {
             narg_string: vec![1, 2, 3],
             hints: vec![4, 5],
-            #[cfg(debug_assertions)]
-            pattern: vec![],
         };
         let proof = OwnershipProof {
             proof: whir_proof,
@@ -249,8 +247,6 @@ mod tests {
         let whir_proof = provekit_common::WhirR1CSProof {
             narg_string: vec![10, 20, 30],
             hints: vec![],
-            #[cfg(debug_assertions)]
-            pattern: vec![],
         };
         let proof = OwnershipProof {
             proof: whir_proof.clone(),
@@ -282,8 +278,6 @@ mod tests {
             proof: provekit_common::WhirR1CSProof {
                 narg_string: original_bytes.clone(),
                 hints: vec![],
-                #[cfg(debug_assertions)]
-                pattern: vec![],
             },
             merkle_root: crate::FieldElement::from(42u64),
         };
@@ -296,8 +290,6 @@ mod tests {
             proof: provekit_common::WhirR1CSProof {
                 narg_string: tampered_bytes,
                 hints: vec![],
-                #[cfg(debug_assertions)]
-                pattern: vec![],
             },
             merkle_root: crate::FieldElement::from(42u64),
         };

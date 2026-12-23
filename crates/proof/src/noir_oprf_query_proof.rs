@@ -280,10 +280,7 @@ mod tests {
         // Four public parameters and the two coordinates of `q`.
         assert_eq!(prover.r1cs.num_public_inputs, 6);
         assert_eq!(verifier.r1cs.num_public_inputs, 6);
-        let r1cs_hash = prover.r1cs.hash();
-        assert_eq!(verifier.r1cs.hash(), r1cs_hash);
-        assert_eq!(prover.whir_for_witness.r1cs_hash, r1cs_hash);
-        assert_eq!(verifier.whir_for_witness.unwrap().r1cs_hash, r1cs_hash);
+        crate::provekit::assert_keys_are_valid_and_masked(&prover, &verifier);
     }
 
     #[test]
@@ -450,13 +447,9 @@ mod tests {
             assert_eq!(rebuilt.q, proof.q);
             assert_eq!(rebuilt.proof.narg_string, proof.proof.narg_string);
             assert_eq!(rebuilt.proof.hints, proof.proof.hints);
-            // ProveKit asserts on deserialized proofs in debug builds; the nodes run in release.
-            #[cfg(not(debug_assertions))]
-            {
-                let [merkle_root, scope, action, nonce] = fields.map(FieldElement::from);
-                verify_oprf_query_proof(&rebuilt, merkle_root, scope, action, nonce, &artifacts)
-                    .expect("decoded proof verifies");
-            }
+            let [merkle_root, scope, action, nonce] = fields.map(FieldElement::from);
+            verify_oprf_query_proof(&rebuilt, merkle_root, scope, action, nonce, &artifacts)
+                .expect("decoded proof verifies");
         }
     }
 
