@@ -4,6 +4,8 @@
 //! `WorldIDRegistry` root it proves against. The verifier supplies every other public input
 //! from its own request, never from the proof.
 
+pub mod provekit_encoding;
+
 use ruint::aliases::U256;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
@@ -113,6 +115,7 @@ impl From<ZeroKnowledgeProof> for [U256; 5] {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OwnershipProof {
     /// The WHIR R1CS proof from ProveKit.
+    #[serde(with = "crate::proof::provekit_encoding")]
     pub proof: provekit_common::WhirR1CSProof,
     /// Merkle tree root used for inclusion within the circuit.
     pub merkle_root: FieldElement,
@@ -126,6 +129,7 @@ pub struct OwnershipProof {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingSimilarityProof {
     /// The WHIR R1CS proof from ProveKit.
+    #[serde(with = "crate::proof::provekit_encoding")]
     pub proof: provekit_common::WhirR1CSProof,
     /// The Flamingo Verifier's time when it signed the token, in Unix seconds.
     pub now: u32,
@@ -233,7 +237,10 @@ mod tests {
             merkle_root: crate::FieldElement::from(999u64),
         };
         let json = serde_json::to_string(&proof).unwrap();
-        assert!(json.contains("proof"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["proof"],
+            "prvk1_omtuYXJnX3N0cmluZ0MBAgNlaGludHNCBAU"
+        );
         assert!(json.contains("merkle_root"));
         let decoded: OwnershipProof = serde_json::from_str(&json).unwrap();
         assert_eq!(proof, decoded);
