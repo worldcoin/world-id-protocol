@@ -123,6 +123,15 @@ the new prover. Deploy the matching verifier key with those proofs: v1.0.3 keys 
 rejected by v1.2.1, and old proofs cannot be reused with the new keys. Keep the previous
 version's keys and proofs available for the coordinated rollout.
 
+### oprf-nr v3.0.0 migration
+
+The Noir circuits use TACEO `oprf-nr` v3.0.0 and `eddsa_poseidon2` v0.9.0, which change the
+constraints of every circuit that verifies EdDSA or computes an OPRF. The keys of the ownership,
+embedding similarity, OPRF Query and OPRF Nullifier circuits change. Regenerate them as above,
+and deploy each new verifier key together with proofs from the new prover: old proofs do not
+verify with the new keys. The ownership circuit was audited on `oprf-nr` v2.0.0; v3.0.0 is
+unaudited.
+
 ## Noir embedding similarity proof (WIP-202)
 
 `embedding_similarity_proof` proves and verifies the WIP-202 circuit the same way. Callers build

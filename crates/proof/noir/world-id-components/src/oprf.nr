@@ -1,5 +1,5 @@
-// OPRF Query and OPRF Nullifier (WIP-100 §6.4, §6.5), on TACEO `oprf-nr` v2.0.0, extracted from code
-// Least Authority audited in Jan 2026 (see the audits folder of that repository).
+// OPRF Query and OPRF Nullifier (WIP-100 §6.4, §6.5), on the unaudited TACEO `oprf-nr` v3.0.0. Least
+// Authority audited its predecessor v1.0.0 in Jan 2026 (see the audits folder of that repository).
 use super::{constants::{DS_DLOG, DS_NULLIFIER, DS_QUERY}, types::PublicKey};
 use babyjubjub::{BabyJubJubPoint, BabyJubJubPointInSubgroup, BabyJubJubScalarFieldElement};
 use babyjubjub::hash_to_curve::encode;
