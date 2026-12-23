@@ -1,8 +1,8 @@
 use secrecy::ExposeSecret;
 use world_id_primitives::{
-    Credential, FieldElement, POH_ISSUER_SCHEMA_ID, PrimitiveError, ProofRequest, ProofResponse,
-    ProofType, RequestItem, ResponseItem, SessionId, SessionNullifier, SessionRef,
-    ZeroKnowledgeProof,
+    Credential, FieldElement, POH_ISSUER_SCHEMA_ID, PrimitiveError, ProofEnvelope, ProofPayload,
+    ProofRequest, ProofResponse, ProofScheme, ProofType, RequestItem, ResponseItem, SessionId,
+    SessionNullifier, SessionRef, ZeroKnowledgeProof,
     billing::{BillingContext, BillingPeriod, BillingRegistration, RegistrationAuthorization},
 };
 use world_id_proof::{
@@ -34,6 +34,21 @@ fn reject_embedding_similarity(proof_request: &ProofRequest) -> Result<(), Authe
         .into());
     }
     Ok(())
+}
+
+/// The proof scheme the request names, if any (WIP-117 §3.2).
+fn requested_proof_scheme(
+    proof_request: &ProofRequest,
+) -> Result<Option<ProofScheme>, AuthenticatorError> {
+    proof_request
+        .proof_scheme
+        .as_ref()
+        .map(|requested| {
+            requested
+                .scheme()
+                .ok_or(AuthenticatorError::UnsupportedProofScheme)
+        })
+        .transpose()
 }
 
 /// The request item a registration proof answers (WIP-107 §4.4.1): the Proof of Embedding
@@ -187,6 +202,8 @@ impl Authenticator {
     ) -> Result<FullOprfOutput, AuthenticatorError> {
         proof_request.validate_proof_type()?;
         reject_embedding_similarity(proof_request)?;
+        // Fails before the OPRF round trip, which a request we cannot answer must not cost.
+        requested_proof_scheme(proof_request)?;
         let mut rng = rand::rngs::OsRng;
 
         let query_material = self
@@ -466,6 +483,8 @@ impl Authenticator {
     /// # Errors
     /// - [`AuthenticatorError::UnfullfilableRequest`] if the provided credentials
     ///   cannot satisfy the request (including constraints).
+    /// - [`AuthenticatorError::UnsupportedProofScheme`] if the request names a proof scheme this
+    ///   Authenticator does not support.
     /// - Other `AuthenticatorError` variants on proof circuit or validation failures.
     pub async fn generate_proof(
         &self,
@@ -477,6 +496,7 @@ impl Authenticator {
     ) -> Result<ProofResult, AuthenticatorError> {
         proof_request.validate_proof_type()?;
         reject_embedding_similarity(proof_request)?;
+        let proof_scheme = requested_proof_scheme(proof_request)?;
 
         // 1. Determine request items to prove
         let available: std::collections::HashSet<u64> = credentials
@@ -536,6 +556,7 @@ impl Authenticator {
                 resolved_session_id,
                 &proof_request.proof_type,
                 proof_request.created_at,
+                proof_scheme,
             )?;
             responses.push(response_item);
         }
@@ -579,6 +600,8 @@ impl Authenticator {
     ///   session-bound Uniqueness Proofs. Obtained from the RP's [`ProofRequest`].
     /// - `proof_type`: Determines whether a Session or Uniqueness response item is produced.
     /// - `request_timestamp`: The timestamp of the request. Obtained from the RP's [`ProofRequest`].
+    /// - `proof_scheme`: The proof scheme the request names. Without one, the item carries the
+    ///   proof in its deprecated `proof` member.
     ///
     /// # Errors
     /// - Will error if the any of the provided parameters are not valid.
@@ -596,6 +619,7 @@ impl Authenticator {
         session_id: Option<SessionId>,
         proof_type: &ProofType,
         request_timestamp: u64,
+        proof_scheme: Option<ProofScheme>,
     ) -> Result<ResponseItem, AuthenticatorError> {
         let mut rng = rand::rngs::OsRng;
 
@@ -617,6 +641,10 @@ impl Authenticator {
         )?;
 
         let proof = ZeroKnowledgeProof::from_groth16_proof(&proof, merkle_root);
+        let proof: ProofPayload = match proof_scheme {
+            None => proof.into(),
+            Some(ProofScheme::Groth16) => ProofEnvelope::groth16(&proof).into(),
+        };
 
         // Construct the appropriate response item based on proof type
         let nullifier_fe: FieldElement = nullifier.into();
@@ -716,9 +744,10 @@ mod tests {
     use std::sync::Arc;
     use taceo_oprf::client::Connector;
     use world_id_primitives::{
-        Config, FieldElement, OprfKeyId, PrimitiveError, ProofRequest, ProofType,
-        SELFIE_CHECK_ISSUER_SCHEMA_ID, ServiceEndpoint, SessionId, SessionRef, Signer, TREE_DEPTH,
-        merkle::AccountInclusionProof, request::RequestVersion, rp::RpId,
+        Config, FieldElement, OprfKeyId, PrimitiveError, ProofRequest, ProofScheme, ProofType,
+        RequestedProofScheme, SELFIE_CHECK_ISSUER_SCHEMA_ID, ServiceEndpoint, SessionId,
+        SessionRef, Signer, TREE_DEPTH, merkle::AccountInclusionProof, request::RequestVersion,
+        rp::RpId,
     };
     use world_id_proof::artifacts::{ZkArtifactSource, dummy::DummyZkArtifactSource};
     use world_id_test_utils::fixtures::single_leaf_merkle_fixture;
@@ -881,6 +910,52 @@ mod tests {
             error,
             AuthenticatorError::PrimitiveError(PrimitiveError::SessionIdCommitmentMismatch)
         ));
+    }
+
+    fn session_request() -> ProofRequest {
+        existing_session_request(
+            SessionId::from_r_seed(
+                1,
+                FieldElement::from(1u64),
+                SessionId::generate_oprf_seed(&mut rand::rngs::OsRng),
+            )
+            .expect("valid session id"),
+        )
+    }
+
+    #[test]
+    fn test_requested_proof_scheme_reads_absent_and_supported_schemes() {
+        let mut request = session_request();
+        assert_eq!(super::requested_proof_scheme(&request).unwrap(), None);
+
+        request.proof_scheme = Some(ProofScheme::Groth16.into());
+        assert_eq!(
+            super::requested_proof_scheme(&request).unwrap(),
+            Some(ProofScheme::Groth16)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_generate_nullifier_fails_an_unsupported_proof_scheme() {
+        let (authenticator, _) =
+            build_test_authenticator(&[42u8; 32], 1, Arc::new(DummyZkArtifactSource));
+
+        for proof_scheme in [
+            RequestedProofScheme::Name("stark9".to_string()),
+            RequestedProofScheme::Name("Groth16".to_string()),
+            RequestedProofScheme::Name(String::new()),
+            RequestedProofScheme::NotAString,
+        ] {
+            let mut request = session_request();
+            request.proof_scheme = Some(proof_scheme);
+
+            let result = authenticator.generate_nullifier(&request, 1, None).await;
+
+            assert!(matches!(
+                result,
+                Err(AuthenticatorError::UnsupportedProofScheme)
+            ));
+        }
     }
 
     #[tokio::test]
