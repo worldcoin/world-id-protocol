@@ -26,6 +26,7 @@ use tokio::{
 use uuid::Uuid;
 use world_id_primitives::api_types::{CreateAccountRequest, GatewayErrorCode, GatewayRequestState};
 use world_id_registries::world_id::WorldIdRegistry::WorldIdRegistryInstance;
+use world_id_services_common::GasLimitExceeded;
 
 use crate::{
     RequestTracker,
@@ -176,20 +177,25 @@ impl PendingBatchTx {
 }
 
 /// What a [`BatchSubmitStrategy::send_batch`] call did with a batch.
-pub(crate) struct BatchSend {
+pub(crate) struct BatchSend<E> {
     /// Requests left out of the transaction, each failed with its own error.
     pub rejected: Vec<RejectedRequest>,
-    /// The transaction carrying every request not rejected, or `None` when all were rejected.
+    /// Requests left out of the transaction to keep its gas limit within the maximum, to be sent
+    /// in a later one.
+    pub deferred: Vec<E>,
+    /// The transaction carrying every request neither rejected nor deferred, or `None` when there
+    /// is none.
     pub outcome: Result<Option<PendingBatchTx>, alloy::contract::Error>,
     /// Time spent simulating the batch before sending it.
     pub simulation: Duration,
 }
 
-impl BatchSend {
+impl<E> BatchSend<E> {
     /// A batch sent without simulation.
     pub fn unsimulated(outcome: Result<PendingBatchTx, alloy::contract::Error>) -> Self {
         Self {
             rejected: Vec::new(),
+            deferred: Vec::new(),
             outcome: outcome.map(Some),
             simulation: Duration::ZERO,
         }
@@ -226,6 +232,81 @@ impl RejectedRequest {
             reason: "simulation_undetermined",
         }
     }
+
+    /// Rejects a request that needs a higher gas limit than the maximum, even alone.
+    fn gas_limit_exceeded(id: String, exceeded: GasLimitExceeded) -> Self {
+        Self {
+            id,
+            error: format!("request rejected: {exceeded}"),
+            code: GatewayErrorCode::BadRequest,
+            reason: GAS_LIMIT_EXCEEDED,
+        }
+    }
+}
+
+/// Metrics label of requests rejected for needing a gas limit above the maximum.
+const GAS_LIMIT_EXCEEDED: &str = "gas_limit_exceeded";
+
+/// Returns `batch` if its `gas_limit` is at most `max_gas_limit`, and otherwise its longest prefix
+/// that is, with that prefix's gas limit, deferring the rest.
+///
+/// When the first request alone is above `max_gas_limit`, it is rejected, the rest is deferred and
+/// `None` is returned, so every call either keeps or rejects at least one request.
+pub(crate) async fn fit_gas_limit<E: BatcherEnvelope>(
+    mut batch: Vec<E>,
+    gas_limit: u64,
+    max_gas_limit: u64,
+    limiter: &impl GasLimiter<E>,
+    rejected: &mut Vec<RejectedRequest>,
+    deferred: &mut Vec<E>,
+) -> Result<Option<(Vec<E>, u64)>, alloy::contract::Error> {
+    if gas_limit <= max_gas_limit {
+        return Ok(Some((batch, gas_limit)));
+    }
+
+    // `batch[..fits]` needs `fits_gas_limit`, at most the maximum, and `batch[..over]` needs
+    // `over_gas_limit`, above it.
+    let (mut fits, mut fits_gas_limit) = (0, 0);
+    let (mut over, mut over_gas_limit) = (batch.len(), gas_limit);
+    while over - fits > 1 {
+        let mid = fits + (over - fits) / 2;
+        let gas_limit = limiter.gas_limit(&batch[..mid]).await?;
+        if gas_limit <= max_gas_limit {
+            (fits, fits_gas_limit) = (mid, gas_limit);
+        } else {
+            (over, over_gas_limit) = (mid, gas_limit);
+        }
+    }
+
+    if fits == 0 {
+        let request = batch.remove(0);
+        let exceeded = GasLimitExceeded {
+            gas_limit: over_gas_limit,
+            max_gas_limit,
+        };
+        tracing::warn!(
+            request_id = request.request_id(),
+            gas_limit = exceeded.gas_limit,
+            max_gas_limit,
+            "rejecting a request that needs a gas limit above the maximum"
+        );
+        rejected.push(RejectedRequest::gas_limit_exceeded(
+            request.request_id().to_owned(),
+            exceeded,
+        ));
+        deferred.extend(batch);
+        return Ok(None);
+    }
+    deferred.extend(batch.drain(fits..));
+    Ok(Some((batch, fits_gas_limit)))
+}
+
+/// Computes the gas limit a batch is sent with.
+pub(crate) trait GasLimiter<E> {
+    fn gas_limit(
+        &self,
+        batch: &[E],
+    ) -> impl Future<Output = Result<u64, alloy::contract::Error>> + Send;
 }
 
 /// Strategy trait that captures the only per-batcher differences:
@@ -235,12 +316,13 @@ pub(crate) trait BatchSubmitStrategy<E: BatcherEnvelope>: Send + 'static {
     fn batch_type(&self) -> &'static str;
     fn backlog_scope(&self) -> BacklogScope;
 
-    /// Sends `batch` in one transaction, first leaving out any request that would revert it.
+    /// Sends `batch` in one transaction, first leaving out any request that would revert it or
+    /// take its gas limit above the maximum.
     fn send_batch(
         &self,
         registry: &WorldIdRegistryInstance<Arc<DynProvider>>,
         batch: Vec<E>,
-    ) -> impl Future<Output = BatchSend> + Send;
+    ) -> impl Future<Output = BatchSend<E>> + Send;
 }
 struct TimedEnvelope<T> {
     enqueued_at: Instant,
@@ -304,17 +386,18 @@ where
 
     async fn submit_common(&self, batch: Vec<E>) {
         let batch_type = self.strategy.batch_type();
-        let Some((batch, ids)) = claim_requests(&self.tracker, batch_type, batch).await else {
-            return;
-        };
-        send_claimed(
-            &self.tracker,
-            &self.tx_send_lock,
-            batch_type,
-            ids,
-            self.strategy.send_batch(&self.registry, batch),
-        )
-        .await;
+        let mut claimed = claim_requests(&self.tracker, batch_type, batch).await;
+        while let Some((batch, ids)) = claimed {
+            let deferred = send_claimed(
+                &self.tracker,
+                &self.tx_send_lock,
+                batch_type,
+                ids,
+                self.strategy.send_batch(&self.registry, batch),
+            )
+            .await;
+            claimed = reclaim_deferred(&self.tracker, batch_type, deferred).await;
+        }
     }
 
     fn handle_no_backlog(&self, queue: &mut VecDeque<TimedEnvelope<E>>) {
@@ -474,12 +557,41 @@ pub(crate) async fn claim_requests<E: BatcherEnvelope>(
     batch_type: &'static str,
     batch: Vec<E>,
 ) -> Option<(Vec<E>, Vec<String>)> {
+    claim(tracker, batch_type, batch, Claim::Queued).await
+}
+
+/// Claims deferred requests again before they are sent, keeping only the ones still `Batching`,
+/// so a request the orphan sweeper failed while earlier transactions of its batch went out is not
+/// sent.
+pub(crate) async fn reclaim_deferred<E: BatcherEnvelope>(
+    tracker: &RequestTracker,
+    batch_type: &'static str,
+    deferred: Vec<E>,
+) -> Option<(Vec<E>, Vec<String>)> {
+    claim(tracker, batch_type, deferred, Claim::Deferred).await
+}
+
+enum Claim {
+    Queued,
+    Deferred,
+}
+
+async fn claim<E: BatcherEnvelope>(
+    tracker: &RequestTracker,
+    batch_type: &'static str,
+    batch: Vec<E>,
+    from: Claim,
+) -> Option<(Vec<E>, Vec<String>)> {
     if batch.is_empty() {
         return None;
     }
     let ids: Vec<String> = batch.iter().map(|e| e.request_id().to_owned()).collect();
 
-    let claimed = match tracker.claim_for_batching(&ids).await {
+    let claimed = match from {
+        Claim::Queued => tracker.claim_for_batching(&ids).await,
+        Claim::Deferred => tracker.reclaim_for_batching(&ids).await,
+    };
+    let claimed = match claimed {
         Ok(claimed) => claimed,
         Err(error) => {
             tracing::error!(
@@ -505,7 +617,7 @@ pub(crate) async fn claim_requests<E: BatcherEnvelope>(
             batch_type,
             skipped = skipped.len(),
             request_ids = ?skipped,
-            "skipping batch requests that are no longer queued (likely failed by the orphan sweeper)"
+            "skipping batch requests that are no longer claimable (likely failed by the orphan sweeper)"
         );
         metrics::record_batch_requests_skipped(batch_type, "not_queued", skipped.len());
     }
@@ -522,21 +634,23 @@ pub(crate) async fn claim_requests<E: BatcherEnvelope>(
 }
 
 /// Runs `send` for the claimed requests `ids` under the gateway's send lock, fails the requests
-/// it rejected, marks the rest `Submitted` and tracks the receipt, or fails them if the send fails.
+/// it rejected, marks the ones it sent `Submitted` and tracks the receipt, or fails them if the
+/// send fails. Returns the requests it deferred, still claimed.
 ///
 /// Every sender shares one signer, so `tx_send_lock` keeps their nonces in order. Simulation runs
 /// under the lock too, so no other batch of ours is sent between a simulation and its send.
-pub(crate) async fn send_claimed(
+pub(crate) async fn send_claimed<E: BatcherEnvelope>(
     tracker: &RequestTracker,
     tx_send_lock: &Mutex<()>,
     batch_type: &'static str,
-    ids: Vec<String>,
-    send: impl Future<Output = BatchSend>,
-) {
+    mut ids: Vec<String>,
+    send: impl Future<Output = BatchSend<E>>,
+) -> Vec<E> {
     let _send_guard = tx_send_lock.lock().await;
     let start = Instant::now();
     let BatchSend {
         rejected,
+        deferred,
         outcome,
         simulation,
     } = send.await;
@@ -546,9 +660,34 @@ pub(crate) async fn send_claimed(
     if !simulation.is_zero() {
         metrics::record_batch_simulation_latency(batch_type, simulation.as_millis() as f64);
     }
+    let deferred_ids: HashSet<&str> = deferred.iter().map(|e| e.request_id()).collect();
+    ids.retain(|id| !deferred_ids.contains(id.as_str()));
     let ids = fail_rejected(tracker, batch_type, ids, rejected).await;
     if ids.is_empty() {
-        return;
+        return deferred;
+    }
+
+    if let Err(alloy::contract::Error::TransportError(error)) = &outcome
+        && let Some(exceeded) = GasLimitExceeded::from_transport_error(error)
+    {
+        tracing::warn!(
+            batch_type,
+            request_ids = ?ids,
+            gas_limit = exceeded.gas_limit,
+            max_gas_limit = exceeded.max_gas_limit,
+            "rejecting requests whose transaction needs a gas limit above the maximum"
+        );
+        metrics::record_batch_requests_skipped(batch_type, GAS_LIMIT_EXCEEDED, ids.len());
+        tracker
+            .set_status_batch(
+                &ids,
+                GatewayRequestState::failed(
+                    format!("request rejected: {exceeded}"),
+                    Some(GatewayErrorCode::BadRequest),
+                ),
+            )
+            .await;
+        return deferred;
     }
 
     match outcome {
@@ -613,6 +752,7 @@ pub(crate) async fn send_claimed(
                 .await;
         }
     }
+    deferred
 }
 
 /// Fails each rejected request with its own error and returns the claimed `ids` left to send.
@@ -726,7 +866,7 @@ mod tests {
             &self,
             _registry: &WorldIdRegistryInstance<Arc<DynProvider>>,
             batch: Vec<TestEnvelope>,
-        ) -> BatchSend {
+        ) -> BatchSend<TestEnvelope> {
             self.sent
                 .lock()
                 .unwrap()
@@ -842,5 +982,167 @@ mod tests {
 
         drop(billing_rx);
         assert!(!handle.submit(register()).await, "a closed sender rejects");
+    }
+
+    /// Charges each request the gas named by its id's number, e.g. `"a3"` costs 3.
+    struct SummedGas;
+
+    impl GasLimiter<TestEnvelope> for SummedGas {
+        async fn gas_limit(&self, batch: &[TestEnvelope]) -> Result<u64, alloy::contract::Error> {
+            Ok(batch.iter().map(|e| cost(&e.0)).sum())
+        }
+    }
+
+    fn cost(id: &str) -> u64 {
+        id.trim_start_matches(char::is_alphabetic).parse().unwrap()
+    }
+
+    async fn fit(
+        ids: &[&str],
+        max_gas_limit: u64,
+    ) -> (
+        Option<(Vec<String>, u64)>,
+        Vec<RejectedRequest>,
+        Vec<String>,
+    ) {
+        let batch: Vec<TestEnvelope> = ids.iter().map(|id| TestEnvelope(id.to_string())).collect();
+        let gas_limit = SummedGas.gas_limit(&batch).await.unwrap();
+        let (mut rejected, mut deferred) = (Vec::new(), Vec::new());
+        let kept = fit_gas_limit(
+            batch,
+            gas_limit,
+            max_gas_limit,
+            &SummedGas,
+            &mut rejected,
+            &mut deferred,
+        )
+        .await
+        .unwrap()
+        .map(|(batch, gas_limit)| (batch.into_iter().map(|e| e.0).collect(), gas_limit));
+        (kept, rejected, deferred.into_iter().map(|e| e.0).collect())
+    }
+
+    #[tokio::test]
+    async fn batch_within_max_gas_limit_is_kept_whole() {
+        let (kept, rejected, deferred) = fit(&["a3", "b3", "c3"], 9).await;
+        assert_eq!(kept, Some((vec!["a3".into(), "b3".into(), "c3".into()], 9)));
+        assert!(rejected.is_empty());
+        assert!(deferred.is_empty());
+    }
+
+    #[tokio::test]
+    async fn batch_above_max_gas_limit_keeps_its_longest_prefix_within_it() {
+        let (kept, rejected, deferred) = fit(&["a3", "b3", "c1", "d3", "e3"], 7).await;
+        assert_eq!(kept, Some((vec!["a3".into(), "b3".into(), "c1".into()], 7)));
+        assert!(rejected.is_empty());
+        assert_eq!(deferred, ["d3", "e3"]);
+    }
+
+    #[tokio::test]
+    async fn request_above_max_gas_limit_alone_is_rejected() {
+        let (kept, rejected, deferred) = fit(&["a10", "b1", "c1"], 5).await;
+        assert!(kept.is_none());
+        let [request] = rejected.as_slice() else {
+            panic!("exactly one request should be rejected");
+        };
+        assert_eq!(request.id, "a10");
+        assert!(matches!(request.code, GatewayErrorCode::BadRequest));
+        assert_eq!(request.reason, GAS_LIMIT_EXCEEDED);
+        assert!(
+            request.error.contains("gas limit of 10"),
+            "{}",
+            request.error
+        );
+        assert_eq!(deferred, ["b1", "c1"]);
+    }
+
+    /// A deferred request the orphan sweeper failed while earlier transactions of its batch went
+    /// out is not claimed again, and keeps its sweeper status.
+    #[tokio::test]
+    async fn swept_deferred_request_is_not_reclaimed() {
+        let (_redis, redis_url) = world_id_test_utils::redis_testcontainer()
+            .await
+            .expect("failed to start Redis");
+        let tracker = RequestTracker::new(redis_url, None, None, 60).await;
+        let ids = ["deferred", "swept"].map(String::from);
+        for id in &ids {
+            tracker
+                .new_request_with_id(
+                    id.clone(),
+                    GatewayRequestKind::InsertAuthenticator,
+                    Default::default(),
+                )
+                .await
+                .unwrap();
+        }
+        let batch = ids.clone().map(TestEnvelope);
+        let (batch, _) = claim_requests(&tracker, "test", batch.into())
+            .await
+            .unwrap();
+        tracker
+            .set_status(
+                "swept",
+                GatewayRequestState::failed(
+                    "request timed out in queued state due to unexpected error",
+                    Some(GatewayErrorCode::InternalServerError),
+                ),
+            )
+            .await;
+
+        let (reclaimed, reclaimed_ids) = reclaim_deferred(&tracker, "test", batch).await.unwrap();
+
+        assert_eq!(reclaimed_ids, ["deferred"]);
+        assert_eq!(reclaimed.len(), 1);
+        assert!(matches!(
+            tracker.snapshot("swept").await.unwrap().status,
+            GatewayRequestState::Failed { .. }
+        ));
+    }
+
+    /// A transaction the provider refuses to fill for its gas limit fails its requests as
+    /// rejected for it.
+    #[tokio::test]
+    async fn transaction_above_max_gas_limit_fails_as_rejected() {
+        let (_redis, redis_url) = world_id_test_utils::redis_testcontainer()
+            .await
+            .expect("failed to start Redis");
+        let tracker = RequestTracker::new(redis_url, None, None, 60).await;
+        tracker
+            .new_request_with_id(
+                "billing".to_string(),
+                GatewayRequestKind::InsertAuthenticator,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let exceeded = GasLimitExceeded {
+            gas_limit: 600_000,
+            max_gas_limit: 500_000,
+        };
+        let send = BatchSend::<TestEnvelope>::unsimulated(Err(
+            alloy::contract::Error::TransportError(RpcError::local_usage(exceeded)),
+        ));
+
+        let deferred = send_claimed(
+            &tracker,
+            &Mutex::new(()),
+            "billing",
+            vec!["billing".to_string()],
+            async { send },
+        )
+        .await;
+
+        assert!(deferred.is_empty());
+        let status = tracker.snapshot("billing").await.unwrap().status;
+        assert!(
+            matches!(
+                &status,
+                GatewayRequestState::Failed {
+                    error,
+                    error_code: Some(GatewayErrorCode::BadRequest),
+                } if error.contains("above the maximum of 500000")
+            ),
+            "{status:?}"
+        );
     }
 }

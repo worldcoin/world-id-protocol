@@ -39,6 +39,7 @@ pub type ProviderResult<T> = Result<T, ProviderError>;
 struct ConfiguredProvider {
     provider: DynProvider,
     wallet: Option<EthereumWallet>,
+    max_gas_limit: Option<u64>,
 }
 
 impl ConfiguredProvider {
@@ -49,7 +50,10 @@ impl ConfiguredProvider {
     fn try_into_wallet(self) -> ProviderResult<ProviderWallet> {
         let wallet = self.wallet.ok_or(ProviderError::SignerConfigMissing)?;
         let address = <EthereumWallet as NetworkWallet<Ethereum>>::default_signer_address(&wallet);
-        Ok(ProviderWallet::new(address, self.provider, wallet))
+        Ok(ProviderWallet {
+            max_gas_limit: self.max_gas_limit,
+            ..ProviderWallet::new(address, self.provider, wallet)
+        })
     }
 }
 
@@ -99,6 +103,13 @@ pub struct ProviderArgs {
     #[command(flatten)]
     #[serde(default)]
     pub retry: RetryConfig,
+
+    /// Highest gas limit a transaction filled by the signer-backed provider may have. A
+    /// transaction needing more fails with [`GasLimitExceeded`](crate::GasLimitExceeded) instead of being sent. Unset, the
+    /// gas limit is not capped.
+    #[arg(skip)]
+    #[serde(skip)]
+    pub max_gas_limit: Option<u64>,
 }
 
 /// Secrets for the signer.
@@ -276,6 +287,7 @@ pub struct ProviderWallet {
     pub address: Address,
     pub provider: DynProvider,
     wallet: EthereumWallet,
+    max_gas_limit: Option<u64>,
 }
 
 impl ProviderWallet {
@@ -285,6 +297,7 @@ impl ProviderWallet {
             address,
             provider,
             wallet,
+            max_gas_limit: None,
         }
     }
 
@@ -298,7 +311,7 @@ impl ProviderWallet {
     ) -> Result<::alloy::consensus::TxEnvelope, TransportError> {
         ProviderBuilder::default()
             .with_gas_estimation()
-            .filler(GasEstimateWithFallbackFiller)
+            .filler(GasEstimateWithFallbackFiller::new(self.max_gas_limit))
             .with_blob_gas_estimation()
             .with_nonce_management(SimpleNonceManager::default())
             .fetch_chain_id()
@@ -342,6 +355,12 @@ impl ProviderArgs {
     /// Set the signer configuration.
     pub fn with_signer(mut self, signer: SignerArgs) -> Self {
         self.signer = signer;
+        self
+    }
+
+    /// Caps the gas limit of every transaction the signer-backed provider fills.
+    pub fn with_max_gas_limit(mut self, max_gas_limit: u64) -> Self {
+        self.max_gas_limit = Some(max_gas_limit);
         self
     }
 
@@ -466,7 +485,7 @@ impl ProviderArgs {
         if let Some(wallet) = maybe_signer {
             let provider = ProviderBuilder::default()
                 .with_gas_estimation() // It is important to have default run first
-                .filler(GasEstimateWithFallbackFiller) // And then our custom filler
+                .filler(GasEstimateWithFallbackFiller::new(self.max_gas_limit)) // And then our custom filler
                 .with_blob_gas_estimation()
                 .with_nonce_management(nonce_manager)
                 .fetch_chain_id()
@@ -476,12 +495,14 @@ impl ProviderArgs {
             Ok(ConfiguredProvider {
                 provider: provider.erased(),
                 wallet: Some(wallet),
+                max_gas_limit: self.max_gas_limit,
             })
         } else {
             let provider = ProviderBuilder::default().connect_client(client);
             Ok(ConfiguredProvider {
                 provider: provider.erased(),
                 wallet: None,
+                max_gas_limit: self.max_gas_limit,
             })
         }
     }

@@ -54,7 +54,11 @@ pub async fn spawn_gateway_for_tests(cfg: GatewayConfig) -> GatewayResult<Gatewa
     let create_account_rate_limit = cfg.create_account_rate_limit();
     let sweeper_config = cfg.sweeper();
 
-    let wallet = cfg.provider.http_wallet().await?;
+    let wallet = cfg
+        .provider
+        .with_max_gas_limit(cfg.max_tx_gas_limit)
+        .http_wallet()
+        .await?;
     let registry = Arc::new(WorldIdRegistryInstance::new(
         cfg.registry_addr,
         Arc::new(wallet.provider),
@@ -113,7 +117,11 @@ pub async fn run() -> GatewayResult<()> {
     let create_account_rate_limit = cfg.create_account_rate_limit();
     let sweeper_config = cfg.sweeper();
 
-    let wallet = cfg.provider.http_wallet().await?;
+    let wallet = cfg
+        .provider
+        .with_max_gas_limit(cfg.max_tx_gas_limit)
+        .http_wallet()
+        .await?;
     let registry = Arc::new(WorldIdRegistryInstance::new(
         cfg.registry_addr,
         Arc::new(wallet.provider),

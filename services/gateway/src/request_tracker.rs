@@ -179,6 +179,12 @@ impl RequestTracker {
         self.store.claim_queued(ids, now_unix_secs()).await
     }
 
+    /// Refreshes the still-`Batching` requests among `ids` and returns them; requests the orphan
+    /// sweeper failed meanwhile are skipped.
+    pub async fn reclaim_for_batching(&self, ids: &[String]) -> GatewayResult<Vec<String>> {
+        self.store.reclaim_batching(ids, now_unix_secs()).await
+    }
+
     /// Updates the status of a single request.
     pub async fn set_status(&self, id: &str, status: GatewayRequestState) {
         self.set_status_batch(&[id.to_string()], status).await;

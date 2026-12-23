@@ -8,8 +8,8 @@ use world_id_registries::world_id::WorldIdRegistry::{self, WorldIdRegistryInstan
 use crate::request_tracker::BacklogScope;
 
 use super::{
-    BatchSend, BatchSubmitStrategy, BatcherEnvelope, GenericBatcherRunner, PendingBatchTx,
-    RejectedRequest, revert_message,
+    BatchSend, BatchSubmitStrategy, BatcherEnvelope, GasLimiter, GenericBatcherRunner,
+    PendingBatchTx, RejectedRequest, fit_gas_limit, revert_message,
 };
 
 /// Upper bound on the extra gas `insertMany` can need per tree level when the
@@ -49,18 +49,23 @@ impl BatcherEnvelope for CreateReqEnvelope {
 /// request among the default 100 needs 9.
 const MAX_PROBES_PER_BATCH: usize = 64;
 
-/// Longest one batch's simulation may hold the send lock, which every other batch waits on. Kept
-/// well below the orphan sweeper's default 60s threshold for requests stuck in `Batching`.
+/// Longest one batch's simulation, including fitting it within the maximum gas limit, may hold
+/// the send lock, which every other batch waits on. Kept well below the orphan sweeper's default
+/// 60s threshold for requests stuck in `Batching`.
 const SIMULATION_DEADLINE: Duration = Duration::from_secs(15);
 
 pub(crate) struct CreateStrategy {
     /// The gateway's signer, which pays any registration fee `createManyAccounts` charges.
     sender: Address,
+    max_gas_limit: u64,
 }
 
 impl CreateStrategy {
-    pub(crate) const fn new(sender: Address) -> Self {
-        Self { sender }
+    pub(crate) const fn new(sender: Address, max_gas_limit: u64) -> Self {
+        Self {
+            sender,
+            max_gas_limit,
+        }
     }
 }
 
@@ -77,8 +82,12 @@ impl BatchSubmitStrategy<CreateReqEnvelope> for CreateStrategy {
         &self,
         registry: &WorldIdRegistryInstance<Arc<DynProvider>>,
         batch: Vec<CreateReqEnvelope>,
-    ) -> BatchSend {
+    ) -> BatchSend<CreateReqEnvelope> {
         let started = Instant::now();
+        let prober = RegistryProber {
+            strategy: self,
+            registry,
+        };
         let mut rejected = Vec::new();
         let isolated = drop_reverting(
             batch,
@@ -87,28 +96,50 @@ impl BatchSubmitStrategy<CreateReqEnvelope> for CreateStrategy {
                 left: MAX_PROBES_PER_BATCH,
                 deadline: started + SIMULATION_DEADLINE,
             },
-            &RegistryProber {
-                strategy: self,
-                registry,
-            },
+            &prober,
         )
         .await;
         let simulation = started.elapsed();
 
+        let mut deferred = Vec::new();
         let outcome = async {
             let Some((batch, estimate)) = isolated? else {
                 return Ok(None);
             };
-            let builder = self
-                .call(registry, &batch)
-                .gas(estimate.saturating_add(TREE_INSERT_HEADROOM))
-                .send()
-                .await?;
+            let ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
+            let fitted = tokio::time::timeout_at(
+                started + SIMULATION_DEADLINE,
+                fit_gas_limit(
+                    batch,
+                    estimate.saturating_add(TREE_INSERT_HEADROOM),
+                    self.max_gas_limit,
+                    &prober,
+                    &mut rejected,
+                    &mut deferred,
+                ),
+            )
+            .await;
+            let Ok(fitted) = fitted else {
+                let error = format!(
+                    "could not fit account creations within the maximum gas limit within \
+                     {SIMULATION_DEADLINE:?}"
+                );
+                rejected.extend(
+                    ids.into_iter()
+                        .map(|id| RejectedRequest::undetermined(id, error.clone())),
+                );
+                return Ok(None);
+            };
+            let Some((batch, gas_limit)) = fitted? else {
+                return Ok(None);
+            };
+            let builder = self.call(registry, &batch).gas(gas_limit).send().await?;
             Ok(Some(PendingBatchTx::new(builder)))
         }
         .await;
         BatchSend {
             rejected,
+            deferred,
             outcome,
             simulation,
         }
@@ -283,6 +314,17 @@ impl Prober<CreateReqEnvelope> for RegistryProber<'_> {
     }
 }
 
+impl GasLimiter<CreateReqEnvelope> for RegistryProber<'_> {
+    async fn gas_limit(&self, batch: &[CreateReqEnvelope]) -> Result<u64, alloy::contract::Error> {
+        let estimate = self
+            .strategy
+            .call(self.registry, batch)
+            .estimate_gas()
+            .await?;
+        Ok(estimate.saturating_add(TREE_INSERT_HEADROOM))
+    }
+}
+
 /// A simulation's result: `Ok(Err(revert))` when the call reverted, `Err` when the RPC failed.
 type Probed<T> = Result<Result<T, String>, alloy::contract::Error>;
 
@@ -333,6 +375,7 @@ mod tests {
     use world_id_test_utils::anvil::TestAnvil;
 
     use super::*;
+    use crate::config::defaults::MAX_TX_GAS_LIMIT;
 
     fn account(seed: u64) -> CreateAccountRequest {
         CreateAccountRequest {
@@ -351,11 +394,12 @@ mod tests {
     }
 
     fn strategy(anvil: &TestAnvil) -> CreateStrategy {
-        CreateStrategy::new(anvil.signer(0).unwrap().address())
+        CreateStrategy::new(anvil.signer(0).unwrap().address(), MAX_TX_GAS_LIMIT)
     }
 
-    fn sent(send: BatchSend) -> PendingBatchTx {
+    fn sent(send: BatchSend<CreateReqEnvelope>) -> PendingBatchTx {
         assert!(send.rejected.is_empty(), "no request should be rejected");
+        assert!(send.deferred.is_empty(), "no request should be deferred");
         send.outcome.unwrap().expect("a transaction should be sent")
     }
 
@@ -518,6 +562,83 @@ mod tests {
             gateway.getNextLeafIndex().call().await.unwrap(),
             next_leaf + 3
         );
+    }
+
+    /// A batch above the maximum gas limit sends its longest prefix within it and defers the
+    /// rest.
+    #[tokio::test]
+    async fn batch_above_max_gas_limit_defers_the_rest() {
+        let anvil = TestAnvil::spawn_auto_mine().unwrap();
+        let address = anvil
+            .deploy_world_id_registry_v2(anvil.signer(0).unwrap())
+            .await
+            .unwrap();
+        let gateway = registry_for(&anvil, 0, address).await;
+        let next_leaf = gateway.getNextLeafIndex().call().await.unwrap();
+        let two_accounts = RegistryProber {
+            strategy: &strategy(&anvil),
+            registry: &gateway,
+        }
+        .gas_limit(&[envelope(1), envelope(2)])
+        .await
+        .unwrap();
+
+        let send = CreateStrategy::new(anvil.signer(0).unwrap().address(), two_accounts)
+            .send_batch(&gateway, (1..=4).map(envelope).collect())
+            .await;
+
+        assert!(send.rejected.is_empty());
+        let deferred: Vec<&str> = send.deferred.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(deferred, ["3", "4"]);
+        let receipt = send
+            .outcome
+            .unwrap()
+            .expect("the prefix is sent")
+            .builder
+            .get_receipt()
+            .await
+            .unwrap();
+        assert!(receipt.status());
+        assert_eq!(
+            gateway.getNextLeafIndex().call().await.unwrap(),
+            next_leaf + 2
+        );
+    }
+
+    /// An account creation needing more than the maximum gas limit alone is rejected, and the
+    /// rest of its batch is deferred.
+    #[tokio::test]
+    async fn create_above_max_gas_limit_alone_is_rejected() {
+        let anvil = TestAnvil::spawn_auto_mine().unwrap();
+        let address = anvil
+            .deploy_world_id_registry_v2(anvil.signer(0).unwrap())
+            .await
+            .unwrap();
+        let gateway = registry_for(&anvil, 0, address).await;
+        let one_account = RegistryProber {
+            strategy: &strategy(&anvil),
+            registry: &gateway,
+        }
+        .gas_limit(&[envelope(1)])
+        .await
+        .unwrap();
+
+        let send = CreateStrategy::new(anvil.signer(0).unwrap().address(), one_account - 1)
+            .send_batch(&gateway, vec![envelope(1), envelope(2)])
+            .await;
+
+        let rejected: Vec<(&str, &GatewayErrorCode)> = send
+            .rejected
+            .iter()
+            .map(|r| (r.id.as_str(), &r.code))
+            .collect();
+        assert!(
+            matches!(rejected.as_slice(), [("1", GatewayErrorCode::BadRequest)]),
+            "{rejected:?}"
+        );
+        let deferred: Vec<&str> = send.deferred.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(deferred, ["2"]);
+        assert!(send.outcome.unwrap().is_none(), "nothing is sent");
     }
 
     /// A batch whose every creation reverts sends no transaction.
