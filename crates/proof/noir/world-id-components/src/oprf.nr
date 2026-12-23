@@ -222,7 +222,7 @@ mod tests {
     }
 
     /// `(0, -1)` has order 2: a response with a small-order part would unblind ambiguously.
-    #[test(should_fail_with = "OPRF response must be in prime order subgroup")]
+    #[test(should_fail_with = "Point is not in the correct subgroup")]
     fn test_nullifier_rejects_a_small_order_response() {
         let _ = nullifier(fixture(), OPRF_PK, DLOG_E, DLOG_S, [0, -1]);
     }
@@ -309,7 +309,7 @@ mod tests {
 
     /// `response + T = (-x, -y)` for the order-2 point `T = (0, -1)`, and an even `beta` maps both
     /// to the same point: only the subgroup check stops this second nullifier for one query.
-    #[test(should_fail_with = "OPRF response must be in prime order subgroup")]
+    #[test(should_fail_with = "Point is not in the correct subgroup")]
     fn test_nullifier_rejects_a_response_shifted_by_the_order_2_point() {
         let _ = nullifier(
             query(LEAF_INDEX, RP_ID, ACTION, 2 * BETA),
