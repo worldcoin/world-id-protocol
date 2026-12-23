@@ -23,7 +23,7 @@ pub const METRICS_BATCH_FAILURE: &str = "batch.failure";
 /// Incremented when a batch transaction fails to submit to the RPC node.
 pub const METRICS_BATCH_SEND_FAILED: &str = "batch.send_failed";
 /// Requests dropped from a batch before sending, by reason (`not_queued`, `claim_error`,
-/// `simulation_reverted`, `simulation_undetermined`).
+/// `simulation_reverted`, `simulation_undetermined`, `gas_limit_exceeded`).
 pub const METRICS_BATCH_REQUESTS_SKIPPED: &str = "batch.requests_skipped";
 pub const METRICS_BATCH_POLICY_COST_SCORE: &str = "batch.policy.cost_score";
 pub const METRICS_BATCH_POLICY_URGENCY_SCORE: &str = "batch.policy.urgency_score";

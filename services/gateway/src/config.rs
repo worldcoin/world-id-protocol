@@ -9,6 +9,8 @@ use crate::error::{GatewayError, GatewayResult};
 pub mod defaults {
     pub const MAX_CREATE_BATCH_SIZE: usize = 100;
     pub const MAX_OPS_BATCH_SIZE: usize = 10;
+    /// Above a full create batch of single-authenticator accounts, about 12.7M gas.
+    pub const MAX_TX_GAS_LIMIT: u64 = 15_000_000;
     pub const REQUEST_TIMEOUT_SECS: u64 = 10;
     pub const LISTEN_ADDR: &str = "0.0.0.0:8081";
     pub const SWEEPER_INTERVAL_SECS: u64 = 30;
@@ -52,6 +54,7 @@ impl std::str::FromStr for RegistryVersion {
 pub struct BatcherConfig {
     pub max_create_batch_size: usize,
     pub max_ops_batch_size: usize,
+    pub max_tx_gas_limit: u64,
 }
 
 impl Default for BatcherConfig {
@@ -59,6 +62,7 @@ impl Default for BatcherConfig {
         Self {
             max_create_batch_size: defaults::MAX_CREATE_BATCH_SIZE,
             max_ops_batch_size: defaults::MAX_OPS_BATCH_SIZE,
+            max_tx_gas_limit: defaults::MAX_TX_GAS_LIMIT,
         }
     }
 }
@@ -174,6 +178,11 @@ pub struct GatewayConfig {
     /// Maximum batch size for ops (insert/update/remove/recover) requests
     #[arg(long, env = "MAX_OPS_BATCH_SIZE", default_value_t = defaults::MAX_OPS_BATCH_SIZE)]
     pub max_ops_batch_size: usize,
+
+    /// Highest gas limit of any transaction the gateway sends. Requests that would take a
+    /// transaction above it are sent in a later one, or rejected if they need more alone.
+    #[arg(long, env = "MAX_TX_GAS_LIMIT", default_value_t = defaults::MAX_TX_GAS_LIMIT)]
+    pub max_tx_gas_limit: u64,
 
     /// HTTP request timeout in seconds
     #[arg(long, env = "REQUEST_TIMEOUT_SECS", default_value_t = defaults::REQUEST_TIMEOUT_SECS)]
@@ -309,6 +318,12 @@ impl GatewayConfig {
             ));
         }
 
+        if self.max_tx_gas_limit == 0 {
+            return Err(GatewayError::Config(
+                "MAX_TX_GAS_LIMIT must be greater than 0".to_string(),
+            ));
+        }
+
         if let Some(limit) = self.create_account_rate_limit() {
             validate_create_account_rate_limit(&limit)?;
         }
@@ -326,6 +341,7 @@ impl GatewayConfig {
         BatcherConfig {
             max_create_batch_size: self.max_create_batch_size,
             max_ops_batch_size: self.max_ops_batch_size,
+            max_tx_gas_limit: self.max_tx_gas_limit,
         }
     }
 
@@ -581,6 +597,35 @@ mod tests {
                 "unexpected error: {err}"
             );
         }
+    }
+
+    #[test]
+    fn max_tx_gas_limit_defaults_and_parses() {
+        let config = parse_valid_config();
+        assert_eq!(config.max_tx_gas_limit, defaults::MAX_TX_GAS_LIMIT);
+        assert_eq!(
+            config.batcher().max_tx_gas_limit,
+            defaults::MAX_TX_GAS_LIMIT
+        );
+
+        let config = parse_with_signer_args(&[
+            "--wallet-private-key",
+            TEST_PRIVATE_KEY,
+            "--max-tx-gas-limit",
+            "2000000",
+        ])
+        .expect("clap parsing should succeed");
+        config.validate().expect("config should validate");
+        assert_eq!(config.batcher().max_tx_gas_limit, 2_000_000);
+    }
+
+    #[test]
+    fn max_tx_gas_limit_must_be_positive() {
+        let mut config = parse_valid_config();
+        config.max_tx_gas_limit = 0;
+
+        let err = config.validate().expect_err("config should be rejected");
+        assert!(err.to_string().contains("MAX_TX_GAS_LIMIT"), "{err}");
     }
 
     #[test]

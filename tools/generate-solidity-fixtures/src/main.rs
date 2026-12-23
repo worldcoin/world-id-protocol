@@ -94,6 +94,7 @@ async fn main() -> Result<()> {
         listen_addr: (std::net::Ipv4Addr::LOCALHOST, gw_port).into(),
         max_create_batch_size: 10,
         max_ops_batch_size: 10,
+        max_tx_gas_limit: world_id_gateway::defaults::MAX_TX_GAS_LIMIT,
         redis_url,
         request_timeout_secs: 10,
         rate_limit_max_requests: None,

@@ -64,6 +64,7 @@ fn build_provider_args(urls: Vec<Url>, retry: RetryConfig) -> ProviderArgs {
         signer: SignerArgs::default(),
         throttle: None,
         retry,
+        max_gas_limit: None,
     }
 }
 

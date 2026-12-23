@@ -145,7 +145,7 @@ pub(crate) async fn build_app(
         batch_policy_config.clone(),
         base_fee_cache.clone(),
         tx_send_lock.clone(),
-        CreateStrategy::new(sender),
+        CreateStrategy::new(sender, batcher_config.max_tx_gas_limit),
     );
     tokio::spawn(runner.run());
 
@@ -161,7 +161,7 @@ pub(crate) async fn build_app(
         batch_policy_config.clone(),
         base_fee_cache.clone(),
         tx_send_lock.clone(),
-        OpsStrategy::new(sender),
+        OpsStrategy::new(sender, batcher_config.max_tx_gas_limit),
     );
     tokio::spawn(ops_runner.run());
 
