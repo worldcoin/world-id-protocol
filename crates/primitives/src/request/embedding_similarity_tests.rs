@@ -56,6 +56,7 @@ fn request(proof_type: ProofType, session_id: SessionRef) -> ProofRequest {
             None,
         )],
         constraints: None,
+        proof_scheme: None,
     }
 }
 

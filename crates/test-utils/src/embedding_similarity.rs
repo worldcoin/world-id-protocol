@@ -438,6 +438,7 @@ impl EmbeddingSimilarityFixture {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         Ok(Self {

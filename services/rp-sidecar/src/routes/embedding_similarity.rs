@@ -331,6 +331,7 @@ mod tests {
                 None,
             )],
             constraints: None,
+            proof_scheme: None,
         };
         let response = ProofResponse {
             id: "req".into(),

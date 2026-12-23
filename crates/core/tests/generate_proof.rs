@@ -321,6 +321,7 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
             expires_at_min: None,
         }],
         constraints: None,
+        proof_scheme: None,
     };
     let nullifier = authenticator
         .generate_nullifier(&proof_request, rp_fixture.current_timestamp, None)
@@ -362,7 +363,10 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
                 .unwrap_or_default()
                 .try_into()
                 .expect("u64 fits into U256"),
-            response_item.proof.as_ethereum_representation(),
+            response_item
+                .proof
+                .to_groth16()?
+                .as_ethereum_representation(),
         )
         .call()
         .await?;
@@ -428,7 +432,7 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
                 .unwrap_or_default()
                 .try_into()
                 .expect("u64 fits into U256"),
-            create_item.proof.as_ethereum_representation(),
+            create_item.proof.to_groth16()?.as_ethereum_representation(),
         )
         .call()
         .await;
@@ -452,7 +456,7 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
                 .try_into()
                 .expect("u64 fits into U256"),
             created_session_id.commitment.into(),
-            create_item.proof.as_ethereum_representation(),
+            create_item.proof.to_groth16()?.as_ethereum_representation(),
         )
         .call()
         .await?;

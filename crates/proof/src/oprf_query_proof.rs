@@ -1125,6 +1125,7 @@ mod tests {
                 nonce: FieldElement::from(5u64),
                 requests: vec![RequestItem::new("poh".into(), 1, None, None, None)],
                 constraints: None,
+                proof_scheme: None,
             }
         }
 

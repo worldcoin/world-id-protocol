@@ -346,6 +346,7 @@ fn create_proof_request<R: Rng + CryptoRng>(
             expires_at_min: None,
         }],
         constraints: None,
+        proof_scheme: None,
     })
 }
 

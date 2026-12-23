@@ -994,6 +994,7 @@ pub(crate) fn embedding_similarity_request(session_id_r: FieldElement) -> ProofR
             Some(u64::from(EXPIRES_AT_MIN)),
         )],
         constraints: None,
+        proof_scheme: None,
     }
 }
 

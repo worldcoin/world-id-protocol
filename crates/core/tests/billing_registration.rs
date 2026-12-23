@@ -305,6 +305,7 @@ async fn e2e_billing_registration() -> Result<()> {
             expires_at_min: None,
         }],
         constraints: None,
+        proof_scheme: None,
     };
 
     // Billing query, registration proof, and relay.

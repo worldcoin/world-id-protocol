@@ -100,8 +100,9 @@ pub mod request;
 #[cfg(feature = "protocol")]
 pub use request::{
     ConstraintExpr, ConstraintKind, ConstraintNode, EmbeddingSimilarityParams,
-    EmbeddingSimilarityResponseItem, MAX_CONSTRAINT_NODES, ProofRequest, ProofResponse, ProofType,
-    RequestItem, RequestVersion, ResponseItem, ValidationError,
+    EmbeddingSimilarityResponseItem, MAX_CONSTRAINT_NODES, ProofEnvelope, ProofPayload,
+    ProofRequest, ProofResponse, ProofScheme, ProofType, RequestItem, RequestVersion,
+    RequestedProofScheme, ResponseItem, UNSUPPORTED_PROOF_SCHEME, ValidationError,
 };
 
 pub use eddsa_babyjubjub::{EdDSAPrivateKey, EdDSAPublicKey, EdDSASignature};
