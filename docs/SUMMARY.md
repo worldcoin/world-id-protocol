@@ -21,5 +21,6 @@
 - [WIP-110: Message Bridge](WIPs/wip-110.md)
 - [WIP-113: Uniqueness Identifiers](WIPs/wip-113.md)
 - [WIP-117: Proof Scheme Selection and Proof Format](WIPs/wip-117.md)
+- [WIP-118: ProveKit Proofs for Off-Chain Verification](WIPs/wip-118.md)
 - [WIP-201: Flamingo Verifier](WIPs/wip-201.md)
 - [WIP-202: Proof of Embedding Similarity](WIPs/wip-202.md)
