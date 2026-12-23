@@ -36,5 +36,6 @@ This folder includes supporting documentation for World ID, particularly point-i
 | [WIP-112: Authenticator Registration over iroh](https://github.com/worldcoin/world-id-protocol/pull/985) | 🗑️ Cancelled | Secure bidirectional transport for WIP-109 authenticator registration using iroh. |
 | [WIP-113: Uniqueness Identifiers](WIPs/wip-113.md) | 🟡 Draft | Let RPs whitelisted by the Authenticator Provider receive the same nullifier more than once and use it as a stable per-user identifier. |
 | [WIP-117: Proof Scheme Selection and Proof Format](WIPs/wip-117.md) | 🟡 Draft | Let a Relying Party name the proof scheme it wants and carry the proof of any scheme in one response member. |
+| [WIP-118: ProveKit Proofs for Off-Chain Verification](WIPs/wip-118.md) | 🟡 Draft | Define the provekit proof scheme, so a Relying Party that verifies off-chain can receive World ID proofs made with ProveKit alone. |
 | [WIP-201: Flamingo Verifier](https://github.com/worldcoin/world-id-protocol/pull/979) | 🟡 Draft | A TEE-backed service that compares images or embeddings under a requested match strictness and signs a Flamingo Token committing to its inputs. |
 | [WIP-202: Proof of Embedding Similarity](https://github.com/worldcoin/world-id-protocol/pull/979) | 🟡 Draft | Mechanism to prove similarity between vector embeddings based on a World ID credential. |
