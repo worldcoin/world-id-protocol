@@ -228,7 +228,7 @@ mod tests {
     use super::*;
     use crate::{
         RequestTracker,
-        batcher::{claim_requests, send_claimed},
+        batcher::{claim_requests, reclaim_deferred, send_claimed},
         config::defaults::MAX_TX_GAS_LIMIT,
     };
 
@@ -373,21 +373,19 @@ mod tests {
                     isolated: false,
                 });
             }
-            let (mut envelopes, ids) = claim_requests(&self.tracker, "ops", envelopes)
-                .await
-                .unwrap();
+            let ids: Vec<String> = envelopes.iter().map(|e| e.id.clone()).collect();
             let strategy = OpsStrategy::new(self.sender(), max_gas_limit);
-            let mut claimed = ids.clone();
-            while !envelopes.is_empty() {
-                envelopes = send_claimed(
+            let mut claimed = claim_requests(&self.tracker, "ops", envelopes).await;
+            while let Some((envelopes, claimed_ids)) = claimed {
+                let deferred = send_claimed(
                     &self.tracker,
                     &Mutex::new(()),
                     "ops",
-                    claimed,
+                    claimed_ids,
                     strategy.send_batch(&self.registry, envelopes),
                 )
                 .await;
-                claimed = envelopes.iter().map(|e| e.id.clone()).collect();
+                claimed = reclaim_deferred(&self.tracker, "ops", deferred).await;
             }
 
             tokio::time::timeout(Duration::from_secs(30), async {
@@ -443,6 +441,7 @@ mod tests {
                 .get_receipt()
                 .await
                 .unwrap();
+            let nonce = self.registry.getSignatureNonce(leaf).call().await.unwrap();
             let calldata = self
                 .registry
                 .recoverAccount(
@@ -452,7 +451,7 @@ mod tests {
                     U256::from(COMMITMENT),
                     U256::from(COMMITMENT + leaf),
                     Bytes::from(vec![0; 65]),
-                    U256::ZERO,
+                    nonce,
                 )
                 .calldata()
                 .clone();

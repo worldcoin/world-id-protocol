@@ -49,8 +49,9 @@ impl BatcherEnvelope for CreateReqEnvelope {
 /// request among the default 100 needs 9.
 const MAX_PROBES_PER_BATCH: usize = 64;
 
-/// Longest one batch's simulation may hold the send lock, which every other batch waits on. Kept
-/// well below the orphan sweeper's default 60s threshold for requests stuck in `Batching`.
+/// Longest one batch's simulation, including fitting it within the maximum gas limit, may hold
+/// the send lock, which every other batch waits on. Kept well below the orphan sweeper's default
+/// 60s threshold for requests stuck in `Batching`.
 const SIMULATION_DEADLINE: Duration = Duration::from_secs(15);
 
 pub(crate) struct CreateStrategy {
@@ -105,16 +106,31 @@ impl BatchSubmitStrategy<CreateReqEnvelope> for CreateStrategy {
             let Some((batch, estimate)) = isolated? else {
                 return Ok(None);
             };
-            let Some((batch, gas_limit)) = fit_gas_limit(
-                batch,
-                estimate.saturating_add(TREE_INSERT_HEADROOM),
-                self.max_gas_limit,
-                &prober,
-                &mut rejected,
-                &mut deferred,
+            let ids: Vec<String> = batch.iter().map(|e| e.id.clone()).collect();
+            let fitted = tokio::time::timeout_at(
+                started + SIMULATION_DEADLINE,
+                fit_gas_limit(
+                    batch,
+                    estimate.saturating_add(TREE_INSERT_HEADROOM),
+                    self.max_gas_limit,
+                    &prober,
+                    &mut rejected,
+                    &mut deferred,
+                ),
             )
-            .await?
-            else {
+            .await;
+            let Ok(fitted) = fitted else {
+                let error = format!(
+                    "could not fit account creations within the maximum gas limit within \
+                     {SIMULATION_DEADLINE:?}"
+                );
+                rejected.extend(
+                    ids.into_iter()
+                        .map(|id| RejectedRequest::undetermined(id, error.clone())),
+                );
+                return Ok(None);
+            };
+            let Some((batch, gas_limit)) = fitted? else {
                 return Ok(None);
             };
             let builder = self.call(registry, &batch).gas(gas_limit).send().await?;

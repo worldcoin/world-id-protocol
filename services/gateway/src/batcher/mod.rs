@@ -386,12 +386,9 @@ where
 
     async fn submit_common(&self, batch: Vec<E>) {
         let batch_type = self.strategy.batch_type();
-        let Some((mut batch, mut ids)) = claim_requests(&self.tracker, batch_type, batch).await
-        else {
-            return;
-        };
-        loop {
-            batch = send_claimed(
+        let mut claimed = claim_requests(&self.tracker, batch_type, batch).await;
+        while let Some((batch, ids)) = claimed {
+            let deferred = send_claimed(
                 &self.tracker,
                 &self.tx_send_lock,
                 batch_type,
@@ -399,10 +396,7 @@ where
                 self.strategy.send_batch(&self.registry, batch),
             )
             .await;
-            if batch.is_empty() {
-                return;
-            }
-            ids = batch.iter().map(|e| e.request_id().to_owned()).collect();
+            claimed = reclaim_deferred(&self.tracker, batch_type, deferred).await;
         }
     }
 
@@ -563,12 +557,41 @@ pub(crate) async fn claim_requests<E: BatcherEnvelope>(
     batch_type: &'static str,
     batch: Vec<E>,
 ) -> Option<(Vec<E>, Vec<String>)> {
+    claim(tracker, batch_type, batch, Claim::Queued).await
+}
+
+/// Claims deferred requests again before they are sent, keeping only the ones still `Batching`,
+/// so a request the orphan sweeper failed while earlier transactions of its batch went out is not
+/// sent.
+pub(crate) async fn reclaim_deferred<E: BatcherEnvelope>(
+    tracker: &RequestTracker,
+    batch_type: &'static str,
+    deferred: Vec<E>,
+) -> Option<(Vec<E>, Vec<String>)> {
+    claim(tracker, batch_type, deferred, Claim::Deferred).await
+}
+
+enum Claim {
+    Queued,
+    Deferred,
+}
+
+async fn claim<E: BatcherEnvelope>(
+    tracker: &RequestTracker,
+    batch_type: &'static str,
+    batch: Vec<E>,
+    from: Claim,
+) -> Option<(Vec<E>, Vec<String>)> {
     if batch.is_empty() {
         return None;
     }
     let ids: Vec<String> = batch.iter().map(|e| e.request_id().to_owned()).collect();
 
-    let claimed = match tracker.claim_for_batching(&ids).await {
+    let claimed = match from {
+        Claim::Queued => tracker.claim_for_batching(&ids).await,
+        Claim::Deferred => tracker.reclaim_for_batching(&ids).await,
+    };
+    let claimed = match claimed {
         Ok(claimed) => claimed,
         Err(error) => {
             tracing::error!(
@@ -594,7 +617,7 @@ pub(crate) async fn claim_requests<E: BatcherEnvelope>(
             batch_type,
             skipped = skipped.len(),
             request_ids = ?skipped,
-            "skipping batch requests that are no longer queued (likely failed by the orphan sweeper)"
+            "skipping batch requests that are no longer claimable (likely failed by the orphan sweeper)"
         );
         metrics::record_batch_requests_skipped(batch_type, "not_queued", skipped.len());
     }
@@ -1031,6 +1054,49 @@ mod tests {
             request.error
         );
         assert_eq!(deferred, ["b1", "c1"]);
+    }
+
+    /// A deferred request the orphan sweeper failed while earlier transactions of its batch went
+    /// out is not claimed again, and keeps its sweeper status.
+    #[tokio::test]
+    async fn swept_deferred_request_is_not_reclaimed() {
+        let (_redis, redis_url) = world_id_test_utils::redis_testcontainer()
+            .await
+            .expect("failed to start Redis");
+        let tracker = RequestTracker::new(redis_url, None, None, 60).await;
+        let ids = ["deferred", "swept"].map(String::from);
+        for id in &ids {
+            tracker
+                .new_request_with_id(
+                    id.clone(),
+                    GatewayRequestKind::InsertAuthenticator,
+                    Default::default(),
+                )
+                .await
+                .unwrap();
+        }
+        let batch = ids.clone().map(TestEnvelope);
+        let (batch, _) = claim_requests(&tracker, "test", batch.into())
+            .await
+            .unwrap();
+        tracker
+            .set_status(
+                "swept",
+                GatewayRequestState::failed(
+                    "request timed out in queued state due to unexpected error",
+                    Some(GatewayErrorCode::InternalServerError),
+                ),
+            )
+            .await;
+
+        let (reclaimed, reclaimed_ids) = reclaim_deferred(&tracker, "test", batch).await.unwrap();
+
+        assert_eq!(reclaimed_ids, ["deferred"]);
+        assert_eq!(reclaimed.len(), 1);
+        assert!(matches!(
+            tracker.snapshot("swept").await.unwrap().status,
+            GatewayRequestState::Failed { .. }
+        ));
     }
 
     /// A transaction the provider refuses to fill for its gas limit fails its requests as

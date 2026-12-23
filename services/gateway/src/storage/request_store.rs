@@ -445,23 +445,43 @@ impl RequestStore {
         ids: &[String],
         updated_at: u64,
     ) -> GatewayResult<Vec<String>> {
+        self.claim(ids, "queued", updated_at).await
+    }
+
+    /// Like [`Self::claim_queued`], for requests already `Batching`: refreshes their `updated_at`
+    /// so the orphan sweeper does not fail them while their batcher still holds them.
+    pub(crate) async fn reclaim_batching(
+        &self,
+        ids: &[String],
+        updated_at: u64,
+    ) -> GatewayResult<Vec<String>> {
+        self.claim(ids, "batching", updated_at).await
+    }
+
+    async fn claim(
+        &self,
+        ids: &[String],
+        from_state: &str,
+        updated_at: u64,
+    ) -> GatewayResult<Vec<String>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
 
         let script = redis::Script::new(
             r#"
-            local updated_at = tonumber(ARGV[1])
+            local from_state = ARGV[1]
+            local updated_at = tonumber(ARGV[2])
             local claimed = {}
             for i, request_key in ipairs(KEYS) do
                 local record = redis.call('GET', request_key)
                 if record then
                     local decoded = cjson.decode(record)
-                    if decoded.status.state == 'queued' then
+                    if decoded.status.state == from_state then
                         decoded.status = { state = 'batching' }
                         decoded.updated_at = updated_at
                         redis.call('SET', request_key, cjson.encode(decoded), 'KEEPTTL')
-                        table.insert(claimed, ARGV[i + 1])
+                        table.insert(claimed, ARGV[i + 2])
                     end
                 end
             end
@@ -472,6 +492,7 @@ impl RequestStore {
         for id in ids {
             invocation.key(Self::request_key(id));
         }
+        invocation.arg(from_state);
         invocation.arg(updated_at);
         for id in ids {
             invocation.arg(id);
@@ -1094,6 +1115,15 @@ mod tests {
 
         // A second claim finds nothing left to move.
         assert!(store.claim_queued(&ids, 40).await.unwrap().is_empty());
+
+        // A reclaim refreshes only the requests still batching.
+        let reclaimed = store.reclaim_batching(&ids, 50).await.unwrap();
+        assert_eq!(reclaimed, vec!["queued".to_string()]);
+        let queued = store.request("queued").await.unwrap().unwrap();
+        assert!(matches!(queued.status, GatewayRequestState::Batching));
+        assert_eq!(queued.updated_at, 50);
+        let failed = store.request("failed").await.unwrap().unwrap();
+        assert_eq!(failed.updated_at, 20);
     }
 
     #[tokio::test]
