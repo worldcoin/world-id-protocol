@@ -135,6 +135,10 @@ pub enum ProveKitVerificationError {
     /// No OPRF public key is registered for the request's `rp_id`.
     #[error("no OPRF public key is registered for the request's rp_id")]
     UnknownOprfKey,
+    /// The `ProveKit` verifier panicked on the proof. Debug builds panic on every proof read
+    /// from the wire, so an RP MUST verify in a release build.
+    #[error("the ProveKit verifier panicked on the proof of item '{0}'")]
+    VerifierPanicked(String),
     /// The proof does not verify.
     #[error("the proof of item '{identifier}' does not verify: {source}")]
     Proof {
@@ -365,16 +369,20 @@ impl ProveKitProofCheck {
     ///
     /// # Errors
     /// Returns [`ProveKitVerificationError::Proof`] if the verifier cannot be loaded or the proof
-    /// does not verify.
+    /// does not verify, and [`ProveKitVerificationError::VerifierPanicked`] if the verifier
+    /// panics.
     pub fn verify_proof(
         &self,
         artifacts: &dyn ZkArtifactSource,
     ) -> Result<(), ProveKitVerificationError> {
-        verify_oprf_nullifier_proof(&self.proof, &self.public, artifacts).map_err(|source| {
-            ProveKitVerificationError::Proof {
-                identifier: self.identifier.clone(),
-                source,
-            }
+        // The verifier asserts on some malformed proofs; a response must not abort the RP.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            verify_oprf_nullifier_proof(&self.proof, &self.public, artifacts)
+        }))
+        .map_err(|_| ProveKitVerificationError::VerifierPanicked(self.identifier.clone()))?
+        .map_err(|source| ProveKitVerificationError::Proof {
+            identifier: self.identifier.clone(),
+            source,
         })
     }
 }

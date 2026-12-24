@@ -457,7 +457,18 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
             Err(ProveKitVerificationError::InvalidRoot(_))
         ));
 
-        // ProveKit asserts on deserialized proofs in debug builds.
+        // ProveKit asserts on deserialized proofs in debug builds; the verifier catches it.
+        #[cfg(debug_assertions)]
+        assert!(matches!(
+            world_id_core::provekit::verify_provekit_response(
+                &provekit_request,
+                &received,
+                &chain,
+                zk_artifact_source().as_ref()
+            )
+            .await,
+            Err(ProveKitVerificationError::VerifierPanicked(_))
+        ));
         #[cfg(not(debug_assertions))]
         {
             use world_id_core::provekit::verify_provekit_response;

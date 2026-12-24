@@ -513,23 +513,23 @@ mod tests {
             verify_oprf_nullifier_proof(&proof, &public, &artifacts)
                 .expect("OPRF nullifier proof verifies");
 
-            let wire = world_id_primitives::ProveKitNullifierProof {
-                proof: proof.proof.clone(),
-                merkle_root: public.merkle_root,
-            };
-            let decoded =
-                world_id_primitives::ProveKitNullifierProof::decode(&wire.encode().unwrap())
-                    .unwrap();
-            let rebuilt = OprfNullifierProof {
-                proof: decoded.proof,
-                nullifier: proof.nullifier,
-            };
-            let result = verify_oprf_nullifier_proof(&rebuilt, &public, &artifacts);
-            // ProveKit asserts on deserialized proofs in debug builds; the panic is caught.
-            #[cfg(debug_assertions)]
-            assert!(matches!(result, Err(ProofError::Verification(_))));
+            // ProveKit asserts on deserialized proofs in debug builds.
             #[cfg(not(debug_assertions))]
-            result.expect("decoded proof verifies");
+            {
+                let wire = world_id_primitives::ProveKitNullifierProof {
+                    proof: proof.proof.clone(),
+                    merkle_root: public.merkle_root,
+                };
+                let decoded =
+                    world_id_primitives::ProveKitNullifierProof::decode(&wire.encode().unwrap())
+                        .unwrap();
+                let rebuilt = OprfNullifierProof {
+                    proof: decoded.proof,
+                    nullifier: proof.nullifier,
+                };
+                verify_oprf_nullifier_proof(&rebuilt, &public, &artifacts)
+                    .expect("decoded proof verifies");
+            }
 
             for tampered in tampered_public_inputs(&public) {
                 let err = verify_oprf_nullifier_proof(&proof, &tampered, &artifacts).unwrap_err();
