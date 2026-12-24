@@ -421,8 +421,11 @@ fn response_wire_encoding() {
     let value = serde_json::to_value(response(Some(es_item()))).unwrap();
     assert_eq!(value["responses"], json!([]));
     let item = &value["embedding_similarity"];
-    // ProveKit encodes the proof bytes as base64 in human-readable formats.
-    assert_eq!(item["proof"]["proof"]["narg_string"], "AQID");
+    // The ProveKit proof is one prefixed base64url string of its CBOR.
+    assert_eq!(
+        item["proof"]["proof"],
+        "prvk1_omtuYXJnX3N0cmluZ0MBAgNlaGludHNCBAU"
+    );
     assert_eq!(item["signing_key_attestation"], "0xdead");
     assert_eq!(item["proof"]["now"], 1_735_689_650);
     assert_eq!(item["issuer_schema_id"], POH_ISSUER_SCHEMA_ID);

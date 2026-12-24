@@ -109,14 +109,56 @@ pub fn generate_nullifier_proof<R: Rng + CryptoRng>(
     ),
     ProofError,
 > {
+    let nullifier_from_oprf_output = oprf_output.verifiable_oprf_output.output;
+
+    let nullifier_input = nullifier_circuit_input(
+        credential,
+        credential_sub_blinding_factor,
+        oprf_output,
+        request_item,
+        session_id,
+        session_id_r_seed,
+        expires_at_min,
+    )?;
+
+    let _ = check_nullifier_input_validity(&nullifier_input)?;
+
+    let (proof, public) = nullifier_material.generate_proof(&nullifier_input, rng)?;
+    nullifier_material.verify_proof(&proof, &public)?;
+
+    // Verify that the computed nullifier matches the OPRF output.
+    if public[0] != nullifier_from_oprf_output {
+        return Err(ProofError::InternalError(eyre::eyre!(
+            "Computed nullifier does not match OPRF output"
+        )));
+    }
+
+    let nullifier: Nullifier = FieldElement::from(public[0]).into();
+
+    Ok((proof, public, nullifier))
+}
+
+/// The input of the OPRF Nullifier circuit for one request item, which the Groth16 and the Noir
+/// circuit share.
+///
+/// # Errors
+///
+/// Returns [`ProofError`] if the Credential is not signed or its claims cannot be hashed.
+pub(crate) fn nullifier_circuit_input(
+    credential: &Credential,
+    credential_sub_blinding_factor: FieldElement,
+    oprf_output: FullOprfOutput,
+    request_item: &RequestItem,
+    session_id: Option<FieldElement>,
+    session_id_r_seed: Option<FieldElement>,
+    expires_at_min: u64,
+) -> Result<NullifierProofCircuitInput<TREE_DEPTH>, ProofError> {
     let cred_signature = credential
         .signature
         .clone()
         .ok_or_else(|| ProofError::InternalError(eyre::eyre!("Credential not signed")))?;
 
-    let nullifier_from_oprf_output = oprf_output.verifiable_oprf_output.output;
-
-    let nullifier_input = NullifierProofCircuitInput::<TREE_DEPTH> {
+    Ok(NullifierProofCircuitInput::<TREE_DEPTH> {
         query_input: oprf_output.query_proof_input,
         issuer_schema_id: credential.issuer_schema_id.into(),
         cred_pk: credential.issuer.pk,
@@ -144,23 +186,7 @@ pub fn generate_nullifier_proof<R: Rng + CryptoRng>(
         // The `current_timestamp` constraint in the circuit is used to specify the minimum expiration time for the credential.
         // The circuit verifies that `current_timestamp < cred_expires_at`.
         current_timestamp: expires_at_min.into(),
-    };
-
-    let _ = check_nullifier_input_validity(&nullifier_input)?;
-
-    let (proof, public) = nullifier_material.generate_proof(&nullifier_input, rng)?;
-    nullifier_material.verify_proof(&proof, &public)?;
-
-    // Verify that the computed nullifier matches the OPRF output.
-    if public[0] != nullifier_from_oprf_output {
-        return Err(ProofError::InternalError(eyre::eyre!(
-            "Computed nullifier does not match OPRF output"
-        )));
-    }
-
-    let nullifier: Nullifier = FieldElement::from(public[0]).into();
-
-    Ok((proof, public, nullifier))
+    })
 }
 
 // ============================================================================

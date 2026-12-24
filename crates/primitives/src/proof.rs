@@ -4,16 +4,19 @@
 //! `WorldIDRegistry` root it proves against. The verifier supplies every other public input
 //! from its own request, never from the proof.
 
+pub mod provekit_encoding;
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use ruint::aliases::U256;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 use crate::{
-    EdDSAPublicKey, FieldElement,
+    EdDSAPublicKey, FieldElement, PrimitiveError,
     authenticator_assertion::AatPublicValues,
     credential::{deserialize_public_key, serialize_public_key},
 };
 
-/// Encoded World ID Proof.
+/// Encoded Groth16 World ID Proof; see [`ProveKitNullifierProof`] for the ProveKit counterpart.
 ///
 /// Internally, the first 4 elements are a compressed Groth16 proof
 /// [a (G1), b (G2), b (G2), c (G1)]. Proofs also require the root hash of the Merkle tree
@@ -113,9 +116,172 @@ impl From<ZeroKnowledgeProof> for [U256; 5] {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OwnershipProof {
     /// The WHIR R1CS proof from ProveKit.
+    #[serde(with = "crate::proof::provekit_encoding")]
     pub proof: provekit_common::WhirR1CSProof,
     /// Merkle tree root used for inclusion within the circuit.
     pub merkle_root: FieldElement,
+}
+
+/// A Uniqueness or Session proof made with the Noir OPRF Nullifier circuit and ProveKit.
+///
+/// Like [`ZeroKnowledgeProof`], it carries the `WorldIDRegistry` root it proves against. The
+/// verifier supplies every other public input from its request and the response item.
+///
+/// It uses the ProveKit proof encoding with a Merkle root of WIP-100 §3.7.3: CBOR carries a map
+/// of `narg_string`, `hints` and `merkle_root`, and JSON a `prvk1_` string over that map.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProveKitNullifierProof {
+    /// The WHIR R1CS proof from ProveKit.
+    pub proof: provekit_common::WhirR1CSProof,
+    /// Merkle tree root used for inclusion within the circuit.
+    pub merkle_root: FieldElement,
+}
+
+impl ProveKitNullifierProof {
+    /// The `prvk1_` string of WIP-100 §3.7.3, which JSON and a `provekit` proof envelope carry.
+    ///
+    /// # Errors
+    /// Returns [`PrimitiveError::Serialization`] if the CBOR map cannot be written.
+    pub fn encode(&self) -> Result<String, PrimitiveError> {
+        let wire = RootedProveKitProofRef {
+            narg_string: Bytes(&self.proof.narg_string),
+            hints: Bytes(&self.proof.hints),
+            merkle_root: &self.merkle_root,
+        };
+        let mut cbor = Vec::new();
+        ciborium::into_writer(&wire, &mut cbor)
+            .map_err(|err| PrimitiveError::Serialization(err.to_string()))?;
+        let mut encoded = String::from(provekit_encoding::JSON_PREFIX);
+        URL_SAFE_NO_PAD.encode_string(cbor, &mut encoded);
+        Ok(encoded)
+    }
+
+    /// Reads the `prvk1_` string [`Self::encode`] writes.
+    ///
+    /// # Errors
+    /// Returns [`PrimitiveError::Deserialization`] for a missing prefix, malformed base64url or
+    /// CBOR, a map with other keys than the three, and a root outside the field.
+    pub fn decode(encoded: &str) -> Result<Self, PrimitiveError> {
+        let encoded = encoded
+            .strip_prefix(provekit_encoding::JSON_PREFIX)
+            .ok_or_else(|| {
+                PrimitiveError::Deserialization(format!(
+                    "the proof does not start with {}",
+                    provekit_encoding::JSON_PREFIX
+                ))
+            })?;
+        let cbor = URL_SAFE_NO_PAD
+            .decode(encoded)
+            .map_err(|err| PrimitiveError::Deserialization(err.to_string()))?;
+        let mut rest = cbor.as_slice();
+        let wire: RootedProveKitProof = ciborium::from_reader(&mut rest)
+            .map_err(|err| PrimitiveError::Deserialization(err.to_string()))?;
+        if !rest.is_empty() {
+            return Err(PrimitiveError::Deserialization(
+                "bytes follow the proof's CBOR map".to_string(),
+            ));
+        }
+        wire.try_into()
+    }
+}
+
+impl Serialize for ProveKitNullifierProof {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            let encoded = self.encode().map_err(serde::ser::Error::custom)?;
+            return serializer.serialize_str(&encoded);
+        }
+        RootedProveKitProofRef {
+            narg_string: Bytes(&self.proof.narg_string),
+            hints: Bytes(&self.proof.hints),
+            merkle_root: &self.merkle_root,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ProveKitNullifierProof {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if deserializer.is_human_readable() {
+            let encoded = String::deserialize(deserializer)?;
+            return Self::decode(&encoded).map_err(D::Error::custom);
+        }
+        RootedProveKitProof::deserialize(deserializer)?
+            .try_into()
+            .map_err(D::Error::custom)
+    }
+}
+
+impl TryFrom<RootedProveKitProof> for ProveKitNullifierProof {
+    type Error = PrimitiveError;
+
+    fn try_from(wire: RootedProveKitProof) -> Result<Self, Self::Error> {
+        let merkle_root: [u8; 32] = wire.merkle_root.0.try_into().map_err(|_| {
+            PrimitiveError::Deserialization("the Merkle root is not 32 bytes".to_string())
+        })?;
+        Ok(Self {
+            proof: provekit_common::WhirR1CSProof {
+                narg_string: wire.narg_string.0,
+                hints: wire.hints.0,
+                #[cfg(debug_assertions)]
+                pattern: Vec::new(),
+            },
+            merkle_root: FieldElement::from_be_bytes(&merkle_root)?,
+        })
+    }
+}
+
+/// The CBOR map of a [`ProveKitNullifierProof`], written from a borrowed proof.
+#[derive(Serialize)]
+struct RootedProveKitProofRef<'a> {
+    narg_string: Bytes<'a>,
+    hints: Bytes<'a>,
+    merkle_root: &'a FieldElement,
+}
+
+/// The CBOR map of a [`ProveKitNullifierProof`], as read.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RootedProveKitProof {
+    narg_string: ByteString,
+    hints: ByteString,
+    merkle_root: ByteString,
+}
+
+/// Bytes read from a CBOR byte string only, never from an array of integers.
+struct ByteString(Vec<u8>);
+
+impl<'de> Deserialize<'de> for ByteString {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ByteStringVisitor;
+
+        impl serde::de::Visitor<'_> for ByteStringVisitor {
+            type Value = ByteString;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a byte string")
+            }
+
+            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                Ok(ByteString(bytes.to_vec()))
+            }
+
+            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+                Ok(ByteString(bytes))
+            }
+        }
+
+        deserializer.deserialize_byte_buf(ByteStringVisitor)
+    }
+}
+
+/// Bytes written as a CBOR byte string rather than an array of integers.
+struct Bytes<'a>(&'a [u8]);
+
+impl Serialize for Bytes<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.0)
+    }
 }
 
 /// A WIP-202 Proof of Embedding Similarity.
@@ -126,6 +292,7 @@ pub struct OwnershipProof {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EmbeddingSimilarityProof {
     /// The WHIR R1CS proof from ProveKit.
+    #[serde(with = "crate::proof::provekit_encoding")]
     pub proof: provekit_common::WhirR1CSProof,
     /// The Flamingo Verifier's time when it signed the token, in Unix seconds.
     pub now: u32,
@@ -233,7 +400,10 @@ mod tests {
             merkle_root: crate::FieldElement::from(999u64),
         };
         let json = serde_json::to_string(&proof).unwrap();
-        assert!(json.contains("proof"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["proof"],
+            "prvk1_omtuYXJnX3N0cmluZ0MBAgNlaGludHNCBAU"
+        );
         assert!(json.contains("merkle_root"));
         let decoded: OwnershipProof = serde_json::from_str(&json).unwrap();
         assert_eq!(proof, decoded);
@@ -307,5 +477,134 @@ mod tests {
             "tampered proof bytes must differ from the original"
         );
         assert_ne!(proof, tampered);
+    }
+
+    fn nullifier_proof() -> ProveKitNullifierProof {
+        ProveKitNullifierProof {
+            proof: provekit_common::WhirR1CSProof {
+                narg_string: vec![1, 2, 3],
+                hints: vec![0xff; 4],
+                #[cfg(debug_assertions)]
+                pattern: vec![],
+            },
+            merkle_root: FieldElement::from(42u64),
+        }
+    }
+
+    fn cbor<T: Serialize>(value: &T) -> Vec<u8> {
+        let mut encoded = Vec::new();
+        ciborium::into_writer(value, &mut encoded).unwrap();
+        encoded
+    }
+
+    fn rooted_map(entries: Vec<(&str, ciborium::Value)>) -> ciborium::Value {
+        ciborium::Value::Map(
+            entries
+                .into_iter()
+                .map(|(key, value)| (ciborium::Value::Text(key.to_owned()), value))
+                .collect(),
+        )
+    }
+
+    fn root_bytes(root: u64) -> ciborium::Value {
+        ciborium::Value::Bytes(FieldElement::from(root).to_be_bytes().to_vec())
+    }
+
+    #[test]
+    fn test_nullifier_proof_cbor_is_a_map_of_three_byte_strings() {
+        let expected = rooted_map(vec![
+            ("narg_string", ciborium::Value::Bytes(vec![1, 2, 3])),
+            ("hints", ciborium::Value::Bytes(vec![0xff; 4])),
+            ("merkle_root", root_bytes(42)),
+        ]);
+
+        let encoded = cbor(&nullifier_proof());
+
+        assert_eq!(encoded, cbor(&expected));
+        let decoded: ProveKitNullifierProof = ciborium::from_reader(encoded.as_slice()).unwrap();
+        assert_eq!(decoded, nullifier_proof());
+    }
+
+    #[test]
+    fn test_nullifier_proof_json_is_a_prvk1_string_over_the_cbor_map() {
+        let proof = nullifier_proof();
+        let expected = format!("prvk1_{}", URL_SAFE_NO_PAD.encode(cbor(&proof)));
+
+        let json = serde_json::to_value(&proof).unwrap();
+
+        assert_eq!(json, serde_json::Value::String(expected));
+        let decoded: ProveKitNullifierProof = serde_json::from_value(json).unwrap();
+        assert_eq!(decoded, proof);
+    }
+
+    #[test_case::test_case(vec![
+        ("narg_string", ciborium::Value::Bytes(vec![1])),
+        ("hints", ciborium::Value::Bytes(vec![2])),
+    ]; "no root")]
+    #[test_case::test_case(vec![
+        ("narg_string", ciborium::Value::Bytes(vec![1])),
+        ("hints", ciborium::Value::Bytes(vec![2])),
+        ("merkle_root", root_bytes(42)),
+        ("nullifier", root_bytes(5)),
+    ]; "extra key")]
+    #[test_case::test_case(vec![
+        ("narg_string", ciborium::Value::Bytes(vec![1])),
+        ("hints", ciborium::Value::Bytes(vec![2])),
+        ("merkle_root", ciborium::Value::Bytes(vec![42])),
+    ]; "short root")]
+    #[test_case::test_case(vec![
+        ("narg_string", ciborium::Value::Bytes(vec![1])),
+        ("hints", ciborium::Value::Bytes(vec![2])),
+        ("merkle_root", ciborium::Value::Bytes(vec![0xff; 32])),
+    ]; "root not in the field")]
+    #[test_case::test_case(vec![
+        ("narg_string", ciborium::Value::Array(vec![ciborium::Value::Integer(1.into())])),
+        ("hints", ciborium::Value::Bytes(vec![2])),
+        ("merkle_root", root_bytes(42)),
+    ]; "proof bytes as an array of integers")]
+    #[test_case::test_case(vec![
+        ("narg_string", ciborium::Value::Bytes(vec![1])),
+        ("hints", ciborium::Value::Bytes(vec![2])),
+        ("merkle_root", ciborium::Value::Array(
+            FieldElement::from(42u64)
+                .to_be_bytes()
+                .into_iter()
+                .map(|byte| ciborium::Value::Integer(byte.into()))
+                .collect(),
+        )),
+    ]; "root as an array of integers")]
+    fn test_nullifier_proof_rejects_malformed_maps(entries: Vec<(&str, ciborium::Value)>) {
+        let encoded = cbor(&rooted_map(entries));
+        let json = format!("\"prvk1_{}\"", URL_SAFE_NO_PAD.encode(&encoded));
+
+        assert!(ciborium::from_reader::<ProveKitNullifierProof, _>(encoded.as_slice()).is_err());
+        assert!(serde_json::from_str::<ProveKitNullifierProof>(&json).is_err());
+    }
+
+    #[test]
+    fn test_nullifier_proof_rejects_bytes_after_the_map() {
+        let mut encoded = cbor(&nullifier_proof());
+        encoded.push(0x00);
+        let prvk1 = format!("prvk1_{}", URL_SAFE_NO_PAD.encode(&encoded));
+
+        assert!(ProveKitNullifierProof::decode(&prvk1).is_err());
+    }
+
+    #[test]
+    fn test_nullifier_proof_rejects_other_json() {
+        let valid = URL_SAFE_NO_PAD.encode(cbor(&nullifier_proof()));
+        for json in [
+            format!("\"{valid}\""),
+            format!("\"prvk2_{valid}\""),
+            r#""prvk1_not base64!""#.to_owned(),
+            r#"{"narg_string":"AQID","hints":"BAU=","merkle_root":"0x2a"}"#.to_owned(),
+            r#"{"proof":{"narg_string":"AQID","hints":"BAU="},"merkle_root":"0x2a"}"#.to_owned(),
+            "null".to_owned(),
+        ] {
+            assert!(
+                serde_json::from_str::<ProveKitNullifierProof>(&json).is_err(),
+                "accepted {json}"
+            );
+        }
     }
 }

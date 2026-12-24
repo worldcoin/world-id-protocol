@@ -1,4 +1,5 @@
 use super::*;
+use crate::ProveKitNullifierProof;
 use alloy::{
     signers::{SignerSync, local::PrivateKeySigner},
     uint,
@@ -253,6 +254,79 @@ fn groth16_decoding_rejects_malformed_data() {
     }
 }
 
+fn provekit_proof() -> ProveKitNullifierProof {
+    ProveKitNullifierProof {
+        proof: provekit_common::WhirR1CSProof {
+            narg_string: vec![1, 2, 3],
+            hints: vec![0xff; 4],
+            #[cfg(debug_assertions)]
+            pattern: vec![],
+        },
+        merkle_root: FieldElement::from(42u64),
+    }
+}
+
+#[test]
+fn proof_scheme_names_round_trip() {
+    for scheme in [ProofScheme::Groth16, ProofScheme::ProveKit] {
+        assert_eq!(ProofScheme::from_name(scheme.name()), Some(scheme));
+    }
+    assert_eq!(ProofScheme::ProveKit.name(), "provekit");
+    assert_eq!(ProofScheme::from_name("ProveKit"), None);
+}
+
+#[test]
+fn provekit_envelope_carries_the_prvk1_string_and_decodes() {
+    let proof = provekit_proof();
+    let envelope = ProofEnvelope::provekit(&proof).unwrap();
+
+    assert_eq!(envelope.proof_scheme, "provekit");
+    assert_eq!(serde_json::to_value(&proof).unwrap(), envelope.data);
+    assert!(envelope.data.starts_with("prvk1_"));
+    assert_eq!(envelope.to_provekit().unwrap(), proof);
+}
+
+#[test]
+fn provekit_decoding_checks_the_scheme_before_the_data() {
+    assert!(matches!(
+        groth16_envelope().to_provekit(),
+        Err(PrimitiveError::InvalidInput { .. })
+    ));
+    assert!(matches!(
+        ProofEnvelope::provekit(&provekit_proof())
+            .unwrap()
+            .to_groth16(),
+        Err(PrimitiveError::InvalidInput { .. })
+    ));
+}
+
+#[test]
+fn provekit_decoding_rejects_malformed_data() {
+    let valid = ProofEnvelope::provekit(&provekit_proof()).unwrap().data;
+    for data in [
+        "",
+        "prvk1_",
+        "prvk1_not base64!",
+        valid.trim_start_matches("prvk1_"),
+        &valid.replace("prvk1_", "prvk2_"),
+        &valid[..valid.len() - 4],
+        &hex::encode(ZeroKnowledgeProof::default().to_compressed_bytes()),
+    ] {
+        let envelope = ProofEnvelope {
+            proof_scheme: "provekit".into(),
+            data: data.into(),
+        };
+
+        assert!(
+            matches!(
+                envelope.to_provekit(),
+                Err(PrimitiveError::Deserialization(_))
+            ),
+            "{data}"
+        );
+    }
+}
+
 #[test]
 fn validate_response_accepts_the_requested_member() {
     request(None)
@@ -261,6 +335,20 @@ fn validate_response_accepts_the_requested_member() {
     request(Some(ProofScheme::Groth16.into()))
         .validate_response(&response(groth16_envelope()))
         .unwrap();
+    request(Some(ProofScheme::ProveKit.into()))
+        .validate_response(&response(
+            ProofEnvelope::provekit(&provekit_proof()).unwrap(),
+        ))
+        .unwrap();
+}
+
+#[test]
+fn validate_response_rejects_a_groth16_answer_to_a_provekit_request() {
+    let err = request(Some(ProofScheme::ProveKit.into()))
+        .validate_response(&response(groth16_envelope()))
+        .unwrap_err();
+
+    assert!(matches!(err, ValidationError::ProofSchemeMismatch { .. }));
 }
 
 #[test]

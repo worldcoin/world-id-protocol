@@ -1,12 +1,16 @@
 use secrecy::ExposeSecret;
+use std::sync::Arc;
 use world_id_primitives::{
     Credential, FieldElement, POH_ISSUER_SCHEMA_ID, PrimitiveError, ProofEnvelope, ProofPayload,
-    ProofRequest, ProofResponse, ProofScheme, ProofType, RequestItem, ResponseItem, SessionId,
-    SessionNullifier, SessionRef, ZeroKnowledgeProof,
+    ProofRequest, ProofResponse, ProofScheme, ProofType, ProveKitNullifierProof, RequestItem,
+    ResponseItem, SessionId, SessionNullifier, SessionRef, ZeroKnowledgeProof,
     billing::{BillingContext, BillingPeriod, BillingRegistration, RegistrationAuthorization},
 };
+
 use world_id_proof::{
     AuthenticatorProofInput, FullOprfOutput, OprfEntrypoint, OprfQueryMode, ProofCompression,
+    ZkArtifactError,
+    noir_oprf_nullifier_proof::generate_oprf_nullifier_proof_for_item,
     nullifier_proof::{CircomGroth16Material, generate_nullifier_proof},
 };
 
@@ -36,19 +40,16 @@ fn reject_embedding_similarity(proof_request: &ProofRequest) -> Result<(), Authe
     Ok(())
 }
 
-/// The proof scheme the request names, if any (WIP-117 §3.2).
-fn requested_proof_scheme(
-    proof_request: &ProofRequest,
-) -> Result<Option<ProofScheme>, AuthenticatorError> {
-    proof_request
-        .proof_scheme
-        .as_ref()
-        .map(|requested| {
-            requested
-                .scheme()
-                .ok_or(AuthenticatorError::UnsupportedProofScheme)
-        })
-        .transpose()
+/// How the items of one request are proven.
+enum NullifierProver {
+    /// Groth16. `enveloped` if the request names the proof scheme, else the proof goes in the
+    /// deprecated `proof` member.
+    Groth16 {
+        material: Arc<CircomGroth16Material>,
+        enveloped: bool,
+    },
+    /// The Noir OPRF Nullifier circuit with ProveKit (WIP-118).
+    ProveKit,
 }
 
 /// The request item a registration proof answers (WIP-107 §4.4.1): the Proof of Embedding
@@ -203,7 +204,7 @@ impl Authenticator {
         proof_request.validate_proof_type()?;
         reject_embedding_similarity(proof_request)?;
         // Fails before the OPRF round trip, which a request we cannot answer must not cost.
-        requested_proof_scheme(proof_request)?;
+        self.supported_proof_scheme(proof_request)?;
         let mut rng = rand::rngs::OsRng;
 
         let query_material = self
@@ -496,7 +497,7 @@ impl Authenticator {
     ) -> Result<ProofResult, AuthenticatorError> {
         proof_request.validate_proof_type()?;
         reject_embedding_similarity(proof_request)?;
-        let proof_scheme = requested_proof_scheme(proof_request)?;
+        let prover = self.nullifier_prover(proof_request)?;
 
         // 1. Determine request items to prove
         let available: std::collections::HashSet<u64> = credentials
@@ -531,11 +532,6 @@ impl Authenticator {
             }
         };
 
-        let nullifier_material = self
-            .zk_artifact_source
-            .nullifier_material()
-            .map_err(AuthenticatorError::ZkArtifactError)?;
-
         // 3. Generate per-credential proofs for the selected items
         let creds_by_schema: std::collections::HashMap<u64, &CredentialInput> = credentials
             .iter()
@@ -547,7 +543,7 @@ impl Authenticator {
             let cred_input = creds_by_schema[&request_item.issuer_schema_id];
 
             let response_item = self.generate_credential_proof(
-                &nullifier_material,
+                &prover,
                 nullifier.clone(),
                 request_item,
                 &cred_input.credential,
@@ -556,7 +552,6 @@ impl Authenticator {
                 resolved_session_id,
                 &proof_request.proof_type,
                 proof_request.created_at,
-                proof_scheme,
             )?;
             responses.push(response_item);
         }
@@ -579,6 +574,49 @@ impl Authenticator {
         })
     }
 
+    /// The proof scheme the request names, if any (WIP-117 §3.2).
+    ///
+    /// `provekit` is supported only if the artifact source provides the Noir OPRF nullifier
+    /// prover.
+    fn supported_proof_scheme(
+        &self,
+        proof_request: &ProofRequest,
+    ) -> Result<Option<ProofScheme>, AuthenticatorError> {
+        let Some(requested) = &proof_request.proof_scheme else {
+            return Ok(None);
+        };
+        let scheme = requested
+            .scheme()
+            .ok_or(AuthenticatorError::UnsupportedProofScheme)?;
+        if scheme == ProofScheme::ProveKit {
+            match self.zk_artifact_source.oprf_nullifier_prover() {
+                Ok(_) => {}
+                Err(ZkArtifactError::NotProvided { .. } | ZkArtifactError::Unavailable { .. }) => {
+                    return Err(AuthenticatorError::UnsupportedProofScheme);
+                }
+                Err(err) => return Err(AuthenticatorError::ZkArtifactError(err)),
+            }
+        }
+        Ok(Some(scheme))
+    }
+
+    fn nullifier_prover(
+        &self,
+        proof_request: &ProofRequest,
+    ) -> Result<NullifierProver, AuthenticatorError> {
+        let scheme = self.supported_proof_scheme(proof_request)?;
+        if scheme == Some(ProofScheme::ProveKit) {
+            return Ok(NullifierProver::ProveKit);
+        }
+        Ok(NullifierProver::Groth16 {
+            material: self
+                .zk_artifact_source
+                .nullifier_material()
+                .map_err(AuthenticatorError::ZkArtifactError)?,
+            enveloped: scheme.is_some(),
+        })
+    }
+
     /// Generates a single World ID Proof from a provided `[ProofRequest]` and `[Credential]`. This
     /// method generates the raw proof to be translated into a Uniqueness Proof or a Session Proof for the RP.
     ///
@@ -589,6 +627,7 @@ impl Authenticator {
     /// specific `[RequestItem]` (a `[ProofRequest]` may contain multiple items).
     ///
     /// # Arguments
+    /// - `prover`: How the request's items are proven, from its `proof_scheme`.
     /// - `oprf_nullifier`: The output representing the nullifier, generated from the `generate_nullifier` function. All proofs
     ///   require this attribute.
     /// - `request_item`: The specific `RequestItem` that is being resolved from the RP's `ProofRequest`.
@@ -600,8 +639,6 @@ impl Authenticator {
     ///   session-bound Uniqueness Proofs. Obtained from the RP's [`ProofRequest`].
     /// - `proof_type`: Determines whether a Session or Uniqueness response item is produced.
     /// - `request_timestamp`: The timestamp of the request. Obtained from the RP's [`ProofRequest`].
-    /// - `proof_scheme`: The proof scheme the request names. Without one, the item carries the
-    ///   proof in its deprecated `proof` member.
     ///
     /// # Errors
     /// - Will error if the any of the provided parameters are not valid.
@@ -610,7 +647,7 @@ impl Authenticator {
     #[expect(clippy::too_many_arguments)]
     fn generate_credential_proof(
         &self,
-        nullifier_material: &CircomGroth16Material,
+        prover: &NullifierProver,
         oprf_nullifier: FullOprfOutput,
         request_item: &RequestItem,
         credential: &Credential,
@@ -619,35 +656,57 @@ impl Authenticator {
         session_id: Option<SessionId>,
         proof_type: &ProofType,
         request_timestamp: u64,
-        proof_scheme: Option<ProofScheme>,
     ) -> Result<ResponseItem, AuthenticatorError> {
-        let mut rng = rand::rngs::OsRng;
-
         let merkle_root: FieldElement = oprf_nullifier.query_proof_input.merkle_root.into();
         let action_from_query: FieldElement = oprf_nullifier.query_proof_input.action.into();
 
         let expires_at_min = request_item.effective_expires_at_min(request_timestamp);
 
-        let (proof, _public_inputs, nullifier) = generate_nullifier_proof(
-            nullifier_material,
-            &mut rng,
-            credential,
-            credential_sub_blinding_factor,
-            oprf_nullifier,
-            request_item,
-            session_id.map(|v| v.commitment),
-            session_id_r_seed,
-            expires_at_min,
-        )?;
-
-        let proof = ZeroKnowledgeProof::from_groth16_proof(&proof, merkle_root);
-        let proof: ProofPayload = match proof_scheme {
-            None => proof.into(),
-            Some(ProofScheme::Groth16) => ProofEnvelope::groth16(&proof).into(),
+        let session_commitment = session_id.map(|v| v.commitment);
+        let (proof, nullifier_fe): (ProofPayload, FieldElement) = match prover {
+            NullifierProver::Groth16 {
+                material,
+                enveloped,
+            } => {
+                let (proof, _public_inputs, nullifier) = generate_nullifier_proof(
+                    material,
+                    &mut rand::rngs::OsRng,
+                    credential,
+                    credential_sub_blinding_factor,
+                    oprf_nullifier,
+                    request_item,
+                    session_commitment,
+                    session_id_r_seed,
+                    expires_at_min,
+                )?;
+                let proof = ZeroKnowledgeProof::from_groth16_proof(&proof, merkle_root);
+                let proof = if *enveloped {
+                    ProofEnvelope::groth16(&proof).into()
+                } else {
+                    proof.into()
+                };
+                (proof, nullifier.into())
+            }
+            NullifierProver::ProveKit => {
+                let proof = generate_oprf_nullifier_proof_for_item(
+                    self.zk_artifact_source.as_ref(),
+                    credential,
+                    credential_sub_blinding_factor,
+                    oprf_nullifier,
+                    request_item,
+                    session_commitment,
+                    session_id_r_seed,
+                    expires_at_min,
+                )?;
+                let envelope = ProofEnvelope::provekit(&ProveKitNullifierProof {
+                    proof: proof.proof,
+                    merkle_root,
+                })?;
+                (envelope.into(), proof.nullifier)
+            }
         };
 
         // Construct the appropriate response item based on proof type
-        let nullifier_fe: FieldElement = nullifier.into();
         let response_item = if proof_type.is_session() {
             let session_nullifier = SessionNullifier::new(nullifier_fe, action_from_query)?;
             ResponseItem::new_session(
@@ -924,15 +983,33 @@ mod tests {
     }
 
     #[test]
-    fn test_requested_proof_scheme_reads_absent_and_supported_schemes() {
+    fn test_supported_proof_scheme_reads_absent_and_supported_schemes() {
+        let (authenticator, _) =
+            build_test_authenticator(&[42u8; 32], 1, Arc::new(DummyZkArtifactSource));
         let mut request = session_request();
-        assert_eq!(super::requested_proof_scheme(&request).unwrap(), None);
+        assert_eq!(
+            authenticator.supported_proof_scheme(&request).unwrap(),
+            None
+        );
 
         request.proof_scheme = Some(ProofScheme::Groth16.into());
         assert_eq!(
-            super::requested_proof_scheme(&request).unwrap(),
+            authenticator.supported_proof_scheme(&request).unwrap(),
             Some(ProofScheme::Groth16)
         );
+    }
+
+    #[test]
+    fn test_provekit_is_unsupported_without_its_prover() {
+        let (authenticator, _) =
+            build_test_authenticator(&[42u8; 32], 1, Arc::new(DummyZkArtifactSource));
+        let mut request = session_request();
+        request.proof_scheme = Some(ProofScheme::ProveKit.into());
+
+        assert!(matches!(
+            authenticator.supported_proof_scheme(&request),
+            Err(AuthenticatorError::UnsupportedProofScheme)
+        ));
     }
 
     #[tokio::test]

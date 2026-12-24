@@ -351,6 +351,33 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
     assert!(matches!(enveloped_proof, ProofPayload::Envelope(_)));
     enveloped_proof.to_groth16()?;
 
+    #[cfg(feature = "embed-oprf-nullifier-prover")]
+    {
+        let provekit_request = ProofRequest {
+            proof_scheme: Some(ProofScheme::ProveKit.into()),
+            ..proof_request.clone()
+        };
+        let provekit = authenticator
+            .generate_proof(
+                &provekit_request,
+                nullifier.clone(),
+                &credentials,
+                None,
+                None,
+            )
+            .await?;
+        let item = &provekit.proof_response.responses[0];
+        let ProofPayload::Envelope(envelope) = &item.proof else {
+            eyre::bail!("a provekit request is answered in proof_envelope");
+        };
+        envelope.to_provekit()?;
+        assert_eq!(
+            item.nullifier,
+            enveloped.proof_response.responses[0].nullifier
+        );
+        info!("generated provekit uniqueness proof");
+    }
+
     let result = authenticator
         .generate_proof(&proof_request, nullifier, &credentials, None, None)
         .await?;
