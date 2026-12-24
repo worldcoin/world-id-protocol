@@ -641,9 +641,9 @@ struct RawResponseItemRef<'a> {
 struct RawResponseItem {
     identifier: String,
     issuer_schema_id: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present")]
     proof: Option<ZeroKnowledgeProof>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present")]
     proof_envelope: Option<ProofEnvelope>,
     #[serde(default)]
     nullifier: Option<Nullifier>,
@@ -682,6 +682,15 @@ impl TryFrom<RawResponseItem> for ResponseItem {
             expires_at_min: raw.expires_at_min,
         })
     }
+}
+
+/// Reads a member that is present, so that `null` fails instead of counting as absent.
+fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 impl ProofRequest {

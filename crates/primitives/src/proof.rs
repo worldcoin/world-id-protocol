@@ -173,9 +173,15 @@ impl ProveKitNullifierProof {
         let cbor = URL_SAFE_NO_PAD
             .decode(encoded)
             .map_err(|err| PrimitiveError::Deserialization(err.to_string()))?;
-        let wire: RootedProveKitProof = ciborium::from_reader(cbor.as_slice())
+        let mut rest = cbor.as_slice();
+        let wire: RootedProveKitProof = ciborium::from_reader(&mut rest)
             .map_err(|err| PrimitiveError::Deserialization(err.to_string()))?;
-        Ok(wire.into())
+        if !rest.is_empty() {
+            return Err(PrimitiveError::Deserialization(
+                "bytes follow the proof's CBOR map".to_string(),
+            ));
+        }
+        wire.try_into()
     }
 }
 
@@ -200,21 +206,28 @@ impl<'de> Deserialize<'de> for ProveKitNullifierProof {
             let encoded = String::deserialize(deserializer)?;
             return Self::decode(&encoded).map_err(D::Error::custom);
         }
-        RootedProveKitProof::deserialize(deserializer).map(Self::from)
+        RootedProveKitProof::deserialize(deserializer)?
+            .try_into()
+            .map_err(D::Error::custom)
     }
 }
 
-impl From<RootedProveKitProof> for ProveKitNullifierProof {
-    fn from(wire: RootedProveKitProof) -> Self {
-        Self {
+impl TryFrom<RootedProveKitProof> for ProveKitNullifierProof {
+    type Error = PrimitiveError;
+
+    fn try_from(wire: RootedProveKitProof) -> Result<Self, Self::Error> {
+        let merkle_root: [u8; 32] = wire.merkle_root.0.try_into().map_err(|_| {
+            PrimitiveError::Deserialization("the Merkle root is not 32 bytes".to_string())
+        })?;
+        Ok(Self {
             proof: provekit_common::WhirR1CSProof {
-                narg_string: wire.narg_string,
-                hints: wire.hints,
+                narg_string: wire.narg_string.0,
+                hints: wire.hints.0,
                 #[cfg(debug_assertions)]
                 pattern: Vec::new(),
             },
-            merkle_root: wire.merkle_root,
-        }
+            merkle_root: FieldElement::from_be_bytes(&merkle_root)?,
+        })
     }
 }
 
@@ -230,9 +243,36 @@ struct RootedProveKitProofRef<'a> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RootedProveKitProof {
-    narg_string: Vec<u8>,
-    hints: Vec<u8>,
-    merkle_root: FieldElement,
+    narg_string: ByteString,
+    hints: ByteString,
+    merkle_root: ByteString,
+}
+
+/// Bytes read from a CBOR byte string only, never from an array of integers.
+struct ByteString(Vec<u8>);
+
+impl<'de> Deserialize<'de> for ByteString {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ByteStringVisitor;
+
+        impl serde::de::Visitor<'_> for ByteStringVisitor {
+            type Value = ByteString;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a byte string")
+            }
+
+            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                Ok(ByteString(bytes.to_vec()))
+            }
+
+            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+                Ok(ByteString(bytes))
+            }
+        }
+
+        deserializer.deserialize_byte_buf(ByteStringVisitor)
+    }
 }
 
 /// Bytes written as a CBOR byte string rather than an array of integers.
@@ -517,12 +557,37 @@ mod tests {
         ("hints", ciborium::Value::Bytes(vec![2])),
         ("merkle_root", ciborium::Value::Bytes(vec![0xff; 32])),
     ]; "root not in the field")]
+    #[test_case::test_case(vec![
+        ("narg_string", ciborium::Value::Array(vec![ciborium::Value::Integer(1.into())])),
+        ("hints", ciborium::Value::Bytes(vec![2])),
+        ("merkle_root", root_bytes(42)),
+    ]; "proof bytes as an array of integers")]
+    #[test_case::test_case(vec![
+        ("narg_string", ciborium::Value::Bytes(vec![1])),
+        ("hints", ciborium::Value::Bytes(vec![2])),
+        ("merkle_root", ciborium::Value::Array(
+            FieldElement::from(42u64)
+                .to_be_bytes()
+                .into_iter()
+                .map(|byte| ciborium::Value::Integer(byte.into()))
+                .collect(),
+        )),
+    ]; "root as an array of integers")]
     fn test_nullifier_proof_rejects_malformed_maps(entries: Vec<(&str, ciborium::Value)>) {
         let encoded = cbor(&rooted_map(entries));
         let json = format!("\"prvk1_{}\"", URL_SAFE_NO_PAD.encode(&encoded));
 
         assert!(ciborium::from_reader::<ProveKitNullifierProof, _>(encoded.as_slice()).is_err());
         assert!(serde_json::from_str::<ProveKitNullifierProof>(&json).is_err());
+    }
+
+    #[test]
+    fn test_nullifier_proof_rejects_bytes_after_the_map() {
+        let mut encoded = cbor(&nullifier_proof());
+        encoded.push(0x00);
+        let prvk1 = format!("prvk1_{}", URL_SAFE_NO_PAD.encode(&encoded));
+
+        assert!(ProveKitNullifierProof::decode(&prvk1).is_err());
     }
 
     #[test]
