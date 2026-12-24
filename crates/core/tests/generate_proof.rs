@@ -100,7 +100,7 @@ impl world_id_core::provekit::ChainState for StaticChainState {
     feature = "embed-oprf-nullifier-prover",
     feature = "embed-oprf-nullifier-verifier"
 ))]
-use world_id_core::provekit::{ProveKitVerificationError, verify_provekit_response};
+use world_id_core::provekit::{ProveKitVerificationError, check_provekit_response};
 
 fn init_test_tracing() {
     let _ = tracing_subscriber::fmt()
@@ -445,46 +445,51 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
             issuer_pk: credential.issuer.clone(),
             oprf_pk: rp_oprf_public_key.inner(),
         };
-        let artifacts = zk_artifact_source();
-        verify_provekit_response(&provekit_request, &received, &chain, artifacts.as_ref()).await?;
-        info!("provekit uniqueness proof verified off-chain");
+        let checks = check_provekit_response(&provekit_request, &received, &chain).await?;
+        assert_eq!(checks.len(), 1);
 
         let other_root = StaticChainState {
             merkle_root: FieldElement::from(1u64),
             ..chain.clone()
         };
         assert!(matches!(
-            verify_provekit_response(
-                &provekit_request,
-                &received,
-                &other_root,
-                artifacts.as_ref()
-            )
-            .await,
+            check_provekit_response(&provekit_request, &received, &other_root).await,
             Err(ProveKitVerificationError::InvalidRoot(_))
         ));
 
-        let other_issuer_key = StaticChainState {
-            issuer_pk: EdDSAPrivateKey::random(&mut rng).public(),
-            ..chain.clone()
-        };
-        assert!(matches!(
-            verify_provekit_response(
-                &provekit_request,
-                &received,
-                &other_issuer_key,
-                artifacts.as_ref()
-            )
-            .await,
-            Err(ProveKitVerificationError::Proof { .. })
-        ));
+        // ProveKit asserts on deserialized proofs in debug builds.
+        #[cfg(not(debug_assertions))]
+        {
+            use world_id_core::provekit::verify_provekit_response;
 
-        let mut other_signal = provekit_request.clone();
-        other_signal.requests[0].signal = Some(b"another signal".to_vec());
-        assert!(matches!(
-            verify_provekit_response(&other_signal, &received, &chain, artifacts.as_ref()).await,
-            Err(ProveKitVerificationError::Proof { .. })
-        ));
+            let artifacts = zk_artifact_source();
+            verify_provekit_response(&provekit_request, &received, &chain, artifacts.as_ref())
+                .await?;
+            info!("provekit uniqueness proof verified off-chain");
+
+            let other_issuer_key = StaticChainState {
+                issuer_pk: EdDSAPrivateKey::random(&mut rng).public(),
+                ..chain.clone()
+            };
+            assert!(matches!(
+                verify_provekit_response(
+                    &provekit_request,
+                    &received,
+                    &other_issuer_key,
+                    artifacts.as_ref()
+                )
+                .await,
+                Err(ProveKitVerificationError::Proof { .. })
+            ));
+
+            let mut other_signal = provekit_request.clone();
+            other_signal.requests[0].signal = Some(b"another signal".to_vec());
+            assert!(matches!(
+                verify_provekit_response(&other_signal, &received, &chain, artifacts.as_ref())
+                    .await,
+                Err(ProveKitVerificationError::Proof { .. })
+            ));
+        }
     }
 
     let result = authenticator
