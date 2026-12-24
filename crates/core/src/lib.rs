@@ -42,7 +42,7 @@ pub use world_id_proof::OprfQueryMode;
 pub use world_id_proof::{artifacts, error};
 
 #[cfg(feature = "rp")]
-pub use world_id_rp::embedding_similarity;
+pub use world_id_rp::{embedding_similarity, provekit};
 
 #[cfg(any(feature = "authenticator", feature = "rp"))]
 pub use world_id_primitives::request as requests;

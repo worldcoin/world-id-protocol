@@ -513,6 +513,24 @@ mod tests {
             verify_oprf_nullifier_proof(&proof, &public, &artifacts)
                 .expect("OPRF nullifier proof verifies");
 
+            // ProveKit asserts on deserialized proofs in debug builds.
+            #[cfg(not(debug_assertions))]
+            {
+                let wire = world_id_primitives::ProveKitNullifierProof {
+                    proof: proof.proof.clone(),
+                    merkle_root: public.merkle_root,
+                };
+                let decoded =
+                    world_id_primitives::ProveKitNullifierProof::decode(&wire.encode().unwrap())
+                        .unwrap();
+                let rebuilt = OprfNullifierProof {
+                    proof: decoded.proof,
+                    nullifier: proof.nullifier,
+                };
+                verify_oprf_nullifier_proof(&rebuilt, &public, &artifacts)
+                    .expect("decoded proof verifies");
+            }
+
             for tampered in tampered_public_inputs(&public) {
                 let err = verify_oprf_nullifier_proof(&proof, &tampered, &artifacts).unwrap_err();
                 assert!(matches!(err, ProofError::Verification(_)));

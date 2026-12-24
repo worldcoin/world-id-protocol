@@ -45,6 +45,63 @@ use world_id_test_utils::{
     stubs::spawn_indexer_stub,
 };
 
+/// The World Chain state of the test setup, as a Relying Party would read it from the registries.
+#[cfg(all(
+    feature = "rp",
+    feature = "embed-oprf-nullifier-prover",
+    feature = "embed-oprf-nullifier-verifier"
+))]
+#[derive(Clone)]
+struct StaticChainState {
+    merkle_root: FieldElement,
+    issuer_schema_id: u64,
+    issuer_pk: world_id_core::EdDSAPublicKey,
+    oprf_pk: ark_babyjubjub::EdwardsAffine,
+}
+
+#[cfg(all(
+    feature = "rp",
+    feature = "embed-oprf-nullifier-prover",
+    feature = "embed-oprf-nullifier-verifier"
+))]
+impl world_id_core::provekit::ChainState for StaticChainState {
+    type Error = std::convert::Infallible;
+
+    fn is_valid_root(
+        &self,
+        root: FieldElement,
+    ) -> impl std::future::Future<Output = Result<bool, Self::Error>> + Send {
+        std::future::ready(Ok(root == self.merkle_root))
+    }
+
+    fn issuer_public_key(
+        &self,
+        issuer_schema_id: u64,
+    ) -> impl std::future::Future<
+        Output = Result<Option<world_id_core::EdDSAPublicKey>, Self::Error>,
+    > + Send {
+        std::future::ready(Ok(
+            (issuer_schema_id == self.issuer_schema_id).then(|| self.issuer_pk.clone())
+        ))
+    }
+
+    fn oprf_public_key(
+        &self,
+        _: world_id_core::primitives::rp::RpId,
+    ) -> impl std::future::Future<
+        Output = Result<Option<ark_babyjubjub::EdwardsAffine>, Self::Error>,
+    > + Send {
+        std::future::ready(Ok(Some(self.oprf_pk)))
+    }
+}
+
+#[cfg(all(
+    feature = "rp",
+    feature = "embed-oprf-nullifier-prover",
+    feature = "embed-oprf-nullifier-verifier"
+))]
+use world_id_core::provekit::{ProveKitVerificationError, check_provekit_response};
+
 fn init_test_tracing() {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
@@ -170,6 +227,7 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
     let MerkleFixture {
         key_set,
         inclusion_proof: merkle_inclusion_proof,
+        root: merkle_root,
         ..
     } = single_leaf_merkle_fixture(vec![authenticator.offchain_pubkey()], leaf_index)
         .wrap_err("failed to construct merkle fixture")?;
@@ -237,7 +295,7 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
     info!(rp_id = ?rp_fixture.world_rp_id, "rp registered");
 
     // Wait for RP OPRF key-gen and until the public key is available from the nodes.
-    let _oprf_public_key = health_checks::oprf_public_key_from_services(
+    let rp_oprf_public_key = health_checks::oprf_public_key_from_services(
         rp_fixture.oprf_key_id,
         ShareEpoch::default(),
         &nodes,
@@ -351,7 +409,11 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
     assert!(matches!(enveloped_proof, ProofPayload::Envelope(_)));
     enveloped_proof.to_groth16()?;
 
-    #[cfg(feature = "embed-oprf-nullifier-prover")]
+    #[cfg(all(
+        feature = "rp",
+        feature = "embed-oprf-nullifier-prover",
+        feature = "embed-oprf-nullifier-verifier"
+    ))]
     {
         let provekit_request = ProofRequest {
             proof_scheme: Some(ProofScheme::ProveKit.into()),
@@ -367,15 +429,78 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
             )
             .await?;
         let item = &provekit.proof_response.responses[0];
-        let ProofPayload::Envelope(envelope) = &item.proof else {
-            eyre::bail!("a provekit request is answered in proof_envelope");
-        };
-        envelope.to_provekit()?;
+        assert!(matches!(item.proof, ProofPayload::Envelope(_)));
         assert_eq!(
             item.nullifier,
             enveloped.proof_response.responses[0].nullifier
         );
-        info!("generated provekit uniqueness proof");
+
+        // The Relying Party receives the response as JSON and verifies it off-chain.
+        let received = world_id_core::requests::ProofResponse::from_json(
+            &provekit.proof_response.to_json_pretty()?,
+        )?;
+        let chain = StaticChainState {
+            merkle_root,
+            issuer_schema_id,
+            issuer_pk: credential.issuer.clone(),
+            oprf_pk: rp_oprf_public_key.inner(),
+        };
+        let checks = check_provekit_response(&provekit_request, &received, &chain).await?;
+        assert_eq!(checks.len(), 1);
+
+        let other_root = StaticChainState {
+            merkle_root: FieldElement::from(1u64),
+            ..chain.clone()
+        };
+        assert!(matches!(
+            check_provekit_response(&provekit_request, &received, &other_root).await,
+            Err(ProveKitVerificationError::InvalidRoot(_))
+        ));
+
+        // ProveKit asserts on deserialized proofs in debug builds; the verifier catches it.
+        #[cfg(debug_assertions)]
+        assert!(matches!(
+            world_id_core::provekit::verify_provekit_response(
+                &provekit_request,
+                &received,
+                &chain,
+                zk_artifact_source().as_ref()
+            )
+            .await,
+            Err(ProveKitVerificationError::VerifierPanicked(_))
+        ));
+        #[cfg(not(debug_assertions))]
+        {
+            use world_id_core::provekit::verify_provekit_response;
+
+            let artifacts = zk_artifact_source();
+            verify_provekit_response(&provekit_request, &received, &chain, artifacts.as_ref())
+                .await?;
+            info!("provekit uniqueness proof verified off-chain");
+
+            let other_issuer_key = StaticChainState {
+                issuer_pk: EdDSAPrivateKey::random(&mut rng).public(),
+                ..chain.clone()
+            };
+            assert!(matches!(
+                verify_provekit_response(
+                    &provekit_request,
+                    &received,
+                    &other_issuer_key,
+                    artifacts.as_ref()
+                )
+                .await,
+                Err(ProveKitVerificationError::Proof { .. })
+            ));
+
+            let mut other_signal = provekit_request.clone();
+            other_signal.requests[0].signal = Some(b"another signal".to_vec());
+            assert!(matches!(
+                verify_provekit_response(&other_signal, &received, &chain, artifacts.as_ref())
+                    .await,
+                Err(ProveKitVerificationError::Proof { .. })
+            ));
+        }
     }
 
     let result = authenticator
