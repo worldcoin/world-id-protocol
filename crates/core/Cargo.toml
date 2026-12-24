@@ -42,7 +42,8 @@ issuer = [
     "dep:world-id-issuer",
 ]
 
-# RP-side verification of the WIP-202 Proof of Embedding Similarity (§4.8).
+# RP-side verification of proofs checked off-chain: the WIP-202 Proof of Embedding Similarity
+# (§4.8) and `provekit` proofs (WIP-118 §3.3).
 rp = ["dep:world-id-proof", "dep:world-id-rp"]
 
 [dependencies]

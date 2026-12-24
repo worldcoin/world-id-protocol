@@ -12773,12 +12773,16 @@ dependencies = [
 name = "world-id-rp"
 version = "0.31.0"
 dependencies = [
+ "alloy-primitives",
  "base64 0.22.1",
  "pontifex",
+ "rand 0.8.6",
  "serde_json",
  "sha2 0.11.0",
+ "taceo-ark-babyjubjub",
  "taceo-eddsa-babyjubjub",
  "thiserror 2.0.18",
+ "tokio",
  "world-id-flamingo",
  "world-id-primitives",
  "world-id-proof",
