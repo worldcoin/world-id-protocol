@@ -32,8 +32,8 @@ use world_id_gateway::{
     spawn_gateway_for_tests,
 };
 use world_id_primitives::{
-    Config, FieldElement, ServiceEndpoint, SessionId, SessionRef, TREE_DEPTH,
-    merkle::AccountInclusionProof,
+    Config, FieldElement, ProofPayload, ProofScheme, ServiceEndpoint, SessionId, SessionRef,
+    TREE_DEPTH, merkle::AccountInclusionProof,
 };
 use world_id_test_utils::{
     anvil::WorldIDVerifierV3,
@@ -333,10 +333,32 @@ async fn e2e_authenticator_generate_proof() -> Result<()> {
         blinding_factor: credential_sub_blinding_factor,
     }];
 
+    // `proof_scheme` is not signed, so the same nullifier answers the request with it.
+    let enveloped_request = ProofRequest {
+        proof_scheme: Some(ProofScheme::Groth16.into()),
+        ..proof_request.clone()
+    };
+    let enveloped = authenticator
+        .generate_proof(
+            &enveloped_request,
+            nullifier.clone(),
+            &credentials,
+            None,
+            None,
+        )
+        .await?;
+    let enveloped_proof = &enveloped.proof_response.responses[0].proof;
+    assert!(matches!(enveloped_proof, ProofPayload::Envelope(_)));
+    enveloped_proof.to_groth16()?;
+
     let result = authenticator
         .generate_proof(&proof_request, nullifier, &credentials, None, None)
         .await?;
     info!("generated uniqueness proof");
+    assert!(matches!(
+        result.proof_response.responses[0].proof,
+        ProofPayload::Proof(_)
+    ));
 
     let response_item = &result.proof_response.responses[0];
     assert!(response_item.nullifier.is_some());

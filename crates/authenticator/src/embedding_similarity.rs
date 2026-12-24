@@ -399,6 +399,10 @@ fn embedding_similarity_params(
     proof_request: &ProofRequest,
 ) -> Result<&EmbeddingSimilarityParams, AuthenticatorError> {
     proof_request.validate_proof_type()?;
+    // No proof scheme is defined for a Proof of Embedding Similarity.
+    if proof_request.proof_scheme.is_some() {
+        return Err(AuthenticatorError::UnsupportedProofScheme);
+    }
     let ProofType::EmbeddingSimilarity(params) = &proof_request.proof_type else {
         return Err(PrimitiveError::InvalidInput {
             attribute: "proof_type".to_string(),
@@ -993,6 +997,19 @@ mod tests {
             constraints: None,
             proof_scheme: None,
         }
+    }
+
+    #[test]
+    fn a_request_naming_a_proof_scheme_is_unsupported() {
+        let request = ProofRequest {
+            proof_scheme: Some(world_id_primitives::ProofScheme::Groth16.into()),
+            ..proof_request()
+        };
+
+        assert!(matches!(
+            embedding_similarity_params(&request),
+            Err(AuthenticatorError::UnsupportedProofScheme)
+        ));
     }
 
     fn proof_request_without_a_challenge() -> ProofRequest {

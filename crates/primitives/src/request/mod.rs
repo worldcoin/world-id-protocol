@@ -517,6 +517,20 @@ pub struct ResponseItem {
 }
 
 impl ProofResponse {
+    /// The response to a request whose `proof_scheme` the Authenticator does not support
+    /// (WIP-117 §3.4): no items, and [`UNSUPPORTED_PROOF_SCHEME`] as its error.
+    #[must_use]
+    pub fn unsupported_proof_scheme(request: &ProofRequest) -> Self {
+        Self {
+            id: request.id.clone(),
+            version: request.version,
+            session_id: None,
+            error: Some(UNSUPPORTED_PROOF_SCHEME.to_string()),
+            responses: Vec::new(),
+            embedding_similarity: None,
+        }
+    }
+
     /// Determine if constraints are satisfied given a constraint expression.
     /// Returns false if the response has an error.
     #[must_use]

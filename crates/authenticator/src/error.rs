@@ -182,6 +182,12 @@ pub enum AuthenticatorError {
     #[error(transparent)]
     ResponseValidationError(#[from] ValidationError),
 
+    /// The request names a proof scheme this Authenticator does not support for the request
+    /// (WIP-117 §3.4). Answer the Relying Party with
+    /// [`ProofResponse::unsupported_proof_scheme`](world_id_primitives::ProofResponse::unsupported_proof_scheme).
+    #[error("the request names a proof scheme this authenticator does not support")]
+    UnsupportedProofScheme,
+
     /// Binding a session to a Uniqueness Proof requires the cached `session_id_r_seed`.
     /// Re-deriving it inside a uniqueness request is not possible; run a session-type
     /// request first to obtain it.
