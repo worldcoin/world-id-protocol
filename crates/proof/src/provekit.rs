@@ -156,7 +156,8 @@ pub(crate) fn prove_with_public_inputs(
 /// parameters.
 ///
 /// # Errors
-/// Returns [`ProofError::Verification`] if the proof bytes are malformed or verification fails.
+/// Returns [`ProofError::Verification`] if the proof bytes are malformed, verification fails or
+/// the verifier panics.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn verify(
     verifier: &mut provekit_common::Verifier,
@@ -169,9 +170,13 @@ pub(crate) fn verify(
         public_inputs: PublicInputs::from_vec(public_inputs.iter().map(|input| **input).collect()),
         whir_r1cs_proof: proof.clone(),
     };
-    verifier
-        .verify(&noir_proof)
-        .map_err(|e| ProofError::Verification(e.to_string()))
+    // The verifier asserts on some malformed proofs; a proof from the network must not abort
+    // the caller.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        verifier.verify(&noir_proof)
+    }))
+    .map_err(|_| ProofError::Verification("the ProveKit verifier panicked".to_string()))?
+    .map_err(|e| ProofError::Verification(e.to_string()))
 }
 
 /// Solves the circuit witness with ACVM directly rather than through `nargo`, which

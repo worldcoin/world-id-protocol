@@ -87,7 +87,7 @@ impl world_id_core::provekit::ChainState for StaticChainState {
 
     fn oprf_public_key(
         &self,
-        _: OprfKeyId,
+        _: world_id_core::primitives::rp::RpId,
     ) -> impl std::future::Future<
         Output = Result<Option<ark_babyjubjub::EdwardsAffine>, Self::Error>,
     > + Send {

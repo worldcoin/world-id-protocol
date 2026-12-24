@@ -5,10 +5,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use eddsa_babyjubjub::EdDSAPrivateKey;
 use serde_json::json;
 use world_id_primitives::{
-    Nullifier, ProofEnvelope, ProveKitNullifierProof, RequestVersion, SessionId, SessionNullifier,
-    ZeroKnowledgeProof,
+    EmbeddingSimilarityParams, Nullifier, OprfKeyId, ProofEnvelope, ProveKitNullifierProof,
+    RequestVersion, SessionId, SessionNullifier, ZeroKnowledgeProof,
     oprf::{OprfPrefix, OprfPrefixedFieldElement as _},
-    rp::RpId,
 };
 use world_id_proof::artifacts::dummy::DummyZkArtifactSource;
 
@@ -18,11 +17,12 @@ use ProveKitVerificationError as Error;
 const ISSUER_SCHEMA_ID: u64 = 7;
 const ROOT: u64 = 4242;
 const NULLIFIER: u64 = 1001;
+const RP_ID: u64 = 99;
 
 struct Chain {
     valid_roots: Vec<FieldElement>,
     issuer_keys: HashMap<u64, EdDSAPublicKey>,
-    oprf_key: Option<EdwardsAffine>,
+    oprf_key: Option<(RpId, EdwardsAffine)>,
 }
 
 impl ChainState for Chain {
@@ -44,9 +44,10 @@ impl ChainState for Chain {
 
     fn oprf_public_key(
         &self,
-        _: OprfKeyId,
+        rp_id: RpId,
     ) -> impl Future<Output = Result<Option<EdwardsAffine>, Infallible>> + Send {
-        std::future::ready(Ok(self.oprf_key))
+        let key = self.oprf_key.filter(|(owner, _)| *owner == rp_id);
+        std::future::ready(Ok(key.map(|(_, key)| key)))
     }
 }
 
@@ -71,7 +72,7 @@ impl ChainState for FailingChain {
 
     fn oprf_public_key(
         &self,
-        _: OprfKeyId,
+        _: RpId,
     ) -> impl Future<Output = Result<Option<EdwardsAffine>, Self::Error>> + Send {
         std::future::ready(Err(std::io::Error::other("rpc down")))
     }
@@ -89,7 +90,7 @@ fn chain() -> Chain {
     Chain {
         valid_roots: vec![FieldElement::from(ROOT)],
         issuer_keys: HashMap::from([(ISSUER_SCHEMA_ID, issuer_key())]),
-        oprf_key: Some(oprf_key()),
+        oprf_key: Some((RpId::new(RP_ID), oprf_key())),
     }
 }
 
@@ -110,7 +111,7 @@ fn request() -> ProofRequest {
         session_id: SessionRef::None,
         created_at: now() - 60,
         expires_at: now() + 300,
-        rp_id: RpId::new(99),
+        rp_id: RpId::new(RP_ID),
         oprf_key_id: OprfKeyId::new(U160::from(99u64)),
         signature: Signature::new(U256::ZERO, U256::ZERO, false),
         nonce: FieldElement::from(12u64),
@@ -199,7 +200,7 @@ async fn a_valid_response_gives_the_public_inputs_of_the_request() {
 }
 
 #[tokio::test]
-async fn a_proof_that_does_not_verify_is_rejected() {
+async fn a_response_is_rejected_when_the_verifier_cannot_be_loaded() {
     let request = request();
 
     let result = verify_provekit_response(
@@ -211,6 +212,57 @@ async fn a_proof_that_does_not_verify_is_rejected() {
     .await;
 
     assert!(matches!(result, Err(Error::Proof { identifier, .. }) if identifier == "orb"));
+}
+
+#[tokio::test]
+async fn an_embedding_similarity_request_is_rejected() {
+    let request = ProofRequest {
+        proof_type: ProofType::EmbeddingSimilarity(EmbeddingSimilarityParams {
+            action: FieldElement::from(5u64),
+            challenge_hash: None,
+            strictness: 2,
+            return_live_capture: false,
+            aat: None,
+        }),
+        ..request()
+    };
+    let response = ProofResponse {
+        responses: vec![],
+        ..response(&request)
+    };
+
+    let result = check(&request, &response).await;
+
+    assert!(matches!(result, Err(Error::UnsupportedProofType)));
+}
+
+#[tokio::test]
+async fn a_response_without_proofs_is_rejected() {
+    let request = ProofRequest {
+        requests: vec![],
+        ..request()
+    };
+    let response = ProofResponse {
+        responses: vec![],
+        ..response(&request)
+    };
+
+    let result = check(&request, &response).await;
+
+    assert!(matches!(result, Err(Error::NoProofs)));
+}
+
+#[tokio::test]
+async fn the_oprf_key_is_looked_up_by_rp_id() {
+    let request = request();
+    let key_of_another_rp = Chain {
+        oprf_key: Some((RpId::new(RP_ID + 1), oprf_key())),
+        ..chain()
+    };
+
+    let result = check_provekit_response(&request, &response(&request), &key_of_another_rp).await;
+
+    assert!(matches!(result, Err(Error::UnknownOprfKey)));
 }
 
 #[tokio::test]

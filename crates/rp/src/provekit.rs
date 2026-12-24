@@ -13,9 +13,9 @@ use std::{
 use ark_babyjubjub::EdwardsAffine;
 use eddsa_babyjubjub::EdDSAPublicKey;
 use world_id_primitives::{
-    FieldElement, OprfKeyId, PrimitiveError, ProofPayload, ProofRequest, ProofResponse,
-    ProofScheme, ProofType, RequestItem, RequestedProofScheme, ResponseItem, SessionRef,
-    ValidationError,
+    FieldElement, PrimitiveError, ProofPayload, ProofRequest, ProofResponse, ProofScheme,
+    ProofType, RequestItem, RequestedProofScheme, ResponseItem, SessionRef, ValidationError,
+    rp::RpId,
 };
 use world_id_proof::{
     ProofError,
@@ -52,11 +52,12 @@ pub trait ChainState {
         issuer_schema_id: u64,
     ) -> impl Future<Output = Result<Option<EdDSAPublicKey>, Self::Error>> + Send;
 
-    /// The current OPRF public key of `oprf_key_id`, or `None` if there is none
-    /// (`OprfKeyRegistry.getOprfPublicKey`).
+    /// The current OPRF public key of the RP `rp_id`, or `None` if there is none
+    /// (`OprfKeyRegistry.getOprfPublicKey` of the key ID the `RpRegistry` holds for `rp_id`).
+    /// The key is looked up by `rp_id` because the request's `oprf_key_id` is not signed.
     fn oprf_public_key(
         &self,
-        oprf_key_id: OprfKeyId,
+        rp_id: RpId,
     ) -> impl Future<Output = Result<Option<EdwardsAffine>, Self::Error>> + Send;
 }
 
@@ -73,6 +74,9 @@ pub enum ProveKitVerificationError {
     /// The response does not answer the request.
     #[error(transparent)]
     Response(#[from] ValidationError),
+    /// The response carries no proof, so there is nothing to verify.
+    #[error("the response carries no proof")]
+    NoProofs,
     /// The system clock is before the Unix epoch.
     #[error("system clock error: {0}")]
     Clock(#[from] SystemTimeError),
@@ -128,8 +132,8 @@ pub enum ProveKitVerificationError {
     /// No Issuer is registered for the item's `issuer_schema_id`.
     #[error("no issuer is registered for issuer_schema_id {0}")]
     UnknownIssuer(u64),
-    /// No OPRF public key is registered for the request's `oprf_key_id`.
-    #[error("no OPRF public key is registered for the request's oprf_key_id")]
+    /// No OPRF public key is registered for the request's `rp_id`.
+    #[error("no OPRF public key is registered for the request's rp_id")]
     UnknownOprfKey,
     /// The proof does not verify.
     #[error("the proof of item '{identifier}' does not verify: {source}")]
@@ -176,7 +180,13 @@ pub async fn check_provekit_response<C: ChainState + Sync>(
     if request.proof_scheme != Some(RequestedProofScheme::from(ProofScheme::ProveKit)) {
         return Err(Error::SchemeNotRequested);
     }
+    if request.proof_type.is_embedding_similarity() {
+        return Err(Error::UnsupportedProofType);
+    }
     request.validate_response(response)?;
+    if response.responses.is_empty() {
+        return Err(Error::NoProofs);
+    }
 
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
     if request.is_expired(now) {
@@ -188,7 +198,7 @@ pub async fn check_provekit_response<C: ChainState + Sync>(
 
     let id_commitment = session_commitment(request, response)?;
     let oprf_pk = chain
-        .oprf_public_key(request.oprf_key_id)
+        .oprf_public_key(request.rp_id)
         .await
         .map_err(|err| chain_error("the OPRF public key", err))?
         .ok_or(Error::UnknownOprfKey)?;
@@ -330,6 +340,7 @@ fn chain_error(what: &'static str, source: impl Into<BoxError>) -> ProveKitVerif
 /// The proof of one response item with the public inputs it must verify against, built from the
 /// RP's request, the item and the World Chain state.
 #[derive(Debug, Clone)]
+#[must_use = "the proof is not verified until `verify_proof` returns `Ok`"]
 pub struct ProveKitProofCheck {
     identifier: String,
     proof: OprfNullifierProof,
