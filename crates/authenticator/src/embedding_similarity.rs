@@ -991,6 +991,7 @@ mod tests {
                 None,
             )],
             constraints: None,
+            proof_scheme: None,
         }
     }
 

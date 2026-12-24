@@ -876,6 +876,7 @@ mod request_inputs_tests {
             nonce: FieldElement::from(42_u64),
             requests: vec![item],
             constraints: None,
+            proof_scheme: None,
         }
     }
 

@@ -783,6 +783,7 @@ mod tests {
             nonce: FieldElement::from(1u64),
             requests: Vec::new(),
             constraints: None,
+            proof_scheme: None,
         }
     }
 

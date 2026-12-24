@@ -286,6 +286,7 @@ async fn main() -> Result<()> {
             expires_at_min: None,
         }],
         constraints: None,
+        proof_scheme: None,
     };
     let request_item = uniqueness_request
         .find_request_by_issuer_schema_id(issuer_schema_id)
@@ -333,7 +334,10 @@ async fn main() -> Result<()> {
                 .unwrap_or_default()
                 .try_into()
                 .expect("u64 fits into U256"),
-            uniqueness_response.proof.as_ethereum_representation(),
+            uniqueness_response
+                .proof
+                .to_groth16()?
+                .as_ethereum_representation(),
         )
         .call()
         .await?;
@@ -407,7 +411,10 @@ async fn main() -> Result<()> {
                 .try_into()
                 .expect("u64 fits into U256"),
             session_id.commitment.into(),
-            bound_response.proof.as_ethereum_representation(),
+            bound_response
+                .proof
+                .to_groth16()?
+                .as_ethereum_representation(),
         )
         .call()
         .await?;
@@ -467,14 +474,20 @@ async fn main() -> Result<()> {
                 .expect("u64 fits into U256"),
             session_id.commitment.into(),
             session_nullifier.as_ethereum_representation(),
-            session_response.proof.as_ethereum_representation(),
+            session_response
+                .proof
+                .to_groth16()?
+                .as_ethereum_representation(),
         )
         .call()
         .await?;
     info!("Session proof verified ✓");
 
     // ── PRINT SOLIDITY FIXTURE ──
-    let u_proof = uniqueness_response.proof.as_ethereum_representation();
+    let u_proof = uniqueness_response
+        .proof
+        .to_groth16()?
+        .as_ethereum_representation();
 
     // Derive the OPRF public key coordinates as U256 via FieldElement conversion.
     let oprf_pk_point = rp_oprf_public_key.inner();
@@ -543,7 +556,10 @@ async fn main() -> Result<()> {
 
     println!("// ── Session Proof inputs ──");
     let session_id_u256: U256 = session_id.commitment.into();
-    let s_proof = session_response.proof.as_ethereum_representation();
+    let s_proof = session_response
+        .proof
+        .to_groth16()?
+        .as_ethereum_representation();
     let s_null = session_nullifier.as_ethereum_representation();
     let session_nonce_u256: U256 = session_nonce.into();
     println!("uint256 sessionId = {:#x};", session_id_u256);
@@ -568,7 +584,10 @@ async fn main() -> Result<()> {
     println!();
 
     println!("// ── Bound Uniqueness Proof inputs (nullifier/action/sessionId shared above) ──");
-    let b_proof = bound_response.proof.as_ethereum_representation();
+    let b_proof = bound_response
+        .proof
+        .to_groth16()?
+        .as_ethereum_representation();
     println!(
         "uint64 boundExpiresAtMin = {:#x};",
         bound_response.expires_at_min

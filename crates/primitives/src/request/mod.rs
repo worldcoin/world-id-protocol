@@ -8,6 +8,10 @@ mod embedding_similarity;
 pub use embedding_similarity::{
     EmbeddingSimilarityParams, EmbeddingSimilarityResponseItem, STRICTNESS_LEVELS,
 };
+mod proof_scheme;
+pub use proof_scheme::{
+    ProofEnvelope, ProofPayload, ProofScheme, RequestedProofScheme, UNSUPPORTED_PROOF_SCHEME,
+};
 
 use crate::{
     FieldElement, Nullifier, OprfPrefix, OprfPrefixedFieldElement as _, POH_ISSUER_SCHEMA_ID,
@@ -294,6 +298,16 @@ pub struct ProofRequest {
     /// Constraint expression (all/any/enumerate) optional.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub constraints: Option<ConstraintExpr<'static>>,
+    /// The proof scheme every response item must use (WIP-117 §3.2). The RP signature does not
+    /// cover it.
+    ///
+    /// Absent, the response carries Groth16 proofs in the deprecated `proof` member.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "proof_scheme::deserialize_requested_proof_scheme"
+    )]
+    pub proof_scheme: Option<RequestedProofScheme>,
 }
 
 /// Per-credential request payload.
@@ -463,9 +477,15 @@ pub struct ProofResponse {
 ///
 /// Exactly one of `nullifier` or `session_nullifier` should be present.
 ///
+/// # Proof
+///
+/// The proof is a [`ProofPayload`]. On the wire it is exactly one of the members `proof` and
+/// `proof_envelope` (WIP-117 §3.3).
+///
 /// Unknown JSON fields are ignored during deserialization; see
 /// [`ProofResponse`] for the forward-compatibility rationale.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(try_from = "RawResponseItem")]
 pub struct ResponseItem {
     /// An RP-defined identifier for this request item used to match against constraints and responses.
     ///
@@ -475,8 +495,8 @@ pub struct ResponseItem {
     /// Unique identifier for the credential schema and issuer pair.
     pub issuer_schema_id: u64,
 
-    /// Encoded World ID Proof. See [`ZeroKnowledgeProof`] for more details.
-    pub proof: ZeroKnowledgeProof,
+    /// The World ID Proof, in the `proof` or the `proof_envelope` member.
+    pub proof: ProofPayload,
 
     /// A [`Nullifier`] for Uniqueness proofs.
     ///
@@ -515,17 +535,17 @@ impl ProofResponse {
 impl ResponseItem {
     /// Create a new response item for a Uniqueness proof.
     #[must_use]
-    pub const fn new_uniqueness(
+    pub fn new_uniqueness(
         identifier: String,
         issuer_schema_id: u64,
-        proof: ZeroKnowledgeProof,
+        proof: impl Into<ProofPayload>,
         nullifier: Nullifier,
         expires_at_min: u64,
     ) -> Self {
         Self {
             identifier,
             issuer_schema_id,
-            proof,
+            proof: proof.into(),
             nullifier: Some(nullifier),
             session_nullifier: None,
             expires_at_min,
@@ -534,17 +554,17 @@ impl ResponseItem {
 
     /// Create a new response item for a Session proof.
     #[must_use]
-    pub const fn new_session(
+    pub fn new_session(
         identifier: String,
         issuer_schema_id: u64,
-        proof: ZeroKnowledgeProof,
+        proof: impl Into<ProofPayload>,
         session_nullifier: SessionNullifier,
         expires_at_min: u64,
     ) -> Self {
         Self {
             identifier,
             issuer_schema_id,
-            proof,
+            proof: proof.into(),
             nullifier: None,
             session_nullifier: Some(session_nullifier),
             expires_at_min,
@@ -562,6 +582,101 @@ impl ResponseItem {
     pub const fn is_uniqueness(&self) -> bool {
         self.nullifier.is_some()
     }
+}
+
+impl Serialize for ResponseItem {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (proof, proof_envelope) = match &self.proof {
+            ProofPayload::Proof(proof) => (Some(proof), None),
+            ProofPayload::Envelope(envelope) => (None, Some(envelope)),
+        };
+        RawResponseItemRef {
+            identifier: &self.identifier,
+            issuer_schema_id: self.issuer_schema_id,
+            proof,
+            proof_envelope,
+            nullifier: self.nullifier.as_ref(),
+            session_nullifier: self.session_nullifier.as_ref(),
+            expires_at_min: self.expires_at_min,
+        }
+        .serialize(serializer)
+    }
+}
+
+/// The wire form of a [`ResponseItem`], written from a borrowed item.
+#[derive(Serialize)]
+struct RawResponseItemRef<'a> {
+    identifier: &'a str,
+    issuer_schema_id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proof: Option<&'a ZeroKnowledgeProof>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proof_envelope: Option<&'a ProofEnvelope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nullifier: Option<&'a Nullifier>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    session_nullifier: Option<&'a SessionNullifier>,
+    expires_at_min: u64,
+}
+
+/// The wire form of a [`ResponseItem`], as read.
+///
+/// The proof is one enum field but two wire members; serde derive cannot map that without
+/// `flatten`, which breaks CBOR.
+#[derive(Deserialize)]
+struct RawResponseItem {
+    identifier: String,
+    issuer_schema_id: u64,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    proof: Option<ZeroKnowledgeProof>,
+    #[serde(default, deserialize_with = "deserialize_present")]
+    proof_envelope: Option<ProofEnvelope>,
+    #[serde(default)]
+    nullifier: Option<Nullifier>,
+    #[serde(default)]
+    session_nullifier: Option<SessionNullifier>,
+    expires_at_min: u64,
+}
+
+impl TryFrom<RawResponseItem> for ResponseItem {
+    type Error = PrimitiveError;
+
+    fn try_from(raw: RawResponseItem) -> Result<Self, Self::Error> {
+        let proof = match (raw.proof, raw.proof_envelope) {
+            (Some(proof), None) => ProofPayload::Proof(proof),
+            (None, Some(envelope)) => ProofPayload::Envelope(envelope),
+            (None, None) => {
+                return Err(PrimitiveError::InvalidInput {
+                    attribute: "proof".to_string(),
+                    reason: "a response item needs `proof` or `proof_envelope`".to_string(),
+                });
+            }
+            (Some(_), Some(_)) => {
+                return Err(PrimitiveError::InvalidInput {
+                    attribute: "proof_envelope".to_string(),
+                    reason: "a response item takes only one of `proof` and `proof_envelope`"
+                        .to_string(),
+                });
+            }
+        };
+        Ok(Self {
+            identifier: raw.identifier,
+            issuer_schema_id: raw.issuer_schema_id,
+            proof,
+            nullifier: raw.nullifier,
+            session_nullifier: raw.session_nullifier,
+            expires_at_min: raw.expires_at_min,
+        })
+    }
+}
+
+/// Reads a member that is present, so that `null` fails instead of counting as absent.
+fn deserialize_present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 impl ProofRequest {
@@ -892,6 +1007,8 @@ impl ProofRequest {
                 }
             }
 
+            self.validate_proof_member(response_item)?;
+
             let expected_expires_at_min = request_item.effective_expires_at_min(self.created_at);
             if response_item.expires_at_min != expected_expires_at_min {
                 return Err(ValidationError::ExpiresAtMinMismatch(
@@ -918,6 +1035,34 @@ impl ProofRequest {
                     Ok(())
                 } else {
                     Err(ValidationError::ConstraintNotSatisfied)
+                }
+            }
+        }
+    }
+
+    /// Checks an item carries its proof in the member this request asks for, and under the proof
+    /// scheme it names (WIP-117 §3.3). This does not decode the proof.
+    fn validate_proof_member(&self, item: &ResponseItem) -> Result<(), ValidationError> {
+        match (&self.proof_scheme, &item.proof) {
+            (None, ProofPayload::Proof(_)) => Ok(()),
+            (None, ProofPayload::Envelope(_)) => Err(ValidationError::UnexpectedProofEnvelope(
+                item.identifier.clone(),
+            )),
+            (Some(_), ProofPayload::Proof(_)) => Err(ValidationError::MissingProofEnvelope(
+                item.identifier.clone(),
+            )),
+            (Some(RequestedProofScheme::NotAString), ProofPayload::Envelope(_)) => Err(
+                ValidationError::InvalidProofRequest("proof_scheme is not a string".to_string()),
+            ),
+            (Some(RequestedProofScheme::Name(requested)), ProofPayload::Envelope(envelope)) => {
+                if envelope.proof_scheme == *requested {
+                    Ok(())
+                } else {
+                    Err(ValidationError::ProofSchemeMismatch {
+                        identifier: item.identifier.clone(),
+                        requested: requested.clone(),
+                        got: envelope.proof_scheme.clone(),
+                    })
                 }
             }
         }
@@ -1106,6 +1251,22 @@ pub enum ValidationError {
     /// An embedding similarity result answers a request of another proof type
     #[error("Embedding similarity result in a response to another proof type")]
     UnexpectedEmbeddingSimilarity,
+    /// An item carries `proof_envelope`, but the request named no proof scheme
+    #[error("Credential '{0}' carries proof_envelope, but the request named no proof scheme")]
+    UnexpectedProofEnvelope(String),
+    /// An item carries `proof`, but the request named a proof scheme
+    #[error("Credential '{0}' carries proof, but the request named a proof scheme")]
+    MissingProofEnvelope(String),
+    /// An item's `proof_envelope` names another proof scheme than the request
+    #[error("Credential '{identifier}' uses proof scheme {got}, but the request named {requested}")]
+    ProofSchemeMismatch {
+        /// The identifier of the response item.
+        identifier: String,
+        /// The request's `proof_scheme`.
+        requested: String,
+        /// The item's `proof_envelope.proof_scheme`.
+        got: String,
+    },
 }
 
 // Helper selection functions for constraint evaluation
@@ -1335,6 +1496,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         let digest1 = request.digest_hash().unwrap();
@@ -1377,6 +1539,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         let json = request.to_json().unwrap();
@@ -1429,6 +1592,7 @@ mod tests {
                 },
             ],
             constraints: None,
+            proof_scheme: None,
         };
 
         let ok = ProofResponse {
@@ -1571,6 +1735,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: Some(deep),
+            proof_scheme: None,
         };
 
         let response = ProofResponse {
@@ -1699,6 +1864,7 @@ mod tests {
                 },
             ],
             constraints: Some(expr),
+            proof_scheme: None,
         };
 
         // Provide just enough to satisfy both any-groups and the single type
@@ -1851,6 +2017,7 @@ mod tests {
                 },
             ],
             constraints: Some(expr),
+            proof_scheme: None,
         };
 
         // Response content is irrelevant; validation should fail before evaluation due to size
@@ -1894,6 +2061,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         assert_eq!(req.id, "req_18c0f7f03e7d");
@@ -1954,6 +2122,7 @@ mod tests {
                     ConstraintNode::Type("test_req_2".into()),
                 ],
             }),
+            proof_scheme: None,
         };
 
         // Build response that fails constraints (test_req_1 is missing)
@@ -2025,6 +2194,7 @@ mod tests {
                     }),
                 ],
             }),
+            proof_scheme: None,
         };
 
         // Satisfy nested any with 0x1 + 0x3
@@ -2092,6 +2262,7 @@ mod tests {
                     ConstraintNode::Type("national_id".into()),
                 ],
             }),
+            proof_scheme: None,
         };
 
         // Satisfies enumerate with passport
@@ -2321,6 +2492,7 @@ mod tests {
                 },
             ],
             constraints: None,
+            proof_scheme: None,
         };
 
         // Serialize then deserialize to trigger the duplicate check in from_json
@@ -2356,6 +2528,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         // Response with error should have empty responses array
@@ -2433,6 +2606,7 @@ mod tests {
                 },
             ],
             constraints: None,
+            proof_scheme: None,
         };
 
         let available_ok: HashSet<u64> = [100, 101].into_iter().collect();
@@ -2499,6 +2673,7 @@ mod tests {
                     }),
                 ],
             }),
+            proof_scheme: None,
         };
 
         // Available has orb + passport → should pick [orb, passport]
@@ -2568,6 +2743,7 @@ mod tests {
                     ConstraintNode::Type("national_id".into()),
                 ],
             }),
+            proof_scheme: None,
         };
 
         // One of enumerate candidates available -> one selected
@@ -2641,6 +2817,7 @@ mod tests {
                     }),
                 ],
             }),
+            proof_scheme: None,
         };
 
         // orb + passport -> select both
@@ -2734,6 +2911,7 @@ mod tests {
                 },
             ],
             constraints: None,
+            proof_scheme: None,
         };
 
         // Valid response with matching expires_at_min values
@@ -2856,6 +3034,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         // uniqueness + "create" mints and binds a session
@@ -2958,6 +3137,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         // an absent `proof_type` means uniqueness: session_id without proof_type binds
@@ -2992,6 +3172,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         // None serializes as null (unchanged wire shape) ...
@@ -3030,6 +3211,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         let response = ProofResponse {
@@ -3126,6 +3308,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         let missing_session = ProofResponse {
@@ -3178,6 +3361,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         let missing_session = ProofResponse {
@@ -3229,6 +3413,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         // Response without session_id should fail validation
@@ -3275,6 +3460,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         // Response with uniqueness nullifier instead of session nullifier should fail
@@ -3326,6 +3512,7 @@ mod tests {
                 expires_at_min: None,
             }],
             constraints: None,
+            proof_scheme: None,
         };
 
         // Response with session nullifier instead of uniqueness nullifier should fail
@@ -3356,3 +3543,6 @@ mod tests {
 
 #[cfg(test)]
 mod embedding_similarity_tests;
+
+#[cfg(test)]
+mod proof_scheme_tests;
