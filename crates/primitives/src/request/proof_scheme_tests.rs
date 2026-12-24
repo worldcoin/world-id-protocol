@@ -198,6 +198,20 @@ fn item_rejects_an_envelope_that_is_not_two_strings() {
     }
 }
 
+/// `null` is a value, so it does not make a member absent.
+#[test]
+fn a_null_proof_member_beside_the_other_member_is_rejected() {
+    let mut with_null_envelope = item_json(&response(ProofPayload::Proof(
+        ZeroKnowledgeProof::default(),
+    )));
+    with_null_envelope["proof_envelope"] = json!(null);
+    assert!(serde_json::from_value::<ResponseItem>(with_null_envelope).is_err());
+
+    let mut with_null_proof = item_json(&response(groth16_envelope()));
+    with_null_proof["proof"] = json!(null);
+    assert!(serde_json::from_value::<ResponseItem>(with_null_proof).is_err());
+}
+
 #[test]
 fn groth16_envelope_decodes_to_the_proof() {
     let proof = ZeroKnowledgeProof::default();
