@@ -1,5 +1,5 @@
-// OPRF Query and OPRF Nullifier (WIP-100 §6.4, §6.5), on TACEO `oprf-nr` v2.0.0, extracted from code
-// Least Authority audited in Jan 2026 (see the audits folder of that repository).
+// OPRF Query and OPRF Nullifier (WIP-100 §6.4, §6.5), on the unaudited TACEO `oprf-nr` v3.0.0. Least
+// Authority audited its predecessor v1.0.0 in Jan 2026 (see the audits folder of that repository).
 use super::{constants::{DS_DLOG, DS_NULLIFIER, DS_QUERY}, types::PublicKey};
 use babyjubjub::{BabyJubJubPoint, BabyJubJubPointInSubgroup, BabyJubJubScalarFieldElement};
 use babyjubjub::hash_to_curve::encode;
@@ -222,7 +222,7 @@ mod tests {
     }
 
     /// `(0, -1)` has order 2: a response with a small-order part would unblind ambiguously.
-    #[test(should_fail_with = "OPRF response must be in prime order subgroup")]
+    #[test(should_fail_with = "Point is not in the correct subgroup")]
     fn test_nullifier_rejects_a_small_order_response() {
         let _ = nullifier(fixture(), OPRF_PK, DLOG_E, DLOG_S, [0, -1]);
     }
@@ -309,7 +309,7 @@ mod tests {
 
     /// `response + T = (-x, -y)` for the order-2 point `T = (0, -1)`, and an even `beta` maps both
     /// to the same point: only the subgroup check stops this second nullifier for one query.
-    #[test(should_fail_with = "OPRF response must be in prime order subgroup")]
+    #[test(should_fail_with = "Point is not in the correct subgroup")]
     fn test_nullifier_rejects_a_response_shifted_by_the_order_2_point() {
         let _ = nullifier(
             query(LEAF_INDEX, RP_ID, ACTION, 2 * BETA),

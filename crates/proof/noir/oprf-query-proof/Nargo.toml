@@ -1,7 +1,7 @@
 [package]
 name = "oprf_query_proof"
 type = "bin"
-description = "Noir Circuit Implementation of the World ID OPRF Query Proof, on the UNAUDITED oprf-nr v2.0.0."
+description = "Noir Circuit Implementation of the World ID OPRF Query Proof, on the UNAUDITED oprf-nr v3.0.0."
 authors = ["@kilianglas"]
 license = "MIT"
 backend = "provekit"
